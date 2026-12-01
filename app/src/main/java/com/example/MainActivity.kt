@@ -11,6 +11,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.example.ai.configureAppCheck
 import com.example.data.PendingTrialStroke
 import com.example.ui.auth.AuthScreen
 import com.example.ui.guest.GuestWallMode
@@ -30,6 +31,7 @@ private enum class UnauthRoute {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             EtchWallTheme {

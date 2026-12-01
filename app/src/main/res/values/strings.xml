@@ -92,4 +92,13 @@
     <string name="delete_account_message">This permanently deletes your artist profile, daily streak, all strokes you etched on PubWall, any reports you submitted, and your sign-in account. This action cannot be undone.</string>
     <string name="delete_account_confirm">Delete Permanently</string>
     <string name="action_cancel">Cancel</string>
+
+    <!-- Studio Muse (Gemini AI) -->
+    <string name="muse_title">Studio Muse</string>
+    <string name="muse_subtitle">Visual critiques &amp; creative sketch ideas powered by Gemini</string>
+    <string name="muse_open_action">Open Studio Muse AI assistant</string>
+    <string name="muse_analyze_wall">Analyze Wall</string>
+    <string name="muse_sketch_ideas">3 Sketch Ideas</string>
+    <string name="muse_send_question">Send question to Studio Muse</string>
+    <string name="muse_thinking">Observing the wall…</string>
 </resources>

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Map
@@ -75,7 +76,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.ai.StudioMuseViewModel
 import com.example.auth.onGoogleSignInClicked
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
@@ -87,6 +91,7 @@ import com.example.data.StrokeSimplifier
 import com.example.data.WallSectorMath
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.WallMinimap
+import com.example.ui.sheets.StudioMuseSheet
 import com.example.ui.sheets.WallAtlasSheet
 import com.example.ui.sheets.toolIcon
 import com.example.ui.theme.CharcoalPanel
@@ -136,8 +141,13 @@ fun GuestWallScreen(
     var draftSeed by remember { mutableLongStateOf(0L) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
+    val museViewModel: StudioMuseViewModel = viewModel()
+    val museStreamState by museViewModel.streamState.collectAsStateWithLifecycle()
+    val musePromptsState by museViewModel.promptsState.collectAsStateWithLifecycle()
+
     var showPigmentDrawer by remember { mutableStateOf(false) }
     var showAtlasSheet by remember { mutableStateOf(false) }
+    var showMuseSheet by remember { mutableStateOf(false) }
     var showMinimap by remember { mutableStateOf(false) }
     var isSigningIn by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -504,67 +514,90 @@ fun GuestWallScreen(
                 .padding(top = 68.dp, start = 12.dp)
         )
 
-        // Right-Edge Quick Zoom & Minimap Toggle Controls
-        Surface(
-            color = LimestonePaperLight.copy(alpha = 0.94f),
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, LimestoneBorder),
-            shadowElevation = 4.dp,
+        // Right-Edge Floating Controls: Studio Muse AI + Quick Zoom & Minimap Toggle
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = 12.dp)
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(vertical = 4.dp)
+            Surface(
+                color = CharcoalPanel,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.65f)),
+                shadowElevation = 6.dp
             ) {
                 IconButton(
-                    onClick = { zoomAround(1.35f, 0f, 0f) },
-                    modifier = Modifier.testTag("guest_zoom_in_button")
+                    onClick = { showMuseSheet = true },
+                    modifier = Modifier.testTag("guest_open_studio_muse_button")
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.action_zoom_in), tint = EspressoInk)
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = stringResource(R.string.muse_open_action),
+                        tint = OchreGold
+                    )
                 }
-                Text(
-                    text = "$zoomPercent%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TerracottaPrimary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { camera = camera.copy(zoom = 1f) }
-                        .padding(horizontal = 6.dp, vertical = 6.dp)
-                )
-                IconButton(
-                    onClick = { zoomAround(0.74f, 0f, 0f) },
-                    modifier = Modifier.testTag("guest_zoom_out_button")
+            }
+
+            Surface(
+                color = LimestonePaperLight.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, LimestoneBorder),
+                shadowElevation = 4.dp
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(vertical = 4.dp)
                 ) {
-                    Icon(Icons.Filled.Remove, contentDescription = stringResource(R.string.action_zoom_out), tint = EspressoInk)
-                }
-                HorizontalDivider(
-                    modifier = Modifier
-                        .width(26.dp)
-                        .padding(vertical = 2.dp),
-                    thickness = 1.dp,
-                    color = LimestoneBorder
-                )
-                IconButton(
-                    onClick = { showMinimap = !showMinimap },
-                    modifier = Modifier.testTag("guest_minimap_toggle_button")
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (showMinimap) TerracottaPrimary else Color.Transparent)
+                    IconButton(
+                        onClick = { zoomAround(1.35f, 0f, 0f) },
+                        modifier = Modifier.testTag("guest_zoom_in_button")
                     ) {
-                        Icon(
-                            imageVector = if (showMinimap) Icons.Filled.Map else Icons.Outlined.Map,
-                            contentDescription = stringResource(
-                                if (showMinimap) R.string.minimap_toggle_hide else R.string.minimap_toggle_show
-                            ),
-                            tint = if (showMinimap) LimestonePaperLight else EspressoInk,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.action_zoom_in), tint = EspressoInk)
+                    }
+                    Text(
+                        text = "$zoomPercent%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TerracottaPrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { camera = camera.copy(zoom = 1f) }
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                    )
+                    IconButton(
+                        onClick = { zoomAround(0.74f, 0f, 0f) },
+                        modifier = Modifier.testTag("guest_zoom_out_button")
+                    ) {
+                        Icon(Icons.Filled.Remove, contentDescription = stringResource(R.string.action_zoom_out), tint = EspressoInk)
+                    }
+                    HorizontalDivider(
+                        modifier = Modifier
+                            .width(26.dp)
+                            .padding(vertical = 2.dp),
+                        thickness = 1.dp,
+                        color = LimestoneBorder
+                    )
+                    IconButton(
+                        onClick = { showMinimap = !showMinimap },
+                        modifier = Modifier.testTag("guest_minimap_toggle_button")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (showMinimap) TerracottaPrimary else Color.Transparent)
+                        ) {
+                            Icon(
+                                imageVector = if (showMinimap) Icons.Filled.Map else Icons.Outlined.Map,
+                                contentDescription = stringResource(
+                                    if (showMinimap) R.string.minimap_toggle_hide else R.string.minimap_toggle_show
+                                ),
+                                tint = if (showMinimap) LimestonePaperLight else EspressoInk,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -876,6 +909,39 @@ fun GuestWallScreen(
                 val (wx, wy) = WallSectorMath.sectorCenterWorld(cx, cy)
                 camera = CameraState(wx, wy, 0.85f)
             }
+        )
+    }
+
+    if (showMuseSheet) {
+        StudioMuseSheet(
+            equippedTool = selectedTool,
+            streamState = museStreamState,
+            promptsState = musePromptsState,
+            onAnalyzeWallView = {
+                museViewModel.analyzeCurrentWallView(
+                    strokes = previewWallStrokes,
+                    camera = camera,
+                    viewportSizePx = viewportSize,
+                    equippedTool = selectedTool
+                )
+            },
+            onGenerateSketchPrompts = {
+                museViewModel.generateSketchPrompts(selectedTool)
+            },
+            onAskQuestion = { question ->
+                museViewModel.askStudioMuse(
+                    question = question,
+                    equippedTool = selectedTool,
+                    visibleStrokeCount = previewWallStrokes.size
+                )
+            },
+            onApplyPigment = { argb ->
+                if (!isGazer) {
+                    selectedColorArgb = argb
+                    interactionMode = InteractionMode.DRAW
+                }
+            },
+            onDismiss = { showMuseSheet = false }
         )
     }
 }
