@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_etchwall_mark_1796101316195"
+        android:drawable="@drawable/ic_pubwall_icon_1796105471287"
         android:gravity="center" />
 </layer-list>
