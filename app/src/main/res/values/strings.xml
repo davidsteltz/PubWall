@@ -64,4 +64,32 @@
     <string name="trial_limit_banner">15/15 free strokes used · Sign in with Google to publish to the live wall &amp; unlock 30/hr</string>
     <string name="action_sign_in_short">Sign In</string>
     <string name="action_back_welcome">Back to welcome screen</string>
+
+    <!-- Community Guidelines, Safety & Account Deletion -->
+    <string name="guidelines_title">PubWall Community Guidelines</string>
+    <string name="guidelines_intro">PubWall is a shared public canvas. Before drawing, please agree to keep the wall welcoming and safe for everyone:</string>
+    <string name="guidelines_rule_respect">Keep artwork PG-13 and respectful — no hate speech, harassment, slurs, or explicit imagery.</string>
+    <string name="guidelines_rule_pace">Share the space fairly — 30 strokes per hour keeps a friendly pace for every artist.</string>
+    <string name="guidelines_rule_safety">Report inappropriate drawings or block artists anytime from Wall Safety or Artist Studio.</string>
+    <string name="guidelines_accept">I Agree — Enter Wall</string>
+    <string name="guidelines_view_action">Community Guidelines</string>
+    <string name="safety_title">Wall Safety &amp; Moderation</string>
+    <string name="safety_subtitle">Report inappropriate drawings or block artists to immediately hide their strokes from your view.</string>
+    <string name="safety_open_action">Report Artwork &amp; Block Artists</string>
+    <string name="safety_artists_section">Artists on the Wall</string>
+    <string name="safety_blocked_section">Blocked Artists</string>
+    <string name="safety_no_other_artists">No drawings from other artists are currently on the wall.</string>
+    <string name="safety_no_blocked_artists">You haven\'t blocked any artists.</string>
+    <string name="safety_report_action">Report</string>
+    <string name="safety_block_action">Block</string>
+    <string name="safety_unblock_action">Unblock</string>
+    <string name="safety_report_dialog_title">Report Artwork</string>
+    <string name="safety_report_details_hint">Optional details (max 300 chars)</string>
+    <string name="safety_report_also_block">Also block this artist &amp; hide their strokes</string>
+    <string name="safety_report_submit">Submit Report</string>
+    <string name="delete_account_action">Delete Account &amp; Data</string>
+    <string name="delete_account_title">Delete PubWall Account?</string>
+    <string name="delete_account_message">This permanently deletes your artist profile, daily streak, all strokes you etched on PubWall, any reports you submitted, and your sign-in account. This action cannot be undone.</string>
+    <string name="delete_account_confirm">Delete Permanently</string>
+    <string name="action_cancel">Cancel</string>
 </resources>

@@ -73,7 +73,34 @@ service cloud.firestore {
              data.lastViewportY is number &&
              data.lastViewportY >= -1000000 && data.lastViewportY <= 1000000 &&
              data.lastViewportZoom is number &&
-             data.lastViewportZoom >= 0.15 && data.lastViewportZoom <= 8.0;
+             data.lastViewportZoom >= 0.15 && data.lastViewportZoom <= 8.0 &&
+             (!('blockedUserIds' in data) || (data.blockedUserIds is list && data.blockedUserIds.size() <= 200)) &&
+             (!('guidelinesAccepted' in data) || data.guidelinesAccepted is bool);
+    }
+
+    function isValidReportReason(reason) {
+      return reason in [
+        'hate_or_harassment',
+        'explicit_content',
+        'spam_or_vandalism',
+        'other'
+      ];
+    }
+
+    function isValidWallReport(data) {
+      return data.reporterId is string &&
+             data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
+             data.reportedUserId is string &&
+             data.reportedUserId.size() >= 1 && data.reportedUserId.size() <= 128 &&
+             data.reportedUserId != data.reporterId &&
+             data.reportedAuthorName is string &&
+             data.reportedAuthorName.size() >= 1 && data.reportedAuthorName.size() <= 40 &&
+             data.strokeId is string && isValidId(data.strokeId) &&
+             data.chunkId is string &&
+             data.chunkId.size() >= 3 && data.chunkId.size() <= 32 &&
+             data.chunkId.matches('^c_-?[0-9]+_-?[0-9]+$') &&
+             isValidReportReason(data.reason) &&
+             data.details is string && data.details.size() <= 300;
     }
 
     function isValidWallStroke(data) {
@@ -125,6 +152,7 @@ service cloud.firestore {
           'currentStreak', 'longestStreak', 'lastActiveDay',
           'hourBucket', 'strokesThisHour', 'selectedTool', 'selectedColor',
           'lastViewportX', 'lastViewportY', 'lastViewportZoom',
+          'blockedUserIds', 'guidelinesAccepted',
           'createdAt', 'updatedAt'
         ]) &&
         incoming().userId == request.auth.uid &&
@@ -133,6 +161,7 @@ service cloud.firestore {
         incoming().currentStreak == 0 &&
         incoming().longestStreak == 0 &&
         incoming().strokesThisHour == 0 &&
+        (!('blockedUserIds' in incoming()) || incoming().blockedUserIds.size() == 0) &&
         incoming().createdAt is timestamp &&
         incoming().createdAt <= request.time &&
         incoming().updatedAt is timestamp &&
@@ -180,6 +209,12 @@ service cloud.firestore {
             incoming().activeDays <= existing().activeDays + 1 &&
             incoming().activeDays >= existing().activeDays &&
             isToolUnlockedForProfile(incoming().selectedTool, incoming())
+          ) ||
+          // Action 4: Community guidelines acceptance and blocked artists list update
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'blockedUserIds', 'guidelinesAccepted', 'updatedAt'
+            ])
           )
         );
 
@@ -221,6 +256,34 @@ service cloud.firestore {
       allow update: if false;
 
       allow delete: if isSignedIn() && isValidId(strokeId) && existing().userId == request.auth.uid;
+    }
+
+    // --- COLLECTION: /wall_reports/{reportId} ---
+    // Owner-isolated UGC moderation reports (reporter can create, view own, and delete during account deletion)
+    match /wall_reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && existing().reporterId == request.auth.uid;
+
+      allow list: if isSignedIn() && existing().reporterId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        isValidId(reportId) &&
+        incoming().keys().hasAll([
+          'reporterId', 'reportedUserId', 'reportedAuthorName',
+          'strokeId', 'chunkId', 'reason', 'details', 'createdAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'reporterId', 'reportedUserId', 'reportedAuthorName',
+          'strokeId', 'chunkId', 'reason', 'details', 'createdAt'
+        ]) &&
+        incoming().reporterId == request.auth.uid &&
+        incoming().createdAt is timestamp &&
+        incoming().createdAt <= request.time &&
+        isValidWallReport(incoming()) &&
+        exists(/databases/$(database)/documents/wall_strokes/$(incoming().strokeId));
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(reportId) && existing().reporterId == request.auth.uid;
     }
   }
 }

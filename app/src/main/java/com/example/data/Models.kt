@@ -30,6 +30,8 @@ data class UserProfile(
     val lastViewportX: Double = 0.0,
     val lastViewportY: Double = 0.0,
     val lastViewportZoom: Double = 1.0,
+    val blockedUserIds: List<String> = emptyList(),
+    val guidelinesAccepted: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -121,6 +123,22 @@ data class SectorSummary(
     val cy: Int,
     val strokeCount: Int,
     val artistCount: Int
+)
+
+enum class ReportReason(val id: String, val label: String) {
+    HATE_OR_HARASSMENT("hate_or_harassment", "Hate speech or harassment"),
+    EXPLICIT_CONTENT("explicit_content", "Explicit or adult imagery"),
+    SPAM_OR_VANDALISM("spam_or_vandalism", "Spam or vandalism"),
+    OTHER("other", "Other guideline violation")
+}
+
+data class ArtistWallEntry(
+    val userId: String,
+    val authorName: String,
+    val latestStrokeId: String,
+    val latestChunkId: String,
+    val strokeCount: Int,
+    val isInCurrentSector: Boolean
 )
 
 object QuotaClock {

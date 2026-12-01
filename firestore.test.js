@@ -298,3 +298,81 @@ test("Public wall queries require visibility or userId filter; only owner can un
   });
   await assertSucceeds(undoBatch.commit());
 });
+
+// 5. UGC Safety: Guidelines Acceptance, Artist Blocking, Wall Reports, and Account Deletion
+test("Users can accept guidelines, block artists, submit isolated UGC reports, and delete own data", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).set(validProfilePayload(ALICE_UID));
+    await ctx.firestore().collection("users").doc(BOB_UID).set(validProfilePayload(BOB_UID));
+    await ctx.firestore().collection("wall_strokes").doc("bob_stroke_99").set(
+      validStrokePayload(BOB_UID, { authorName: "Bob Sketcher" })
+    );
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  // Alice accepts guidelines & blocks Bob
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      guidelinesAccepted: true,
+      blockedUserIds: [BOB_UID],
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Alice submits a valid moderation report against Bob's existing stroke
+  const validReport = {
+    reporterId: ALICE_UID,
+    reportedUserId: BOB_UID,
+    reportedAuthorName: "Bob Sketcher",
+    strokeId: "bob_stroke_99",
+    chunkId: "c_0_0",
+    reason: "spam_or_vandalism",
+    details: "Repeated scribbles covering artwork",
+    createdAt: new Date(Date.now() - 300),
+  };
+  await assertSucceeds(
+    aliceDb.collection("wall_reports").doc("report_001").set(validReport)
+  );
+
+  // Unauthenticated and Bob CANNOT read or list Alice's reports
+  await assertFails(unauthDb.collection("wall_reports").doc("report_001").get());
+  await assertFails(bobDb.collection("wall_reports").doc("report_001").get());
+  await assertFails(bobDb.collection("wall_reports").get());
+
+  // Self-reporting or invalid reason or non-existent stroke MUST FAIL
+  await assertFails(
+    bobDb.collection("wall_reports").doc("report_self").set({
+      ...validReport,
+      reporterId: BOB_UID,
+      reportedUserId: BOB_UID,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("wall_reports").doc("report_bad_reason").set({
+      ...validReport,
+      reason: "invalid_reason",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("wall_reports").doc("report_missing_stroke").set({
+      ...validReport,
+      strokeId: "does_not_exist",
+    })
+  );
+
+  // Reports are immutable
+  await assertFails(
+    aliceDb.collection("wall_reports").doc("report_001").update({ details: "edited" })
+  );
+
+  // Account deletion: Alice can list & delete her own reports and delete her own profile
+  await assertSucceeds(
+    aliceDb.collection("wall_reports").where("reporterId", "==", ALICE_UID).get()
+  );
+  await assertSucceeds(aliceDb.collection("wall_reports").doc("report_001").delete());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).delete());
+});
+

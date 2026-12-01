@@ -1,0 +1,584 @@
+package com.example.ui.sheets
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.Gavel
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import com.example.R
+import com.example.data.ArtistWallEntry
+import com.example.data.ReportReason
+import com.example.data.WallSectorMath
+import com.example.ui.theme.EspressoInk
+import com.example.ui.theme.LimestoneBorder
+import com.example.ui.theme.LimestoneCanvas
+import com.example.ui.theme.LimestonePaperLight
+import com.example.ui.theme.SageContainer
+import com.example.ui.theme.SageSync
+import com.example.ui.theme.TerracottaPrimary
+
+@Composable
+fun CommunityGuidelinesDialog(
+    requireAcceptance: Boolean,
+    onAccept: () -> Unit,
+    onDismissOrSignOut: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = {
+            if (!requireAcceptance) onDismissOrSignOut()
+        },
+        properties = DialogProperties(
+            dismissOnBackPress = !requireAcceptance,
+            dismissOnClickOutside = !requireAcceptance
+        ),
+        containerColor = LimestonePaperLight,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.Gavel,
+                contentDescription = null,
+                tint = TerracottaPrimary,
+                modifier = Modifier.size(28.dp)
+            )
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.guidelines_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = EspressoInk
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.guidelines_intro),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                GuidelineBullet(text = stringResource(R.string.guidelines_rule_respect))
+                GuidelineBullet(text = stringResource(R.string.guidelines_rule_pace))
+                GuidelineBullet(text = stringResource(R.string.guidelines_rule_safety))
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = if (requireAcceptance) onAccept else onDismissOrSignOut,
+                colors = ButtonDefaults.buttonColors(containerColor = EspressoInk),
+                modifier = Modifier.testTag("guidelines_accept_button")
+            ) {
+                Text(
+                    text = if (requireAcceptance) {
+                        stringResource(R.string.guidelines_accept)
+                    } else {
+                        stringResource(R.string.action_close)
+                    },
+                    color = LimestonePaperLight
+                )
+            }
+        },
+        dismissButton = if (requireAcceptance) {
+            {
+                TextButton(
+                    onClick = onDismissOrSignOut,
+                    modifier = Modifier.testTag("guidelines_sign_out_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_sign_out),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            null
+        }
+    )
+}
+
+@Composable
+private fun GuidelineBullet(text: String) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.CheckCircle,
+            contentDescription = null,
+            tint = SageSync,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(18.dp)
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = EspressoInk
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WallSafetySheet(
+    artistsOnWall: List<ArtistWallEntry>,
+    blockedUserIds: List<String>,
+    isSubmittingReport: Boolean,
+    onDismiss: () -> Unit,
+    onBlockArtist: (userId: String, authorName: String) -> Unit,
+    onUnblockArtist: (userId: String) -> Unit,
+    onSubmitReport: (
+        entry: ArtistWallEntry,
+        reason: ReportReason,
+        details: String,
+        alsoBlock: Boolean
+    ) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var reportTarget by remember { mutableStateOf<ArtistWallEntry?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = LimestonePaperLight
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = TerracottaPrimary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Column {
+                        Text(
+                            text = stringResource(R.string.safety_title),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = EspressoInk
+                        )
+                        Text(
+                            text = stringResource(R.string.safety_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    text = stringResource(R.string.safety_artists_section),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = EspressoInk
+                )
+            }
+
+            if (artistsOnWall.isEmpty()) {
+                item {
+                    Surface(
+                        color = LimestoneCanvas,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(R.string.safety_no_other_artists),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
+            } else {
+                items(artistsOnWall, key = { it.userId }) { entry ->
+                    val sectorPair = WallSectorMath.parseSector(entry.latestChunkId)
+                    val sectorLabel = if (sectorPair != null) {
+                        "Sector (${sectorPair.first}, ${sectorPair.second})"
+                    } else {
+                        entry.latestChunkId
+                    }
+                    Surface(
+                        color = LimestoneCanvas,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("safety_artist_${entry.userId}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.authorName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = EspressoInk
+                                    )
+                                    Text(
+                                        text = "${entry.strokeCount} stroke${if (entry.strokeCount == 1) "" else "s"}  •  $sectorLabel",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (entry.isInCurrentSector) {
+                                    Surface(
+                                        color = SageContainer,
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(
+                                            text = "NEARBY",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = EspressoInk,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { reportTarget = entry },
+                                    border = BorderStroke(1.dp, TerracottaPrimary.copy(alpha = 0.6f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("report_artist_${entry.userId}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Flag,
+                                        contentDescription = null,
+                                        tint = TerracottaPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.safety_report_action),
+                                        color = TerracottaPrimary
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = { onBlockArtist(entry.userId, entry.authorName) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("block_artist_${entry.userId}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Block,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(text = stringResource(R.string.safety_block_action))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                HorizontalDivider(color = LimestoneBorder)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "${stringResource(R.string.safety_blocked_section)} (${blockedUserIds.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = EspressoInk
+                )
+            }
+
+            if (blockedUserIds.isEmpty()) {
+                item {
+                    Text(
+                        text = stringResource(R.string.safety_no_blocked_artists),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                items(blockedUserIds, key = { it }) { blockedId ->
+                    Surface(
+                        color = LimestoneCanvas,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Blocked Artist (${blockedId.take(8)}…)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = EspressoInk
+                            )
+                            TextButton(
+                                onClick = { onUnblockArtist(blockedId) },
+                                modifier = Modifier.testTag("unblock_artist_$blockedId")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.safety_unblock_action),
+                                    color = TerracottaPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(16.dp)) }
+        }
+    }
+
+    reportTarget?.let { target ->
+        ReportArtworkDialog(
+            entry = target,
+            isSubmitting = isSubmittingReport,
+            onDismiss = { reportTarget = null },
+            onSubmit = { reason, details, alsoBlock ->
+                onSubmitReport(target, reason, details, alsoBlock)
+                reportTarget = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun ReportArtworkDialog(
+    entry: ArtistWallEntry,
+    isSubmitting: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (reason: ReportReason, details: String, alsoBlock: Boolean) -> Unit
+) {
+    var selectedReason by remember { mutableStateOf(ReportReason.SPAM_OR_VANDALISM) }
+    var details by remember { mutableStateOf("") }
+    var alsoBlock by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        containerColor = LimestonePaperLight,
+        title = {
+            Text(
+                text = "${stringResource(R.string.safety_report_dialog_title)} · ${entry.authorName}",
+                style = MaterialTheme.typography.titleLarge,
+                color = EspressoInk
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ReportReason.entries.forEach { reason ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedReason = reason }
+                            .padding(vertical = 2.dp)
+                            .testTag("report_reason_${reason.id}")
+                    ) {
+                        RadioButton(
+                            selected = selectedReason == reason,
+                            onClick = { selectedReason = reason },
+                            colors = RadioButtonDefaults.colors(selectedColor = TerracottaPrimary)
+                        )
+                        Text(
+                            text = reason.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = EspressoInk
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = details,
+                    onValueChange = { if (it.length <= 300) details = it },
+                    label = { Text(stringResource(R.string.safety_report_details_hint)) },
+                    maxLines = 3,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("report_details_input")
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { alsoBlock = !alsoBlock }
+                ) {
+                    Checkbox(
+                        checked = alsoBlock,
+                        onCheckedChange = { alsoBlock = it },
+                        colors = CheckboxDefaults.colors(checkedColor = TerracottaPrimary)
+                    )
+                    Text(
+                        text = stringResource(R.string.safety_report_also_block),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = EspressoInk
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSubmit(selectedReason, details, alsoBlock) },
+                enabled = !isSubmitting,
+                colors = ButtonDefaults.buttonColors(containerColor = TerracottaPrimary),
+                modifier = Modifier.testTag("submit_report_button")
+            ) {
+                if (isSubmitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.safety_report_submit),
+                        color = Color.White
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isSubmitting
+            ) {
+                Text(stringResource(R.string.action_cancel), color = EspressoInk)
+            }
+        }
+    )
+}
+
+@Composable
+fun DeleteAccountConfirmDialog(
+    isDeleting: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmDelete: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = { if (!isDeleting) onDismiss() },
+        containerColor = LimestonePaperLight,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.DeleteForever,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(28.dp)
+            )
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.delete_account_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = EspressoInk
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.delete_account_message),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmDelete,
+                enabled = !isDeleting,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier.testTag("confirm_delete_account_button")
+            ) {
+                if (isDeleting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.delete_account_confirm),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isDeleting,
+                modifier = Modifier.testTag("cancel_delete_account_button")
+            ) {
+                Text(stringResource(R.string.action_cancel), color = EspressoInk)
+            }
+        }
+    )
+}

@@ -30,10 +30,13 @@ import androidx.compose.material.icons.filled.FormatPaint
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.FilterCenterFocus
+import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.ZoomOutMap
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -99,6 +102,9 @@ fun ArtistStudioSheet(
     onDismiss: () -> Unit,
     onSelectTool: (DrawingTool) -> Unit,
     onSaveArtistName: (String) -> Unit,
+    onOpenSafety: () -> Unit,
+    onOpenGuidelines: () -> Unit,
+    onRequestDeleteAccount: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -380,30 +386,112 @@ fun ArtistStudioSheet(
                 }
             }
 
-            // Sign Out Footer
+            // Community Safety, Guidelines, Sign Out & Delete Account Footer
             item {
                 HorizontalDivider(color = LimestoneBorder)
-                Spacer(modifier = Modifier.height(6.dp))
-                OutlinedButton(
-                    onClick = onSignOut,
-                    border = BorderStroke(1.dp, LimestoneBorder),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("sign_out_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.Logout,
-                        contentDescription = null,
-                        tint = EspressoInk,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.action_sign_out),
-                        color = EspressoInk
-                    )
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenSafety()
+                        },
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("open_safety_from_studio_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Shield,
+                            contentDescription = null,
+                            tint = TerracottaPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        val blockedCount = uiState.profile.blockedUserIds.size
+                        Text(
+                            text = if (blockedCount > 0) {
+                                "${stringResource(R.string.safety_open_action)} ($blockedCount blocked)"
+                            } else {
+                                stringResource(R.string.safety_open_action)
+                            },
+                            color = EspressoInk
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenGuidelines()
+                        },
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("open_guidelines_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Gavel,
+                            contentDescription = null,
+                            tint = EspressoInk,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.guidelines_view_action),
+                            color = EspressoInk
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("sign_out_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Logout,
+                            contentDescription = null,
+                            tint = EspressoInk,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.action_sign_out),
+                            color = EspressoInk
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onRequestDeleteAccount()
+                        },
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("delete_account_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteForever,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.delete_account_action),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
             }
@@ -475,7 +563,8 @@ fun WallAtlasSheet(
     onJumpOrigin: () -> Unit,
     onJumpMyLatest: () -> Unit,
     onFitWall: () -> Unit,
-    onJumpSector: (Int, Int) -> Unit
+    onJumpSector: (Int, Int) -> Unit,
+    onOpenSafety: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -590,6 +679,34 @@ fun WallAtlasSheet(
                         Icon(Icons.Outlined.ZoomOutMap, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Fit All")
+                    }
+                }
+            }
+
+            if (onOpenSafety != null) {
+                item {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenSafety()
+                        },
+                        border = BorderStroke(1.dp, TerracottaPrimary.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("atlas_open_safety_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Shield,
+                            contentDescription = null,
+                            tint = TerracottaPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.safety_open_action),
+                            color = TerracottaPrimary
+                        )
                     }
                 }
             }

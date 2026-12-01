@@ -129,6 +129,8 @@ class WallRepository(
                 "lastViewportX" to 0.0,
                 "lastViewportY" to 0.0,
                 "lastViewportZoom" to 1.0,
+                "blockedUserIds" to emptyList<String>(),
+                "guidelinesAccepted" to false,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -329,6 +331,135 @@ class WallRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acceptCommunityGuidelines(userId: String): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Refusing cross-user guidelines acceptance." }
+            db.collection("users").document(userId).update(
+                mapOf(
+                    "guidelinesAccepted" to true,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateBlockedUsers(userId: String, blockedUserIds: List<String>): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Refusing cross-user block list update." }
+            val cleaned = blockedUserIds
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != userId }
+                .distinct()
+                .take(200)
+                .toList()
+            db.collection("users").document(userId).update(
+                mapOf(
+                    "blockedUserIds" to cleaned,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitWallReport(
+        reporterId: String,
+        reportedUserId: String,
+        reportedAuthorName: String,
+        strokeId: String,
+        chunkId: String,
+        reason: ReportReason,
+        details: String
+    ): Result<Unit> {
+        var path = "wall_reports"
+        return try {
+            val uid = requireUserId()
+            check(uid == reporterId) { "Refusing spoofed reporter UID." }
+            require(reportedUserId != reporterId) { "You cannot report your own artwork." }
+            val reportRef = db.collection("wall_reports").document()
+            path = reportRef.path
+            val payload = mapOf(
+                "reporterId" to reporterId,
+                "reportedUserId" to reportedUserId,
+                "reportedAuthorName" to sanitizeArtistName(reportedAuthorName),
+                "strokeId" to strokeId,
+                "chunkId" to chunkId,
+                "reason" to reason.id,
+                "details" to details.trim().take(300),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            reportRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAllUserData(userId: String): Result<Unit> {
+        var path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Refusing cross-user account data deletion." }
+
+            // 1. Delete all wall strokes authored by this user (batched in chunks of 400)
+            path = "wall_strokes"
+            val myStrokes = db.collection("wall_strokes")
+                .whereEqualTo("userId", userId)
+                .get()
+                .await()
+            for (chunk in myStrokes.documents.chunked(400)) {
+                val batch = db.batch()
+                for (doc in chunk) {
+                    batch.delete(doc.reference)
+                }
+                batch.commit().await()
+            }
+
+            // 2. Delete all moderation reports submitted by this user
+            path = "wall_reports"
+            val myReports = db.collection("wall_reports")
+                .whereEqualTo("reporterId", userId)
+                .get()
+                .await()
+            for (chunk in myReports.documents.chunked(400)) {
+                val batch = db.batch()
+                for (doc in chunk) {
+                    batch.delete(doc.reference)
+                }
+                batch.commit().await()
+            }
+
+            // 3. Delete user profile document
+            path = "users/$userId"
+            db.collection("users").document(userId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }

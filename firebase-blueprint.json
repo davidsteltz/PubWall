@@ -69,6 +69,14 @@
           "type": "number",
           "description": "Last zoom scale on the infinite wall (0.15..8.0)."
         },
+        "blockedUserIds": {
+          "type": "array",
+          "description": "List of artist userIds blocked by this user so their strokes are hidden locally (max 200)."
+        },
+        "guidelinesAccepted": {
+          "type": "boolean",
+          "description": "Whether the user has accepted PubWall's community guidelines."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -199,6 +207,62 @@
         "maxY",
         "createdAt"
       ]
+    },
+    "WallReport": {
+      "title": "WallReport",
+      "description": "User-submitted moderation report flagging inappropriate artwork or artists on the public wall.",
+      "type": "object",
+      "properties": {
+        "reporterId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user submitting the report."
+        },
+        "reportedUserId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the reported stroke author."
+        },
+        "reportedAuthorName": {
+          "type": "string",
+          "description": "Display name of the reported artist at report time (1-40 chars)."
+        },
+        "strokeId": {
+          "type": "string",
+          "description": "Document ID of the flagged stroke in wall_strokes."
+        },
+        "chunkId": {
+          "type": "string",
+          "description": "Spatial sector identifier of the flagged stroke."
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "hate_or_harassment",
+            "explicit_content",
+            "spam_or_vandalism",
+            "other"
+          ],
+          "description": "Categorized moderation reason."
+        },
+        "details": {
+          "type": "string",
+          "description": "Optional additional context provided by the reporter (0-300 chars)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "reporterId",
+        "reportedUserId",
+        "reportedAuthorName",
+        "strokeId",
+        "chunkId",
+        "reason",
+        "details",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -206,13 +270,19 @@
       "schema": {
         "$ref": "#/entities/UserProfile"
       },
-      "description": "Private per-user artist progression, hourly quota counter, and cross-device studio state."
+      "description": "Private per-user artist progression, hourly quota counter, safety preferences, and cross-device studio state."
     },
     "/wall_strokes/{strokeId}": {
       "schema": {
         "$ref": "#/entities/WallStroke"
       },
       "description": "Shared infinite public wall strokes observed in real time by all authenticated artists."
+    },
+    "/wall_reports/{reportId}": {
+      "schema": {
+        "$ref": "#/entities/WallReport"
+      },
+      "description": "Owner-isolated moderation reports submitted by authenticated users for Play Store UGC safety."
     }
   }
 }

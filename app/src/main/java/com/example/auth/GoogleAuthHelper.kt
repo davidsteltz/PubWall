@@ -15,6 +15,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
@@ -134,5 +135,59 @@ fun signOutUser(
                 onSignOutComplete()
             }
         }
+    }
+}
+
+suspend fun deleteCurrentAuthAccount(
+    context: Context,
+    credentialManager: CredentialManager
+): Result<Unit> {
+    val user = Firebase.auth.currentUser
+        ?: return Result.failure(IllegalStateException("No signed-in account found."))
+    return try {
+        user.delete().await()
+        clearLocalCredentialsQuietly(credentialManager)
+        Result.success(Unit)
+    } catch (_: FirebaseAuthRecentLoginRequiredException) {
+        // Re-authenticate with Google via Credential Manager so account deletion succeeds in one flow
+        try {
+            val clientId = context.getString(R.string.default_web_client_id)
+            val activity = context.findActivity()
+                ?: return Result.failure(IllegalStateException("Unable to locate Activity for re-authentication."))
+            val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+            val request = GetCredentialRequest.Builder()
+                .addCredentialOption(signInOption)
+                .build()
+            val cred = credentialManager.getCredential(activity, request).credential
+            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                user.reauthenticate(GoogleAuthProvider.getCredential(token, null)).await()
+                user.delete().await()
+                clearLocalCredentialsQuietly(credentialManager)
+                Result.success(Unit)
+            } else {
+                Result.failure(IllegalStateException("Unexpected credential type during re-authentication."))
+            }
+        } catch (e: GetCredentialCancellationException) {
+            Log.w(AUTH_TAG, "Re-authentication cancelled during account deletion: ${e.message}")
+            Result.failure(IllegalStateException("Please confirm your Google account to finish deleting your account."))
+        } catch (e: Exception) {
+            Log.e(AUTH_TAG, "Account deletion after re-auth failed", e)
+            Result.failure(e)
+        }
+    } catch (e: Exception) {
+        Log.e(AUTH_TAG, "Account deletion failed", e)
+        Result.failure(e)
+    }
+}
+
+private suspend fun clearLocalCredentialsQuietly(credentialManager: CredentialManager) {
+    withContext(NonCancellable) {
+        try {
+            credentialManager.clearCredentialState(ClearCredentialStateRequest())
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Failed to clear credential state after deletion: ${e.message}")
+        }
+        Firebase.auth.signOut()
     }
 }

@@ -81,6 +81,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
+import com.example.auth.deleteCurrentAuthAccount
 import com.example.auth.signOutUser
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
@@ -91,7 +92,10 @@ import com.example.data.WallRepository
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.WallMinimap
 import com.example.ui.sheets.ArtistStudioSheet
+import com.example.ui.sheets.CommunityGuidelinesDialog
+import com.example.ui.sheets.DeleteAccountConfirmDialog
 import com.example.ui.sheets.WallAtlasSheet
+import com.example.ui.sheets.WallSafetySheet
 import com.example.ui.sheets.toolIcon
 import com.example.ui.theme.CharcoalPanel
 import com.example.ui.theme.CharcoalPanelElevated
@@ -106,6 +110,7 @@ import com.example.viewmodel.WallFeedState
 import com.example.viewmodel.WallUiState
 import com.example.viewmodel.WallViewModel
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
@@ -148,8 +153,8 @@ fun WallScreen(
         }
     }
 
-    LaunchedEffect(uiState.profileLoaded, pendingTrialStrokes) {
-        if (uiState.profileLoaded && pendingTrialStrokes.isNotEmpty()) {
+    LaunchedEffect(uiState.profileLoaded, uiState.profile.guidelinesAccepted, pendingTrialStrokes) {
+        if (uiState.profileLoaded && uiState.profile.guidelinesAccepted && pendingTrialStrokes.isNotEmpty()) {
             viewModel.publishPendingTrialStrokes(pendingTrialStrokes, onTrialStrokesConsumed)
         }
     }
@@ -160,6 +165,9 @@ fun WallScreen(
 
     var showStudioSheet by remember { mutableStateOf(false) }
     var showAtlasSheet by remember { mutableStateOf(false) }
+    var showSafetySheet by remember { mutableStateOf(false) }
+    var showGuidelinesViewer by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
     var showPigmentDrawer by remember { mutableStateOf(false) }
     var showMinimap by remember { mutableStateOf(false) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -860,6 +868,9 @@ fun WallScreen(
             onDismiss = { showStudioSheet = false },
             onSelectTool = { viewModel.selectTool(it) },
             onSaveArtistName = { viewModel.updateArtistName(it) },
+            onOpenSafety = { showSafetySheet = true },
+            onOpenGuidelines = { showGuidelinesViewer = true },
+            onRequestDeleteAccount = { showDeleteAccountDialog = true },
             onSignOut = {
                 showStudioSheet = false
                 signOutUser(
@@ -889,7 +900,69 @@ fun WallScreen(
                     viewportHeightPx = viewportSize.height.toFloat()
                 )
             },
-            onJumpSector = { cx, cy -> viewModel.jumpToSector(cx, cy) }
+            onJumpSector = { cx, cy -> viewModel.jumpToSector(cx, cy) },
+            onOpenSafety = { showSafetySheet = true }
+        )
+    }
+
+    if (showSafetySheet) {
+        WallSafetySheet(
+            artistsOnWall = viewModel.computeOtherWallArtists(strokes),
+            blockedUserIds = uiState.profile.blockedUserIds,
+            isSubmittingReport = uiState.isSubmittingReport,
+            onDismiss = { showSafetySheet = false },
+            onBlockArtist = { uid, name -> viewModel.blockArtist(uid, name) },
+            onUnblockArtist = { uid -> viewModel.unblockArtist(uid) },
+            onSubmitReport = { entry, reason, details, alsoBlock ->
+                viewModel.reportArtistStroke(entry, reason, details, alsoBlock)
+            }
+        )
+    }
+
+    val needsGuidelinesAcceptance = uiState.profileLoaded && !uiState.profile.guidelinesAccepted
+    if (needsGuidelinesAcceptance || showGuidelinesViewer) {
+        CommunityGuidelinesDialog(
+            requireAcceptance = needsGuidelinesAcceptance,
+            onAccept = { viewModel.acceptCommunityGuidelines() },
+            onDismissOrSignOut = {
+                if (needsGuidelinesAcceptance) {
+                    signOutUser(
+                        credentialManager = credentialManager,
+                        scope = scope,
+                        onSignOutComplete = onSignedOut
+                    )
+                } else {
+                    showGuidelinesViewer = false
+                }
+            }
+        )
+    }
+
+    if (showDeleteAccountDialog) {
+        DeleteAccountConfirmDialog(
+            isDeleting = uiState.isDeletingAccount,
+            onDismiss = { showDeleteAccountDialog = false },
+            onConfirmDelete = {
+                scope.launch {
+                    val dataDeleted = viewModel.deleteAllFirestoreDataForAccount()
+                    if (dataDeleted.isSuccess) {
+                        val authDeleted = deleteCurrentAuthAccount(context, credentialManager)
+                        if (authDeleted.isSuccess) {
+                            showDeleteAccountDialog = false
+                            onSignedOut()
+                        } else {
+                            viewModel.setDeletingAccount(
+                                deleting = false,
+                                errorMessage = authDeleted.exceptionOrNull()?.localizedMessage
+                                    ?: "Could not finish deleting auth account."
+                            )
+                            showDeleteAccountDialog = false
+                        }
+                    } else {
+                        showDeleteAccountDialog = false
+                    }
+                }
+            }
         )
     }
 }

@@ -3,11 +3,13 @@ package com.example.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ArtistWallEntry
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PendingTrialStroke
 import com.example.data.QuotaClock
+import com.example.data.ReportReason
 import com.example.data.SectorSummary
 import com.example.data.StrokePoint
 import com.example.data.UserProfile
@@ -23,6 +25,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -64,6 +68,8 @@ data class WallUiState(
     val secondsUntilQuotaReset: Int = QuotaClock.secondsUntilNextHour(),
     val isSyncingStroke: Boolean = false,
     val isUndoing: Boolean = false,
+    val isSubmittingReport: Boolean = false,
+    val isDeletingAccount: Boolean = false,
     val newlyUnlockedTool: DrawingTool? = null,
     val statusNotice: String? = null
 ) {
@@ -92,11 +98,22 @@ class WallViewModel(
     private val _uiState = MutableStateFlow(WallUiState())
     val uiState: StateFlow<WallUiState> = _uiState.asStateFlow()
 
-    val wallFeedState: StateFlow<WallFeedState> = repository.observePublicWallStrokes()
-        .map<List<WallStroke>, WallFeedState> { strokes ->
-            syncUndoStackWithServerStrokes(strokes)
-            WallFeedState.Ready(strokes)
+    private val blockedIdsFlow = _uiState
+        .map { it.profile.blockedUserIds.toSet() }
+        .distinctUntilChanged()
+
+    val wallFeedState: StateFlow<WallFeedState> = combine(
+        repository.observePublicWallStrokes(),
+        blockedIdsFlow
+    ) { strokes, blockedIds ->
+        syncUndoStackWithServerStrokes(strokes)
+        val filtered = if (blockedIds.isEmpty()) {
+            strokes
+        } else {
+            strokes.filter { it.userId !in blockedIds }
         }
+        WallFeedState.Ready(filtered) as WallFeedState
+    }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -338,6 +355,10 @@ class WallViewModel(
         if (state.wallGazerMode) return
         if (!state.profileLoaded) {
             showNotice("Connecting to PubWall studio…")
+            return
+        }
+        if (!state.profile.guidelinesAccepted) {
+            showNotice("Please accept the PubWall Community Guidelines before drawing.")
             return
         }
         if (state.isQuotaExhausted) {
@@ -593,6 +614,123 @@ class WallViewModel(
                 )
             }
             .sortedByDescending { it.strokeCount }
+    }
+
+    fun computeOtherWallArtists(strokes: List<WallStroke>): List<ArtistWallEntry> {
+        val currentChunkId = "c_${_uiState.value.currentSector.first}_${_uiState.value.currentSector.second}"
+        return strokes
+            .asSequence()
+            .filter { it.userId.isNotBlank() && it.userId != currentUserId && it.id.isNotBlank() }
+            .groupBy { it.userId }
+            .map { (uid, list) ->
+                val latest = list.last()
+                val inCurrent = list.any { it.chunkId == currentChunkId }
+                ArtistWallEntry(
+                    userId = uid,
+                    authorName = latest.authorName.ifBlank { "Wall Artist" },
+                    latestStrokeId = latest.id,
+                    latestChunkId = latest.chunkId,
+                    strokeCount = list.size,
+                    isInCurrentSector = inCurrent
+                )
+            }
+            .sortedWith(
+                compareByDescending<ArtistWallEntry> { it.isInCurrentSector }
+                    .thenByDescending { it.strokeCount }
+            )
+    }
+
+    fun acceptCommunityGuidelines() {
+        viewModelScope.launch {
+            val result = repository.acceptCommunityGuidelines(currentUserId)
+            result.onSuccess {
+                _uiState.update { state ->
+                    state.copy(profile = state.profile.copy(guidelinesAccepted = true))
+                }
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Could not save guidelines acceptance.")
+            }
+        }
+    }
+
+    fun blockArtist(targetUserId: String, authorName: String) {
+        if (targetUserId == currentUserId) return
+        val updatedList = (_uiState.value.profile.blockedUserIds + targetUserId).distinct()
+        viewModelScope.launch {
+            val result = repository.updateBlockedUsers(currentUserId, updatedList)
+            result.onSuccess {
+                showNotice("Blocked $authorName — their strokes are now hidden.")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Unable to block artist.")
+            }
+        }
+    }
+
+    fun unblockArtist(targetUserId: String) {
+        val updatedList = _uiState.value.profile.blockedUserIds.filterNot { it == targetUserId }
+        viewModelScope.launch {
+            val result = repository.updateBlockedUsers(currentUserId, updatedList)
+            result.onSuccess {
+                showNotice("Artist unblocked — their strokes are visible again.")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Unable to unblock artist.")
+            }
+        }
+    }
+
+    fun reportArtistStroke(
+        entry: ArtistWallEntry,
+        reason: ReportReason,
+        details: String,
+        alsoBlock: Boolean
+    ) {
+        if (_uiState.value.isSubmittingReport) return
+        _uiState.update { it.copy(isSubmittingReport = true) }
+        viewModelScope.launch {
+            val reportResult = repository.submitWallReport(
+                reporterId = currentUserId,
+                reportedUserId = entry.userId,
+                reportedAuthorName = entry.authorName,
+                strokeId = entry.latestStrokeId,
+                chunkId = entry.latestChunkId,
+                reason = reason,
+                details = details
+            )
+            if (reportResult.isSuccess && alsoBlock) {
+                val updatedBlocked = (_uiState.value.profile.blockedUserIds + entry.userId).distinct()
+                repository.updateBlockedUsers(currentUserId, updatedBlocked)
+            }
+            _uiState.update { it.copy(isSubmittingReport = false) }
+            reportResult.onSuccess {
+                showNotice(
+                    if (alsoBlock) {
+                        "Report submitted & ${entry.authorName} blocked."
+                    } else {
+                        "Report submitted for moderation review. Thank you."
+                    }
+                )
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Unable to submit report.")
+            }
+        }
+    }
+
+    suspend fun deleteAllFirestoreDataForAccount(): Result<Unit> {
+        viewportSyncJob?.cancel()
+        _uiState.update { it.copy(isDeletingAccount = true) }
+        val result = repository.deleteAllUserData(currentUserId)
+        if (result.isFailure) {
+            _uiState.update { it.copy(isDeletingAccount = false) }
+            showNotice(result.exceptionOrNull()?.localizedMessage ?: "Unable to delete account data.")
+        }
+        return result
+    }
+
+    fun setDeletingAccount(deleting: Boolean, errorMessage: String? = null) {
+        _uiState.update { it.copy(isDeletingAccount = deleting) }
+        if (!errorMessage.isNullOrBlank()) {
+            showNotice(errorMessage)
+        }
     }
 
     fun dismissUnlockCelebration() {
