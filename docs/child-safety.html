@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Child Safety Standards (CSAE Policy) — PubWall</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f1e7;
+      --card: #fbf8f2;
+      --ink: #231d19;
+      --muted: #61564d;
+      --accent: #b85332;
+      --border: #dfd6c7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 32px 16px 64px;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.65;
+    }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 36px 32px;
+      box-shadow: 0 8px 28px rgba(35, 29, 25, 0.06);
+    }
+    .eyebrow {
+      font-size: 12px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--accent);
+      font-weight: 700;
+      margin: 0 0 8px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 30px;
+      line-height: 1.2;
+    }
+    .meta {
+      color: var(--muted);
+      font-size: 14px;
+      margin: 0 0 28px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    h2 {
+      margin: 28px 0 10px;
+      font-size: 20px;
+      color: var(--ink);
+    }
+    p, li {
+      color: var(--ink);
+      font-size: 15px;
+    }
+    ul {
+      padding-left: 20px;
+    }
+    li {
+      margin-bottom: 8px;
+    }
+    .callout {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin: 20px 0;
+    }
+    a {
+      color: var(--accent);
+    }
+    footer {
+      margin-top: 32px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    @media (max-width: 600px) {
+      main { padding: 24px 20px; }
+      h1 { font-size: 24px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="eyebrow">PubWall · Child Safety Standards</p>
+    <h1>Standards Against Child Sexual Abuse and Exploitation (CSAE)</h1>
+    <p class="meta">
+      <strong>Effective Date:</strong> December 1, 2026 &nbsp;·&nbsp;
+      <strong>App Name:</strong> PubWall &nbsp;·&nbsp;
+      <strong>Package ID:</strong> <code>com.aistudio.etchwall.krmzvp</code>
+    </p>
+
+    <div class="callout">
+      <strong>Zero-Tolerance Commitment:</strong> PubWall strictly prohibits Child Sexual Abuse and
+      Exploitation (CSAE) and Child Sexual Abuse Material (CSAM) in any form. Any content, drawing,
+      artist signature, or behavior that depicts, promotes, facilitates, or solicits the abuse or
+      exploitation of minors is immediately removed and reported to the appropriate authorities.
+    </div>
+
+    <h2>1. Prohibited Content &amp; Conduct</h2>
+    <p>
+      The following are strictly forbidden across the PubWall shared canvas, artist handles, and any
+      user-generated inputs:
+    </p>
+    <ul>
+      <li>Any depiction, illustration, sketch, or representation of Child Sexual Abuse Material (CSAM) or sexualized minors.</li>
+      <li>Any form of Child Sexual Abuse and Exploitation (CSAE), including grooming, coercion, sextortion, or solicitation involving minors.</li>
+      <li>Links, references, handles, or messages intended to direct users to CSAM, CSAE, or exploitative off-platform communities.</li>
+      <li>Any sexually explicit imagery or content violating PubWall's PG-13 Community Guidelines.</li>
+    </ul>
+
+    <h2>2. Safety-by-Design Safeguards</h2>
+    <ul>
+      <li><strong>Adult Audience (18+):</strong> PubWall is intended for users aged 18 and older and is not directed to children.</li>
+      <li><strong>No Private Messaging or Media Uploads:</strong> PubWall does not support direct private messaging (DMs), user-to-user chat, photo/video uploads, or file sharing between users.</li>
+      <li><strong>Rate-Limited Vector Canvas:</strong> Shared wall participation is limited to vector drawing strokes paced at 30 strokes per hour, with mandatory Community Guidelines acceptance before contributing to the live shared wall.</li>
+      <li><strong>Verified Authentication for Shared Wall:</strong> Contributing to the live shared public wall requires verified Google Sign-In backed by Firebase Authentication and server-enforced Firestore security rules.</li>
+    </ul>
+
+    <h2>3. In-App Reporting &amp; User Blocking</h2>
+    <p>
+      PubWall provides built-in, always-accessible safety tools directly inside the app so users can flag
+      concerning content immediately:
+    </p>
+    <ul>
+      <li>
+        <strong>Report Artwork:</strong> Open <strong>Wall Atlas &rarr; Report Artwork &amp; Block Artists</strong>
+        or <strong>Artist Studio &rarr; Report Artwork &amp; Block Artists</strong> to submit a report identifying
+        the specific stroke, artist, violation category (including explicit content or other guideline violations),
+        and optional details.
+      </li>
+      <li>
+        <strong>Immediate Blocking:</strong> Users can block any artist directly from the report dialog or safety
+        sheet to immediately hide all of that artist's strokes from their canvas.
+      </li>
+    </ul>
+
+    <h2>4. Enforcement, Removal &amp; Legal Reporting</h2>
+    <ul>
+      <li><strong>Rapid Review &amp; Takedown:</strong> Safety reports are reviewed promptly. Any content that violates our CSAE/CSAM standards is removed immediately from the shared wall.</li>
+      <li><strong>Account Termination:</strong> Accounts found engaging in or attempting CSAE or CSAM are permanently banned from PubWall.</li>
+      <li><strong>Reporting to Authorities:</strong> In accordance with applicable child safety laws, PubWall reports confirmed CSAM or CSAE incidents and relevant account metadata to the <strong>National Center for Missing &amp; Exploited Children (NCMEC)</strong> and cooperates fully with law enforcement agencies worldwide.</li>
+    </ul>
+
+    <h2>5. Child Safety Point of Contact</h2>
+    <p>
+      To report a child safety concern, request urgent removal of harmful content, or contact our designated
+      Child Safety Officer regarding PubWall (<code>com.aistudio.etchwall.krmzvp</code>), email:
+    </p>
+    <p>
+      <strong>Email:</strong> <a href="mailto:davidsteltz@gmail.com?subject=PubWall%20Child%20Safety%20Report">davidsteltz@gmail.com</a>
+    </p>
+
+    <footer>
+      <span>PubWall &copy; 2026 &nbsp;·&nbsp; Package ID: com.aistudio.etchwall.krmzvp</span>
+      <a href="./privacy-policy.html">Privacy Policy</a>
+    </footer>
+  </main>
+</body>
+</html>
