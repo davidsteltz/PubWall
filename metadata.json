@@ -1,0 +1,6 @@
+{
+  "name": "PubWall",
+  "description": "A real-time infinite shared drawing wall with tactile surface strokes, fair hourly quotas, and progressive artist tool unlocks synced securely via the cloud.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

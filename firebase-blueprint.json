@@ -1,0 +1,218 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated artist profile tracking hourly stroke quota, lifetime stroke progression, daily practice streaks, and cross-device studio state.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the artist."
+        },
+        "artistName": {
+          "type": "string",
+          "description": "Display name shown on etched strokes (1-40 chars)."
+        },
+        "totalStrokes": {
+          "type": "integer",
+          "description": "Cumulative logged strokes unlocking advanced drawing tools."
+        },
+        "activeDays": {
+          "type": "integer",
+          "description": "Distinct calendar days on which the artist logged at least one stroke."
+        },
+        "currentStreak": {
+          "type": "integer",
+          "description": "Current consecutive days of daily artistic practice."
+        },
+        "longestStreak": {
+          "type": "integer",
+          "description": "All-time longest daily artistic practice streak."
+        },
+        "lastActiveDay": {
+          "type": "string",
+          "description": "UTC date string YYYY-MM-DD of the most recent stroke, or empty before first stroke."
+        },
+        "hourBucket": {
+          "type": "integer",
+          "description": "Current hourly quota window index (epochSeconds / 3600)."
+        },
+        "strokesThisHour": {
+          "type": "integer",
+          "description": "Number of strokes logged in the current hourBucket (0..30)."
+        },
+        "selectedTool": {
+          "type": "string",
+          "enum": [
+            "stone_scratch",
+            "graphite_pencil",
+            "vine_charcoal",
+            "felt_marker",
+            "sumi_brush",
+            "gouache_paint"
+          ],
+          "description": "Last selected drawing tool synced across devices."
+        },
+        "selectedColor": {
+          "type": "integer",
+          "description": "ARGB color integer of the active pigment synced across devices."
+        },
+        "lastViewportX": {
+          "type": "number",
+          "description": "Last explored world X coordinate on the infinite wall."
+        },
+        "lastViewportY": {
+          "type": "number",
+          "description": "Last explored world Y coordinate on the infinite wall."
+        },
+        "lastViewportZoom": {
+          "type": "number",
+          "description": "Last zoom scale on the infinite wall (0.15..8.0)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on every update."
+        }
+      },
+      "required": [
+        "userId",
+        "artistName",
+        "totalStrokes",
+        "activeDays",
+        "currentStreak",
+        "longestStreak",
+        "lastActiveDay",
+        "hourBucket",
+        "strokesThisHour",
+        "selectedTool",
+        "selectedColor",
+        "lastViewportX",
+        "lastViewportY",
+        "lastViewportZoom",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WallStroke": {
+      "title": "WallStroke",
+      "description": "A single tactile drawing stroke etched onto the shared infinite public wall.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the stroke author."
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Artist display name captured at stroke creation."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": [
+            "public"
+          ],
+          "description": "Public wall visibility tag required for real-time shared queries."
+        },
+        "toolId": {
+          "type": "string",
+          "enum": [
+            "stone_scratch",
+            "graphite_pencil",
+            "vine_charcoal",
+            "felt_marker",
+            "sumi_brush",
+            "gouache_paint"
+          ],
+          "description": "Physical drawing medium used for the stroke."
+        },
+        "colorArgb": {
+          "type": "integer",
+          "description": "ARGB pigment color integer."
+        },
+        "strokeWidth": {
+          "type": "number",
+          "description": "Base world-space stroke width (1.0..28.0)."
+        },
+        "opacity": {
+          "type": "number",
+          "description": "Stroke opacity factor (0.1..1.0)."
+        },
+        "seed": {
+          "type": "integer",
+          "description": "Deterministic texture seed so grain and scratch marks render identically across devices."
+        },
+        "chunkId": {
+          "type": "string",
+          "description": "Spatial sector identifier of the stroke origin (e.g. c_0_0)."
+        },
+        "pointsX": {
+          "type": "array",
+          "description": "World-space X coordinates along the stroke path (2..250 numbers)."
+        },
+        "pointsY": {
+          "type": "array",
+          "description": "World-space Y coordinates along the stroke path (same length as pointsX)."
+        },
+        "minX": {
+          "type": "number",
+          "description": "Bounding box minimum X for fast viewport culling."
+        },
+        "minY": {
+          "type": "number",
+          "description": "Bounding box minimum Y for fast viewport culling."
+        },
+        "maxX": {
+          "type": "number",
+          "description": "Bounding box maximum X for fast viewport culling."
+        },
+        "maxY": {
+          "type": "number",
+          "description": "Bounding box maximum Y for fast viewport culling."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "authorName",
+        "visibility",
+        "toolId",
+        "colorArgb",
+        "strokeWidth",
+        "opacity",
+        "seed",
+        "chunkId",
+        "pointsX",
+        "pointsY",
+        "minX",
+        "minY",
+        "maxX",
+        "maxY",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private per-user artist progression, hourly quota counter, and cross-device studio state."
+    },
+    "/wall_strokes/{strokeId}": {
+      "schema": {
+        "$ref": "#/entities/WallStroke"
+      },
+      "description": "Shared infinite public wall strokes observed in real time by all authenticated artists."
+    }
+  }
+}

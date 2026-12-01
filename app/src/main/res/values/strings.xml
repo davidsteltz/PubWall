@@ -1,0 +1,67 @@
+<resources>
+    <string name="app_name">PubWall</string>
+
+    <!-- Auth / Welcome -->
+    <string name="auth_headline">Leave your mark on the shared wall.</string>
+    <string name="auth_subtitle">Etch scratches and graphite sketches onto an infinite public canvas that updates live across every device.</string>
+    <string name="auth_feature_realtime">Live infinite wall shared in real time</string>
+    <string name="auth_feature_quota">Fair 30 strokes per hour to keep a friendly pace.</string>
+    <string name="auth_feature_unlocks">Daily practice unlocks charcoal, markers, ink &amp; paint</string>
+    <string name="auth_sign_in_google">Sign in with Google</string>
+    <string name="auth_signing_in">Entering studio…</string>
+    <string name="auth_hero_desc">Sunlit limestone studio wall with botanical and architectural sketches</string>
+
+    <!-- Modes & Controls -->
+    <string name="mode_draw">Draw</string>
+    <string name="mode_pan">Pan</string>
+    <string name="mode_zoom_box">Zoom Box</string>
+    <string name="action_undo">Undo last stroke</string>
+    <string name="action_zoom_in">Zoom in</string>
+    <string name="action_zoom_out">Zoom out</string>
+    <string name="action_reset_zoom">Reset zoom</string>
+    <string name="action_open_studio">Open artist studio and progression</string>
+    <string name="action_open_compass">Open infinite wall explorer</string>
+    <string name="action_sign_out">Sign out</string>
+    <string name="action_close">Close</string>
+
+    <!-- Studio & Progression -->
+    <string name="studio_title">Artist Studio</string>
+    <string name="studio_sync_active">Cloud Sync Active</string>
+    <string name="studio_hourly_quota">Hourly Quota</string>
+    <string name="studio_total_strokes">Logged Strokes</string>
+    <string name="studio_daily_streak">Daily Streak</string>
+    <string name="studio_active_days">Active Days</string>
+    <string name="studio_mediums_title">Medium Mastery</string>
+    <string name="studio_mediums_subtitle">Keep sketching daily to unlock richer surfaces and pigments.</string>
+    <string name="studio_artist_handle">Artist Signature</string>
+    <string name="studio_save_handle">Save</string>
+    <string name="quota_reached_banner">Hourly limit reached (30/30). Explore &amp; zoom freely while your strokes recharge.</string>
+
+    <!-- Wall Explorer -->
+    <string name="explorer_title">Wall Atlas</string>
+    <string name="explorer_subtitle">The canvas expands infinitely as artists draw across sectors.</string>
+    <string name="explorer_jump_origin">Return to Origin (0, 0)</string>
+    <string name="explorer_jump_mine">My Latest Etching</string>
+    <string name="explorer_fit_wall">Fit Active Wall</string>
+    <string name="explorer_active_sectors">Active Sectors</string>
+    <string name="explorer_empty_sectors">No sectors etched yet. Make the very first mark on Sector (0, 0).</string>
+
+    <!-- Interactive Minimap -->
+    <string name="minimap_title">Minimap</string>
+    <string name="minimap_toggle_show">Show wall minimap</string>
+    <string name="minimap_toggle_hide">Hide wall minimap</string>
+    <string name="minimap_expand">Expand minimap</string>
+    <string name="minimap_collapse">Shrink minimap</string>
+
+    <!-- Try Now & Wall Gazer -->
+    <string name="auth_try_now">Try Now · 15 Free Strokes</string>
+    <string name="auth_wall_gazer">Wall Gazer · Explore Read-Only</string>
+    <string name="gazer_mode_label">Wall Gazer</string>
+    <string name="gazer_mode_toggle">Toggle Wall Gazer read-only mode</string>
+    <string name="gazer_mode_exit">Start Etching</string>
+    <string name="gazer_live_badge">READ-ONLY EXPLORE</string>
+    <string name="gazer_guest_banner">Wall Gazer preview · Sign in with Google to stream the live public wall</string>
+    <string name="trial_limit_banner">15/15 free strokes used · Sign in with Google to publish to the live wall &amp; unlock 30/hr</string>
+    <string name="action_sign_in_short">Sign In</string>
+    <string name="action_back_welcome">Back to welcome screen</string>
+</resources>

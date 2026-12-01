@@ -1,0 +1,646 @@
+package com.example.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AtelierPalette
+import com.example.data.DrawingTool
+import com.example.data.MAX_STROKES_PER_HOUR
+import com.example.data.PendingTrialStroke
+import com.example.data.QuotaClock
+import com.example.data.SectorSummary
+import com.example.data.StrokePoint
+import com.example.data.UserProfile
+import com.example.data.WallRepository
+import com.example.data.WallSectorMath
+import com.example.data.WallStroke
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.random.Random
+
+enum class InteractionMode {
+    DRAW,
+    PAN,
+    ZOOM_REGION
+}
+
+sealed interface WallFeedState {
+    data object Loading : WallFeedState
+    data class Ready(val strokes: List<WallStroke>) : WallFeedState
+    data class Error(val message: String) : WallFeedState
+}
+
+data class CameraState(
+    val centerX: Float = 0f,
+    val centerY: Float = 0f,
+    val zoom: Float = 1f
+)
+
+data class WallUiState(
+    val profile: UserProfile = UserProfile(),
+    val profileLoaded: Boolean = false,
+    val selectedTool: DrawingTool = DrawingTool.GRAPHITE_PENCIL,
+    val selectedColorArgb: Long = AtelierPalette.defaultColorArgb,
+    val strokeWidth: Float = DrawingTool.GRAPHITE_PENCIL.defaultWidth,
+    val interactionMode: InteractionMode = InteractionMode.DRAW,
+    val wallGazerMode: Boolean = false,
+    val camera: CameraState = CameraState(),
+    val activeDraftPoints: List<StrokePoint> = emptyList(),
+    val activeDraftSeed: Long = 0L,
+    val undoStackIds: List<String> = emptyList(),
+    val currentHourBucket: Long = QuotaClock.currentHourBucket(),
+    val secondsUntilQuotaReset: Int = QuotaClock.secondsUntilNextHour(),
+    val isSyncingStroke: Boolean = false,
+    val isUndoing: Boolean = false,
+    val newlyUnlockedTool: DrawingTool? = null,
+    val statusNotice: String? = null
+) {
+    val strokesUsedThisHour: Int
+        get() = profile.effectiveStrokesInBucket(currentHourBucket)
+
+    val strokesRemainingThisHour: Int
+        get() = profile.remainingStrokesInBucket(currentHourBucket)
+
+    val isQuotaExhausted: Boolean
+        get() = strokesRemainingThisHour <= 0
+
+    val canUndo: Boolean
+        get() = !wallGazerMode && undoStackIds.isNotEmpty() && !isUndoing
+
+    val currentSector: Pair<Int, Int>
+        get() = WallSectorMath.sectorCoord(camera.centerX) to WallSectorMath.sectorCoord(camera.centerY)
+}
+
+class WallViewModel(
+    private val repository: WallRepository,
+    val currentUserId: String,
+    initialDisplayName: String
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(WallUiState())
+    val uiState: StateFlow<WallUiState> = _uiState.asStateFlow()
+
+    val wallFeedState: StateFlow<WallFeedState> = repository.observePublicWallStrokes()
+        .map<List<WallStroke>, WallFeedState> { strokes ->
+            syncUndoStackWithServerStrokes(strokes)
+            WallFeedState.Ready(strokes)
+        }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing public wall strokes", rootError)
+            emit(WallFeedState.Error(rootError.localizedMessage ?: "Unable to sync public wall"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = WallFeedState.Loading
+        )
+
+    private var hasHydratedFromCloud = false
+    private var viewportSyncJob: Job? = null
+    private var noticeClearJob: Job? = null
+
+    init {
+        initializeArtistSession(initialDisplayName)
+        observeArtistProfile()
+        startQuotaClockTicker()
+    }
+
+    private fun initializeArtistSession(initialDisplayName: String) {
+        viewModelScope.launch {
+            val result = repository.ensureUserProfile(currentUserId, initialDisplayName)
+            result.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Could not initialize artist profile.")
+            }
+        }
+    }
+
+    private fun observeArtistProfile() {
+        viewModelScope.launch {
+            repository.observeUserProfile(currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Error observing artist profile", firestoreError ?: error)
+                    showNotice((firestoreError ?: error).localizedMessage ?: "Profile sync interrupted.")
+                }
+                .collect { profile ->
+                    if (profile == null) return@collect
+                    _uiState.update { state ->
+                        if (!hasHydratedFromCloud) {
+                            hasHydratedFromCloud = true
+                            val cloudTool = DrawingTool.fromId(profile.selectedTool)
+                            val safeTool = if (cloudTool.isUnlocked(profile.totalStrokes, profile.activeDays)) {
+                                cloudTool
+                            } else {
+                                DrawingTool.GRAPHITE_PENCIL
+                            }
+                            state.copy(
+                                profile = profile,
+                                profileLoaded = true,
+                                selectedTool = safeTool,
+                                strokeWidth = safeTool.defaultWidth,
+                                selectedColorArgb = profile.selectedColor,
+                                camera = CameraState(
+                                    centerX = profile.lastViewportX.toFloat(),
+                                    centerY = profile.lastViewportY.toFloat(),
+                                    zoom = profile.lastViewportZoom.toFloat().coerceIn(MIN_ZOOM, MAX_ZOOM)
+                                )
+                            )
+                        } else {
+                            state.copy(
+                                profile = profile,
+                                profileLoaded = true
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun startQuotaClockTicker() {
+        viewModelScope.launch {
+            while (isActive) {
+                val now = System.currentTimeMillis()
+                _uiState.update {
+                    it.copy(
+                        currentHourBucket = QuotaClock.currentHourBucket(now),
+                        secondsUntilQuotaReset = QuotaClock.secondsUntilNextHour(now)
+                    )
+                }
+                delay(1000L)
+            }
+        }
+    }
+
+    private fun syncUndoStackWithServerStrokes(allStrokes: List<WallStroke>) {
+        val myIdsInOrder = allStrokes
+            .asSequence()
+            .filter { it.userId == currentUserId && it.id.isNotBlank() }
+            .map { it.id }
+            .toList()
+        _uiState.update { state ->
+            // Preserve the user's chronological strokes so undo works seamlessly across sessions
+            state.copy(undoStackIds = myIdsInOrder.takeLast(30))
+        }
+    }
+
+    fun selectMode(mode: InteractionMode) {
+        if (_uiState.value.wallGazerMode && mode == InteractionMode.DRAW) {
+            showNotice("Exit Wall Gazer mode to draw on the wall.")
+            return
+        }
+        _uiState.update { it.copy(interactionMode = mode, activeDraftPoints = emptyList()) }
+    }
+
+    fun setWallGazerMode(enabled: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                wallGazerMode = enabled,
+                interactionMode = if (enabled) InteractionMode.PAN else InteractionMode.DRAW,
+                activeDraftPoints = emptyList()
+            )
+        }
+        if (enabled) {
+            showNotice("Wall Gazer active — explore freely without making changes.")
+        }
+    }
+
+    fun toggleWallGazerMode() {
+        setWallGazerMode(!_uiState.value.wallGazerMode)
+    }
+
+    fun publishPendingTrialStrokes(trials: List<PendingTrialStroke>, onComplete: () -> Unit) {
+        if (trials.isEmpty()) {
+            onComplete()
+            return
+        }
+        viewModelScope.launch {
+            var published = 0
+            var runningProfile = _uiState.value.profile
+            for (trial in trials) {
+                val nowMillis = System.currentTimeMillis()
+                val bucket = QuotaClock.currentHourBucket(nowMillis)
+                if (runningProfile.remainingStrokesInBucket(bucket) <= 0) break
+                val res = repository.commitStroke(
+                    userId = currentUserId,
+                    profile = runningProfile,
+                    tool = trial.tool,
+                    colorArgb = trial.colorArgb,
+                    strokeWidth = trial.strokeWidth,
+                    opacity = trial.opacity,
+                    rawPoints = trial.points,
+                    seed = trial.seed
+                )
+                if (res.isSuccess) {
+                    published++
+                    val todayUtc = QuotaClock.utcDateString(nowMillis)
+                    val yesterdayUtc = QuotaClock.yesterdayUtcDateString(nowMillis)
+                    val isNewDay = runningProfile.lastActiveDay != todayUtc
+                    val nextActiveDays = if (isNewDay) runningProfile.activeDays + 1L else runningProfile.activeDays
+                    val nextStreak = when {
+                        runningProfile.lastActiveDay == todayUtc -> maxOf(1L, runningProfile.currentStreak)
+                        runningProfile.lastActiveDay == yesterdayUtc -> runningProfile.currentStreak + 1L
+                        else -> 1L
+                    }
+                    runningProfile = runningProfile.copy(
+                        totalStrokes = runningProfile.totalStrokes + 1L,
+                        activeDays = nextActiveDays,
+                        currentStreak = nextStreak,
+                        longestStreak = maxOf(runningProfile.longestStreak, nextStreak),
+                        lastActiveDay = todayUtc,
+                        hourBucket = bucket,
+                        strokesThisHour = (runningProfile.effectiveStrokesInBucket(bucket) + 1).toLong()
+                    )
+                }
+            }
+            onComplete()
+            if (published > 0) {
+                showNotice("Published $published trial stroke${if (published == 1) "" else "s"} to the live wall!")
+            }
+        }
+    }
+
+    fun selectTool(tool: DrawingTool) {
+        val profile = _uiState.value.profile
+        if (!tool.isUnlocked(profile.totalStrokes, profile.activeDays)) {
+            showNotice("Unlock ${tool.displayName} with ${tool.unlockRequirementText()}.")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                selectedTool = tool,
+                strokeWidth = tool.defaultWidth,
+                interactionMode = InteractionMode.DRAW
+            )
+        }
+        scheduleViewportAndPreferenceSync()
+    }
+
+    fun selectColor(colorArgb: Long) {
+        _uiState.update {
+            it.copy(
+                selectedColorArgb = colorArgb,
+                interactionMode = InteractionMode.DRAW
+            )
+        }
+        scheduleViewportAndPreferenceSync()
+    }
+
+    fun setStrokeWidth(width: Float) {
+        val tool = _uiState.value.selectedTool
+        _uiState.update {
+            it.copy(strokeWidth = width.coerceIn(tool.minWidth, tool.maxWidth))
+        }
+    }
+
+    fun updateArtistName(newName: String) {
+        val clean = WallRepository.sanitizeArtistName(newName)
+        viewModelScope.launch {
+            val state = _uiState.value
+            val result = repository.syncPreferencesAndViewport(
+                userId = currentUserId,
+                artistName = clean,
+                selectedTool = state.selectedTool,
+                selectedColor = state.selectedColorArgb,
+                viewportX = state.camera.centerX,
+                viewportY = state.camera.centerY,
+                viewportZoom = state.camera.zoom
+            )
+            result.onSuccess {
+                showNotice("Artist signature saved as \"$clean\".")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Failed to update signature.")
+            }
+        }
+    }
+
+    fun beginStroke(worldPoint: StrokePoint) {
+        val state = _uiState.value
+        if (state.wallGazerMode) return
+        if (!state.profileLoaded) {
+            showNotice("Connecting to PubWall studio…")
+            return
+        }
+        if (state.isQuotaExhausted) {
+            showNotice(
+                "Hourly limit reached ($MAX_STROKES_PER_HOUR/$MAX_STROKES_PER_HOUR). " +
+                    "Resets in ${QuotaClock.formatCountdown(state.secondsUntilQuotaReset)}."
+            )
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activeDraftPoints = listOf(worldPoint),
+                activeDraftSeed = Random.nextLong(1L, 999_999_999L)
+            )
+        }
+    }
+
+    fun extendStroke(worldPoint: StrokePoint) {
+        _uiState.update { state ->
+            if (state.activeDraftPoints.isEmpty()) return@update state
+            val last = state.activeDraftPoints.last()
+            val dx = worldPoint.x - last.x
+            val dy = worldPoint.y - last.y
+            // Keep smooth density without overflowing memory
+            if (dx * dx + dy * dy < 1.5f) return@update state
+            state.copy(activeDraftPoints = state.activeDraftPoints + worldPoint)
+        }
+    }
+
+    fun cancelDraftStroke() {
+        _uiState.update { it.copy(activeDraftPoints = emptyList()) }
+    }
+
+    fun finishStroke() {
+        val state = _uiState.value
+        val draft = state.activeDraftPoints
+        val seed = state.activeDraftSeed
+        if (draft.isEmpty()) return
+
+        // Clear local draft immediately on start of commit; snapshot listener renders it instantly via local cache
+        _uiState.update { it.copy(activeDraftPoints = emptyList(), isSyncingStroke = true) }
+
+        val previouslyUnlocked = state.profile.unlockedTools().toSet()
+        viewModelScope.launch {
+            val result = repository.commitStroke(
+                userId = currentUserId,
+                profile = state.profile,
+                tool = state.selectedTool,
+                colorArgb = state.selectedColorArgb,
+                strokeWidth = state.strokeWidth,
+                opacity = state.selectedTool.defaultOpacity,
+                rawPoints = draft,
+                seed = seed
+            )
+            _uiState.update { it.copy(isSyncingStroke = false) }
+            result.onSuccess {
+                // Check if this stroke crossed an unlock threshold
+                val nextTotal = state.profile.totalStrokes + 1L
+                val todayUtc = QuotaClock.utcDateString()
+                val nextDays = if (state.profile.lastActiveDay != todayUtc) {
+                    state.profile.activeDays + 1L
+                } else {
+                    state.profile.activeDays
+                }
+                val unlockedNow = DrawingTool.entries.firstOrNull { tool ->
+                    tool !in previouslyUnlocked && tool.isUnlocked(nextTotal, nextDays)
+                }
+                if (unlockedNow != null) {
+                    _uiState.update { it.copy(newlyUnlockedTool = unlockedNow) }
+                }
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Stroke could not be saved to the wall.")
+            }
+        }
+    }
+
+    fun undoLastStroke() {
+        val state = _uiState.value
+        if (state.wallGazerMode) return
+        val targetStrokeId = state.undoStackIds.lastOrNull() ?: return
+        if (state.isUndoing) return
+
+        _uiState.update {
+            it.copy(
+                isUndoing = true,
+                undoStackIds = it.undoStackIds.dropLast(1)
+            )
+        }
+        viewModelScope.launch {
+            val result = repository.undoStroke(
+                userId = currentUserId,
+                strokeId = targetStrokeId,
+                profile = state.profile
+            )
+            _uiState.update { it.copy(isUndoing = false) }
+            result.onSuccess {
+                showNotice("Last stroke undone (+1 hourly quota restored).")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Unable to undo stroke.")
+            }
+        }
+    }
+
+    fun panCameraByScreenDelta(dxScreen: Float, dyScreen: Float) {
+        _uiState.update { state ->
+            val zoom = state.camera.zoom
+            val nextX = (state.camera.centerX - dxScreen / zoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+            val nextY = (state.camera.centerY - dyScreen / zoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+            state.copy(camera = state.camera.copy(centerX = nextX, centerY = nextY))
+        }
+        scheduleViewportAndPreferenceSync()
+    }
+
+    fun zoomCameraAroundPoint(
+        zoomFactor: Float,
+        focalOffsetFromCenterX: Float,
+        focalOffsetFromCenterY: Float
+    ) {
+        _uiState.update { state ->
+            val oldZoom = state.camera.zoom
+            val newZoom = (oldZoom * zoomFactor).coerceIn(MIN_ZOOM, MAX_ZOOM)
+            if (newZoom == oldZoom) return@update state
+
+            // Keep the world coordinate under the focal gesture anchored
+            val worldAtFocalX = state.camera.centerX + focalOffsetFromCenterX / oldZoom
+            val worldAtFocalY = state.camera.centerY + focalOffsetFromCenterY / oldZoom
+            val nextCenterX = (worldAtFocalX - focalOffsetFromCenterX / newZoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+            val nextCenterY = (worldAtFocalY - focalOffsetFromCenterY / newZoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+
+            state.copy(
+                camera = CameraState(
+                    centerX = nextCenterX,
+                    centerY = nextCenterY,
+                    zoom = newZoom
+                )
+            )
+        }
+        scheduleViewportAndPreferenceSync()
+    }
+
+    fun zoomToWorldRect(
+        worldMinX: Float,
+        worldMinY: Float,
+        worldMaxX: Float,
+        worldMaxY: Float,
+        viewportWidthPx: Float,
+        viewportHeightPx: Float
+    ) {
+        val rectW = (worldMaxX - worldMinX).coerceAtLeast(40f)
+        val rectH = (worldMaxY - worldMinY).coerceAtLeast(40f)
+        val centerX = ((worldMinX + worldMaxX) * 0.5f).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+        val centerY = ((worldMinY + worldMaxY) * 0.5f).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+        val targetZoom = minOf(
+            (viewportWidthPx * 0.85f) / rectW,
+            (viewportHeightPx * 0.85f) / rectH
+        ).coerceIn(MIN_ZOOM, MAX_ZOOM)
+
+        _uiState.update {
+            it.copy(
+                camera = CameraState(centerX = centerX, centerY = centerY, zoom = targetZoom),
+                interactionMode = InteractionMode.DRAW
+            )
+        }
+        scheduleViewportAndPreferenceSync()
+    }
+
+    fun stepZoom(multiplier: Float) {
+        zoomCameraAroundPoint(multiplier, 0f, 0f)
+    }
+
+    fun resetZoomTo100() {
+        _uiState.update { it.copy(camera = it.camera.copy(zoom = 1f)) }
+        scheduleViewportAndPreferenceSync()
+    }
+
+    fun panCameraToWorldPoint(worldX: Float, worldY: Float) {
+        _uiState.update {
+            it.copy(
+                camera = it.camera.copy(
+                    centerX = worldX.coerceIn(-WORLD_LIMIT, WORLD_LIMIT),
+                    centerY = worldY.coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+                )
+            )
+        }
+        scheduleViewportAndPreferenceSync()
+    }
+
+    fun jumpToWorldPoint(worldX: Float, worldY: Float, targetZoom: Float = 1f) {
+        _uiState.update {
+            it.copy(
+                camera = CameraState(
+                    centerX = worldX.coerceIn(-WORLD_LIMIT, WORLD_LIMIT),
+                    centerY = worldY.coerceIn(-WORLD_LIMIT, WORLD_LIMIT),
+                    zoom = targetZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+                )
+            )
+        }
+        scheduleViewportAndPreferenceSync()
+    }
+
+    fun jumpToSector(cx: Int, cy: Int) {
+        val (wx, wy) = WallSectorMath.sectorCenterWorld(cx, cy)
+        jumpToWorldPoint(wx, wy, 0.85f)
+    }
+
+    fun jumpToMyLatestStroke(strokes: List<WallStroke>) {
+        val latest = strokes.lastOrNull { it.userId == currentUserId }
+        if (latest == null) {
+            showNotice("You haven't etched a stroke on the wall yet.")
+            return
+        }
+        val cx = ((latest.minX + latest.maxX) * 0.5).toFloat()
+        val cy = ((latest.minY + latest.maxY) * 0.5).toFloat()
+        jumpToWorldPoint(cx, cy, 1.25f)
+    }
+
+    fun fitActiveWall(strokes: List<WallStroke>, viewportWidthPx: Float, viewportHeightPx: Float) {
+        if (strokes.isEmpty()) {
+            jumpToWorldPoint(0f, 0f, 1f)
+            return
+        }
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (s in strokes) {
+            minX = minOf(minX, s.minX.toFloat())
+            minY = minOf(minY, s.minY.toFloat())
+            maxX = maxOf(maxX, s.maxX.toFloat())
+            maxY = maxOf(maxY, s.maxY.toFloat())
+        }
+        zoomToWorldRect(
+            worldMinX = minX - 80f,
+            worldMinY = minY - 80f,
+            worldMaxX = maxX + 80f,
+            worldMaxY = maxY + 80f,
+            viewportWidthPx = viewportWidthPx.coerceAtLeast(400f),
+            viewportHeightPx = viewportHeightPx.coerceAtLeast(400f)
+        )
+    }
+
+    fun computeActiveSectors(strokes: List<WallStroke>): List<SectorSummary> {
+        return strokes
+            .groupBy { it.chunkId }
+            .mapNotNull { (chunkId, list) ->
+                val coords = WallSectorMath.parseSector(chunkId) ?: return@mapNotNull null
+                SectorSummary(
+                    chunkId = chunkId,
+                    cx = coords.first,
+                    cy = coords.second,
+                    strokeCount = list.size,
+                    artistCount = list.map { it.userId }.distinct().size
+                )
+            }
+            .sortedByDescending { it.strokeCount }
+    }
+
+    fun dismissUnlockCelebration() {
+        _uiState.update { it.copy(newlyUnlockedTool = null) }
+    }
+
+    fun equipUnlockedTool(tool: DrawingTool) {
+        _uiState.update { it.copy(newlyUnlockedTool = null) }
+        selectTool(tool)
+    }
+
+    fun dismissNotice() {
+        _uiState.update { it.copy(statusNotice = null) }
+    }
+
+    private fun showNotice(message: String) {
+        _uiState.update { it.copy(statusNotice = message) }
+        noticeClearJob?.cancel()
+        noticeClearJob = viewModelScope.launch {
+            delay(3800L)
+            _uiState.update { current ->
+                if (current.statusNotice == message) current.copy(statusNotice = null) else current
+            }
+        }
+    }
+
+    private fun scheduleViewportAndPreferenceSync() {
+        if (!_uiState.value.profileLoaded) return
+        viewportSyncJob?.cancel()
+        viewportSyncJob = viewModelScope.launch {
+            delay(900L)
+            val state = _uiState.value
+            repository.syncPreferencesAndViewport(
+                userId = currentUserId,
+                selectedTool = state.selectedTool,
+                selectedColor = state.selectedColorArgb,
+                viewportX = state.camera.centerX,
+                viewportY = state.camera.centerY,
+                viewportZoom = state.camera.zoom
+            )
+        }
+    }
+
+    companion object {
+        private const val TAG = "WallViewModel"
+        private const val STOP_TIMEOUT_MILLIS = 5000L
+        const val MIN_ZOOM = 0.2f
+        const val MAX_ZOOM = 6.0f
+        private const val WORLD_LIMIT = 950_000f
+    }
+}

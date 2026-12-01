@@ -1,0 +1,265 @@
+package com.example.ui.canvas
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntSize
+import com.example.data.DrawingTool
+import com.example.data.StrokePoint
+import com.example.data.WallStroke
+import com.example.ui.canvas.TactileStrokeRenderer.drawDraftStroke
+import com.example.ui.canvas.TactileStrokeRenderer.drawInfiniteWallSurface
+import com.example.ui.canvas.TactileStrokeRenderer.drawWallStroke
+import com.example.ui.theme.TerracottaPrimary
+import com.example.viewmodel.CameraState
+import com.example.viewmodel.InteractionMode
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+@Composable
+fun InfiniteWallCanvas(
+    strokes: List<WallStroke>,
+    draftPoints: List<StrokePoint>,
+    draftSeed: Long,
+    selectedTool: DrawingTool,
+    selectedColorArgb: Long,
+    strokeWidth: Float,
+    camera: CameraState,
+    interactionMode: InteractionMode,
+    onViewportSizeChanged: (IntSize) -> Unit,
+    onBeginStroke: (StrokePoint) -> Unit,
+    onExtendStroke: (StrokePoint) -> Unit,
+    onFinishStroke: () -> Unit,
+    onCancelDraft: () -> Unit,
+    onPanDelta: (dxScreen: Float, dyScreen: Float) -> Unit,
+    onZoomGesture: (zoomFactor: Float, focalFromCenterX: Float, focalFromCenterY: Float) -> Unit,
+    onZoomToWorldRect: (minX: Float, minY: Float, maxX: Float, maxY: Float, vw: Float, vh: Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var zoomBoxStart by remember { mutableStateOf<Offset?>(null) }
+    var zoomBoxCurrent by remember { mutableStateOf<Offset?>(null) }
+
+    val latestCamera by rememberUpdatedState(camera)
+    val latestMode by rememberUpdatedState(interactionMode)
+    val latestSize by rememberUpdatedState(canvasSize)
+
+    fun screenToWorld(offset: Offset): StrokePoint {
+        val halfW = latestSize.width * 0.5f
+        val halfH = latestSize.height * 0.5f
+        val cam = latestCamera
+        return StrokePoint(
+            x = cam.centerX + (offset.x - halfW) / cam.zoom,
+            y = cam.centerY + (offset.y - halfH) / cam.zoom
+        )
+    }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("infinite_wall_canvas")
+            .onSizeChanged { newSize ->
+                canvasSize = newSize
+                onViewportSizeChanged(newSize)
+            }
+            // Mouse scroll-wheel zoom for desktop / trackpad / ChromeOS
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type == PointerEventType.Scroll) {
+                            val change = event.changes.firstOrNull() ?: continue
+                            val scrollY = change.scrollDelta.y
+                            if (scrollY != 0f) {
+                                val factor = if (scrollY < 0f) 1.15f else 0.87f
+                                val focalX = change.position.x - latestSize.width * 0.5f
+                                val focalY = change.position.y - latestSize.height * 0.5f
+                                onZoomGesture(factor, focalX, focalY)
+                                change.consume()
+                            }
+                        }
+                    }
+                }
+            }
+            // Unified multi-touch pinch/pan + single-pointer touch/stylus/mouse draw, pan & zoom-box
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    val modeAtStart = latestMode
+                    var inMultiTouch = false
+                    var strokeStarted = false
+                    var lastSinglePos = firstDown.position
+
+                    when (modeAtStart) {
+                        InteractionMode.DRAW -> {
+                            onBeginStroke(screenToWorld(firstDown.position))
+                            strokeStarted = true
+                        }
+                        InteractionMode.ZOOM_REGION -> {
+                            zoomBoxStart = firstDown.position
+                            zoomBoxCurrent = firstDown.position
+                        }
+                        InteractionMode.PAN -> Unit
+                    }
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressedChanges = event.changes.filter { it.pressed }
+
+                        if (pressedChanges.isEmpty()) {
+                            // Gesture finished
+                            if (!inMultiTouch) {
+                                when (modeAtStart) {
+                                    InteractionMode.DRAW -> if (strokeStarted) onFinishStroke()
+                                    InteractionMode.ZOOM_REGION -> {
+                                        val start = zoomBoxStart
+                                        val end = zoomBoxCurrent
+                                        zoomBoxStart = null
+                                        zoomBoxCurrent = null
+                                        if (start != null && end != null) {
+                                            val dx = abs(end.x - start.x)
+                                            val dy = abs(end.y - start.y)
+                                            if (dx < 20f && dy < 20f) {
+                                                // Single tap in Zoom tool zooms cleanly into tapped spot
+                                                val focalX = start.x - latestSize.width * 0.5f
+                                                val focalY = start.y - latestSize.height * 0.5f
+                                                onZoomGesture(1.75f, focalX, focalY)
+                                            } else {
+                                                val wA = screenToWorld(Offset(min(start.x, end.x), min(start.y, end.y)))
+                                                val wB = screenToWorld(Offset(max(start.x, end.x), max(start.y, end.y)))
+                                                onZoomToWorldRect(
+                                                    wA.x, wA.y, wB.x, wB.y,
+                                                    latestSize.width.toFloat(),
+                                                    latestSize.height.toFloat()
+                                                )
+                                            }
+                                        }
+                                    }
+                                    InteractionMode.PAN -> Unit
+                                }
+                            }
+                            break
+                        }
+
+                        if (pressedChanges.size >= 2) {
+                            if (!inMultiTouch) {
+                                inMultiTouch = true
+                                if (strokeStarted) {
+                                    onCancelDraft()
+                                    strokeStarted = false
+                                }
+                                zoomBoxStart = null
+                                zoomBoxCurrent = null
+                            }
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val centroid = event.calculateCentroid(useCurrent = true)
+                            if (zoomChange != 1f && centroid != Offset.Unspecified) {
+                                onZoomGesture(
+                                    zoomChange,
+                                    centroid.x - latestSize.width * 0.5f,
+                                    centroid.y - latestSize.height * 0.5f
+                                )
+                            }
+                            if (panChange != Offset.Zero) {
+                                onPanDelta(panChange.x, panChange.y)
+                            }
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        } else if (!inMultiTouch) {
+                            val active = pressedChanges.first()
+                            val pos = active.position
+                            when (modeAtStart) {
+                                InteractionMode.DRAW -> {
+                                    if (strokeStarted && active.positionChanged()) {
+                                        onExtendStroke(screenToWorld(pos))
+                                        active.consume()
+                                    }
+                                }
+                                InteractionMode.PAN -> {
+                                    val dx = pos.x - lastSinglePos.x
+                                    val dy = pos.y - lastSinglePos.y
+                                    if (dx != 0f || dy != 0f) {
+                                        onPanDelta(dx, dy)
+                                        active.consume()
+                                    }
+                                }
+                                InteractionMode.ZOOM_REGION -> {
+                                    zoomBoxCurrent = pos
+                                    active.consume()
+                                }
+                            }
+                            lastSinglePos = pos
+                        }
+                    }
+                }
+            }
+    ) {
+        // 1. Infinite tactile limestone/cotton wall surface & architectural sector grid
+        drawInfiniteWallSurface(camera)
+
+        // 2. Real-time shared strokes from all artists across the infinite wall
+        for (stroke in strokes) {
+            drawWallStroke(stroke, camera)
+        }
+
+        // 3. Zero-latency active in-progress stroke
+        if (draftPoints.isNotEmpty()) {
+            drawDraftStroke(
+                worldPoints = draftPoints,
+                tool = selectedTool,
+                colorArgb = selectedColorArgb,
+                worldWidth = strokeWidth,
+                opacity = selectedTool.defaultOpacity,
+                seed = draftSeed,
+                camera = camera
+            )
+        }
+
+        // 4. Zoom-to-Section Loupe Selection Overlay
+        val zStart = zoomBoxStart
+        val zEnd = zoomBoxCurrent
+        if (zStart != null && zEnd != null) {
+            val left = min(zStart.x, zEnd.x)
+            val top = min(zStart.y, zEnd.y)
+            val width = abs(zEnd.x - zStart.x)
+            val height = abs(zEnd.y - zStart.y)
+            if (width > 4f || height > 4f) {
+                drawRect(
+                    color = TerracottaPrimary.copy(alpha = 0.14f),
+                    topLeft = Offset(left, top),
+                    size = Size(width, height)
+                )
+                drawRect(
+                    color = TerracottaPrimary,
+                    topLeft = Offset(left, top),
+                    size = Size(width, height),
+                    style = Stroke(
+                        width = 2.4f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                    )
+                )
+            }
+        }
+    }
+}

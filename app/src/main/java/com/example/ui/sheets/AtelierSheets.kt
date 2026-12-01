@@ -1,0 +1,676 @@
+package com.example.ui.sheets
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FormatPaint
+import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.FilterCenterFocus
+import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.ZoomOutMap
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.DrawingTool
+import com.example.data.MAX_STROKES_PER_HOUR
+import com.example.data.QuotaClock
+import com.example.data.SectorSummary
+import com.example.ui.theme.EspressoInk
+import com.example.ui.theme.LimestoneBorder
+import com.example.ui.theme.LimestoneCanvas
+import com.example.ui.theme.LimestonePaperLight
+import com.example.ui.theme.LimestoneSurface
+import com.example.ui.theme.OchreContainer
+import com.example.ui.theme.OchreGold
+import com.example.ui.theme.OnOchreContainer
+import com.example.ui.theme.OnSageContainer
+import com.example.ui.theme.SageContainer
+import com.example.ui.theme.SageSync
+import com.example.ui.theme.TerracottaContainer
+import com.example.ui.theme.TerracottaPrimary
+import com.example.viewmodel.WallUiState
+
+fun toolIcon(tool: DrawingTool): ImageVector = when (tool) {
+    DrawingTool.STONE_SCRATCH -> Icons.Filled.Create
+    DrawingTool.GRAPHITE_PENCIL -> Icons.Filled.Edit
+    DrawingTool.VINE_CHARCOAL -> Icons.Filled.Gesture
+    DrawingTool.FELT_MARKER -> Icons.Filled.Draw
+    DrawingTool.SUMI_BRUSH -> Icons.Filled.Brush
+    DrawingTool.GOUACHE_PAINT -> Icons.Filled.FormatPaint
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ArtistStudioSheet(
+    uiState: WallUiState,
+    onDismiss: () -> Unit,
+    onSelectTool: (DrawingTool) -> Unit,
+    onSaveArtistName: (String) -> Unit,
+    onSignOut: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var handleDraft by remember(uiState.profile.artistName) {
+        mutableStateOf(uiState.profile.artistName)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = LimestonePaperLight
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = stringResource(R.string.studio_title),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = EspressoInk
+                        )
+                        Text(
+                            text = uiState.profile.artistName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Surface(
+                        color = SageContainer,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, SageSync.copy(alpha = 0.25f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CloudDone,
+                                contentDescription = null,
+                                tint = SageSync,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.studio_sync_active),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OnSageContainer
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Stats Strip (Quota, Total Strokes, Daily Streak, Active Days)
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    StudioMetricCard(
+                        title = stringResource(R.string.studio_hourly_quota),
+                        value = "${uiState.strokesRemainingThisHour}/$MAX_STROKES_PER_HOUR",
+                        footnote = "Resets ${QuotaClock.formatCountdown(uiState.secondsUntilQuotaReset)}",
+                        accent = if (uiState.isQuotaExhausted) MaterialTheme.colorScheme.error else TerracottaPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StudioMetricCard(
+                        title = stringResource(R.string.studio_total_strokes),
+                        value = uiState.profile.totalStrokes.toString(),
+                        footnote = "${uiState.profile.unlockedTools().size}/${DrawingTool.entries.size} tools",
+                        accent = EspressoInk,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    StudioMetricCard(
+                        title = stringResource(R.string.studio_daily_streak),
+                        value = "${uiState.profile.currentStreak}d",
+                        footnote = "Best: ${uiState.profile.longestStreak}d",
+                        accent = OchreGold,
+                        leadingIcon = Icons.Outlined.LocalFireDepartment,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StudioMetricCard(
+                        title = stringResource(R.string.studio_active_days),
+                        value = "${uiState.profile.activeDays}",
+                        footnote = "Daily practice",
+                        accent = SageSync,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Artist Signature Editor
+            item {
+                Surface(
+                    color = LimestoneCanvas,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, LimestoneBorder)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = handleDraft,
+                            onValueChange = { if (it.length <= 40) handleDraft = it },
+                            label = { Text(stringResource(R.string.studio_artist_handle)) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("artist_name_input")
+                        )
+                        Button(
+                            onClick = { onSaveArtistName(handleDraft) },
+                            enabled = handleDraft.trim().isNotEmpty() && handleDraft.trim() != uiState.profile.artistName,
+                            colors = ButtonDefaults.buttonColors(containerColor = EspressoInk),
+                            modifier = Modifier
+                                .height(52.dp)
+                                .testTag("save_artist_name_button")
+                        ) {
+                            Text(stringResource(R.string.studio_save_handle))
+                        }
+                    }
+                }
+            }
+
+            // Medium Mastery Roadmap
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = stringResource(R.string.studio_mediums_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = EspressoInk
+                    )
+                    Text(
+                        text = stringResource(R.string.studio_mediums_subtitle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            items(DrawingTool.entries) { tool ->
+                val unlocked = tool.isUnlocked(uiState.profile.totalStrokes, uiState.profile.activeDays)
+                val progress = tool.progressFraction(uiState.profile.totalStrokes, uiState.profile.activeDays)
+                val isEquipped = uiState.selectedTool == tool
+
+                Surface(
+                    color = when {
+                        isEquipped -> TerracottaContainer.copy(alpha = 0.55f)
+                        unlocked -> LimestoneCanvas
+                        else -> LimestoneSurface.copy(alpha = 0.65f)
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(
+                        width = if (isEquipped) 1.5.dp else 1.dp,
+                        color = if (isEquipped) TerracottaPrimary else LimestoneBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(enabled = unlocked) {
+                            onSelectTool(tool)
+                            onDismiss()
+                        }
+                        .testTag("studio_tool_${tool.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                color = if (unlocked) EspressoInk else LimestoneBorder,
+                                shape = CircleShape,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (unlocked) toolIcon(tool) else Icons.Filled.Lock,
+                                        contentDescription = null,
+                                        tint = if (unlocked) LimestonePaperLight else EspressoInk.copy(alpha = 0.5f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = tool.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = EspressoInk
+                                    )
+                                    if (isEquipped) {
+                                        Surface(
+                                            color = TerracottaPrimary,
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Text(
+                                                text = "EQUIPPED",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = tool.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (unlocked) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = "Unlocked",
+                                    tint = SageSync,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        if (!unlocked) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    color = OchreGold,
+                                    trackColor = LimestoneBorder,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Unlock: ${tool.unlockRequirementText()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "${(progress * 100).toInt()}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = OnOchreContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sign Out Footer
+            item {
+                HorizontalDivider(color = LimestoneBorder)
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onSignOut,
+                    border = BorderStroke(1.dp, LimestoneBorder),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("sign_out_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.Logout,
+                        contentDescription = null,
+                        tint = EspressoInk,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.action_sign_out),
+                        color = EspressoInk
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioMetricCard(
+    title: String,
+    value: String,
+    footnote: String,
+    accent: Color,
+    leadingIcon: ImageVector? = null,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = LimestoneCanvas,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, LimestoneBorder),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = title.uppercase(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (leadingIcon != null) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = accent
+                )
+            }
+            Text(
+                text = footnote,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WallAtlasSheet(
+    currentSector: Pair<Int, Int>,
+    cameraX: Float,
+    cameraY: Float,
+    zoomPercent: Int,
+    totalWallStrokes: Int,
+    sectors: List<SectorSummary>,
+    onDismiss: () -> Unit,
+    onJumpOrigin: () -> Unit,
+    onJumpMyLatest: () -> Unit,
+    onFitWall: () -> Unit,
+    onJumpSector: (Int, Int) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = LimestonePaperLight
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = stringResource(R.string.explorer_title),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = EspressoInk
+                    )
+                    Text(
+                        text = stringResource(R.string.explorer_subtitle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Live Coordinate Telemetry
+            item {
+                Surface(
+                    color = EspressoInk,
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "SECTOR (${currentSector.first}, ${currentSector.second})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = OchreContainer
+                            )
+                            Text(
+                                text = "X ${cameraX.toInt()}  •  Y ${cameraY.toInt()}  •  $zoomPercent%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LimestonePaperLight.copy(alpha = 0.8f)
+                            )
+                        }
+                        Surface(
+                            color = Color.White.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = "$totalWallStrokes strokes",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LimestonePaperLight,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Quick Navigation Actions
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            onJumpOrigin()
+                            onDismiss()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("atlas_jump_origin")
+                    ) {
+                        Icon(Icons.Outlined.FilterCenterFocus, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Origin")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            onJumpMyLatest()
+                            onDismiss()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("atlas_jump_mine")
+                    ) {
+                        Icon(Icons.Outlined.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Mine")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            onFitWall()
+                            onDismiss()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("atlas_fit_wall")
+                    ) {
+                        Icon(Icons.Outlined.ZoomOutMap, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Fit All")
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    text = stringResource(R.string.explorer_active_sectors),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = EspressoInk
+                )
+            }
+
+            if (sectors.isEmpty()) {
+                item {
+                    Surface(
+                        color = LimestoneCanvas,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Explore,
+                                contentDescription = null,
+                                tint = TerracottaPrimary
+                            )
+                            Text(
+                                text = stringResource(R.string.explorer_empty_sectors),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(sectors, key = { it.chunkId }) { sector ->
+                    Surface(
+                        color = LimestoneCanvas,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                onJumpSector(sector.cx, sector.cy)
+                                onDismiss()
+                            }
+                            .testTag("atlas_sector_${sector.chunkId}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Sector (${sector.cx}, ${sector.cy})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = EspressoInk
+                                )
+                                Text(
+                                    text = "${sector.strokeCount} strokes  •  ${sector.artistCount} artist${if (sector.artistCount == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = "WARP →",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TerracottaPrimary
+                            )
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(16.dp)) }
+        }
+    }
+}

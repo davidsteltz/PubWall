@@ -1,0 +1,226 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED PRIMITIVES ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidToolId(toolId) {
+      return toolId in [
+        'stone_scratch',
+        'graphite_pencil',
+        'vine_charcoal',
+        'felt_marker',
+        'sumi_brush',
+        'gouache_paint'
+      ];
+    }
+
+    function isToolUnlockedForProfile(toolId, profile) {
+      return toolId == 'stone_scratch' ||
+             toolId == 'graphite_pencil' ||
+             (toolId == 'vine_charcoal' && (profile.totalStrokes >= 10 || profile.activeDays >= 2)) ||
+             (toolId == 'felt_marker' && (profile.totalStrokes >= 25 || profile.activeDays >= 3)) ||
+             (toolId == 'sumi_brush' && (profile.totalStrokes >= 50 || profile.activeDays >= 5)) ||
+             (toolId == 'gouache_paint' && (profile.totalStrokes >= 85 || profile.activeDays >= 7));
+    }
+
+    // --- VALIDATION BLUEPRINTS ---
+    function isValidUserProfile(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.artistName is string &&
+             data.artistName.size() >= 1 && data.artistName.size() <= 40 &&
+             data.totalStrokes is int &&
+             data.totalStrokes >= 0 && data.totalStrokes <= 1000000 &&
+             data.activeDays is int &&
+             data.activeDays >= 0 && data.activeDays <= 50000 &&
+             data.currentStreak is int &&
+             data.currentStreak >= 0 && data.currentStreak <= 50000 &&
+             data.longestStreak is int &&
+             data.longestStreak >= 0 && data.longestStreak <= 50000 &&
+             data.lastActiveDay is string &&
+             data.lastActiveDay.size() <= 10 &&
+             (data.lastActiveDay == '' || data.lastActiveDay.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')) &&
+             data.hourBucket is int &&
+             data.hourBucket >= 0 &&
+             data.strokesThisHour is int &&
+             data.strokesThisHour >= 0 && data.strokesThisHour <= 30 &&
+             isValidToolId(data.selectedTool) &&
+             data.selectedColor is int &&
+             data.lastViewportX is number &&
+             data.lastViewportX >= -1000000 && data.lastViewportX <= 1000000 &&
+             data.lastViewportY is number &&
+             data.lastViewportY >= -1000000 && data.lastViewportY <= 1000000 &&
+             data.lastViewportZoom is number &&
+             data.lastViewportZoom >= 0.15 && data.lastViewportZoom <= 8.0;
+    }
+
+    function isValidWallStroke(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.authorName is string &&
+             data.authorName.size() >= 1 && data.authorName.size() <= 40 &&
+             data.visibility == 'public' &&
+             isValidToolId(data.toolId) &&
+             data.colorArgb is int &&
+             data.strokeWidth is number &&
+             data.strokeWidth >= 1.0 && data.strokeWidth <= 28.0 &&
+             data.opacity is number &&
+             data.opacity >= 0.1 && data.opacity <= 1.0 &&
+             data.seed is int &&
+             data.chunkId is string &&
+             data.chunkId.size() >= 3 && data.chunkId.size() <= 32 &&
+             data.chunkId.matches('^c_-?[0-9]+_-?[0-9]+$') &&
+             data.pointsX is list &&
+             data.pointsX.size() >= 2 && data.pointsX.size() <= 250 &&
+             data.pointsX[0] is number &&
+             data.pointsY is list &&
+             data.pointsY.size() == data.pointsX.size() &&
+             data.pointsY[0] is number &&
+             data.minX is number && data.minX >= -1000000 && data.minX <= 1000000 &&
+             data.minY is number && data.minY >= -1000000 && data.minY <= 1000000 &&
+             data.maxX is number && data.maxX >= data.minX && data.maxX <= 1000000 &&
+             data.maxY is number && data.maxY >= data.minY && data.maxY <= 1000000;
+    }
+
+    // --- COLLECTION: /users/{userId} ---
+    // Strictly owner-isolated private profile, hourly quota, progression, and synced viewport
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        incoming().keys().hasAll([
+          'userId', 'artistName', 'totalStrokes', 'activeDays',
+          'currentStreak', 'longestStreak', 'lastActiveDay',
+          'hourBucket', 'strokesThisHour', 'selectedTool', 'selectedColor',
+          'lastViewportX', 'lastViewportY', 'lastViewportZoom',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'artistName', 'totalStrokes', 'activeDays',
+          'currentStreak', 'longestStreak', 'lastActiveDay',
+          'hourBucket', 'strokesThisHour', 'selectedTool', 'selectedColor',
+          'lastViewportX', 'lastViewportY', 'lastViewportZoom',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().userId == request.auth.uid &&
+        incoming().totalStrokes == 0 &&
+        incoming().activeDays == 0 &&
+        incoming().currentStreak == 0 &&
+        incoming().longestStreak == 0 &&
+        incoming().strokesThisHour == 0 &&
+        incoming().createdAt is timestamp &&
+        incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp &&
+        incoming().updatedAt <= request.time &&
+        isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp &&
+        incoming().updatedAt <= request.time &&
+        (
+          // Action 1: Record a new stroke or undo stroke quota/progression update
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalStrokes', 'activeDays', 'currentStreak', 'longestStreak',
+              'lastActiveDay', 'hourBucket', 'strokesThisHour', 'updatedAt'
+            ]) &&
+            incoming().totalStrokes <= existing().totalStrokes + 1 &&
+            incoming().totalStrokes >= existing().totalStrokes - 1 &&
+            incoming().activeDays <= existing().activeDays + 1 &&
+            incoming().activeDays >= existing().activeDays
+          ) ||
+          // Action 2: Sync studio preferences, tool selection, artist name, and explored viewport
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'artistName', 'selectedTool', 'selectedColor',
+              'lastViewportX', 'lastViewportY', 'lastViewportZoom', 'updatedAt'
+            ]) &&
+            isToolUnlockedForProfile(incoming().selectedTool, existing())
+          ) ||
+          // Action 3: Combined stroke log + viewport sync in one atomic commit
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalStrokes', 'activeDays', 'currentStreak', 'longestStreak',
+              'lastActiveDay', 'hourBucket', 'strokesThisHour',
+              'selectedTool', 'selectedColor',
+              'lastViewportX', 'lastViewportY', 'lastViewportZoom', 'updatedAt'
+            ]) &&
+            incoming().totalStrokes <= existing().totalStrokes + 1 &&
+            incoming().totalStrokes >= existing().totalStrokes - 1 &&
+            incoming().activeDays <= existing().activeDays + 1 &&
+            incoming().activeDays >= existing().activeDays &&
+            isToolUnlockedForProfile(incoming().selectedTool, incoming())
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- COLLECTION: /wall_strokes/{strokeId} ---
+    // Shared real-time infinite canvas wall with strict ownership, quota, and unlock enforcement
+    match /wall_strokes/{strokeId} {
+      allow get: if isSignedIn() && isValidId(strokeId) &&
+        (existing().visibility == 'public' || existing().userId == request.auth.uid);
+
+      allow list: if isSignedIn() &&
+        (existing().visibility == 'public' || existing().userId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+        isValidId(strokeId) &&
+        incoming().keys().hasAll([
+          'userId', 'authorName', 'visibility', 'toolId', 'colorArgb',
+          'strokeWidth', 'opacity', 'seed', 'chunkId',
+          'pointsX', 'pointsY', 'minX', 'minY', 'maxX', 'maxY', 'createdAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'authorName', 'visibility', 'toolId', 'colorArgb',
+          'strokeWidth', 'opacity', 'seed', 'chunkId',
+          'pointsX', 'pointsY', 'minX', 'minY', 'maxX', 'maxY', 'createdAt'
+        ]) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt is timestamp &&
+        incoming().createdAt <= request.time &&
+        isValidWallStroke(incoming()) &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        isToolUnlockedForProfile(
+          incoming().toolId,
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        ) &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.strokesThisHour <= 30;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(strokeId) && existing().userId == request.auth.uid;
+    }
+  }
+}

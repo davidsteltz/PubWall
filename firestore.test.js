@@ -1,0 +1,300 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_artist_01";
+const BOB_UID = "bob_artist_02";
+
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+function validProfilePayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    artistName: "Atelier Artist",
+    totalStrokes: 0,
+    activeDays: 0,
+    currentStreak: 0,
+    longestStreak: 0,
+    lastActiveDay: "",
+    hourBucket: 498000,
+    strokesThisHour: 0,
+    selectedTool: "graphite_pencil",
+    selectedColor: 4280491804,
+    lastViewportX: 0.0,
+    lastViewportY: 0.0,
+    lastViewportZoom: 1.0,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function validStrokePayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 1000);
+  return {
+    userId: uid,
+    authorName: "Atelier Artist",
+    visibility: "public",
+    toolId: "graphite_pencil",
+    colorArgb: 4280491804,
+    strokeWidth: 4.2,
+    opacity: 0.78,
+    seed: 123456,
+    chunkId: "c_0_0",
+    pointsX: [10.0, 24.5, 42.0],
+    pointsY: [12.0, 18.0, 31.5],
+    minX: 10.0,
+    minY: 12.0,
+    maxX: 42.0,
+    maxY: 31.5,
+    createdAt: now,
+    ...overrides,
+  };
+}
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+// 1. Unauthenticated Denial
+test("Unauthenticated user cannot read or write users or wall_strokes", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).set(validProfilePayload(ALICE_UID))
+  );
+  await assertFails(
+    unauthDb.collection("wall_strokes").where("visibility", "==", "public").get()
+  );
+  await assertFails(
+    unauthDb.collection("wall_strokes").doc("stroke_1").set(validStrokePayload(ALICE_UID))
+  );
+});
+
+// 2. User Profile Owner Isolation, Creation & Action-Based Partial Updates
+test("Authenticated owner creates profile, updates viewport/prefs, and blocks cross-user/shadow/future writes", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Valid Kotlin create payload
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(validProfilePayload(ALICE_UID))
+  );
+
+  // Owner can read own profile; Bob cannot read or list Alice's profile
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").get());
+
+  // Valid Action 2 partial update (preferences + synced viewport)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      artistName: "Clara Etcher",
+      selectedTool: "stone_scratch",
+      selectedColor: 4290267698,
+      lastViewportX: 480.5,
+      lastViewportY: -220.25,
+      lastViewportZoom: 1.75,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject equipping a locked tool (felt_marker requires 25 strokes or 3 active days)
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      selectedTool: "felt_marker",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject Shadow Update (ghost field)
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      artistName: "Hacker",
+      isAdmin: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject mutating immutable createdAt
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      createdAt: new Date(Date.now() - 100),
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Reject future timestamp
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      artistName: "Time Traveler",
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+
+  // Reject creating profile with @DocumentId "id" field or fake starting totalStrokes
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).set({
+      ...validProfilePayload(BOB_UID),
+      id: BOB_UID,
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).set(
+      validProfilePayload(BOB_UID, { totalStrokes: 100 })
+    )
+  );
+});
+
+// 3. Atomic Stroke Commit, Hourly Quota (<= 30), and Tool Unlock Enforcement
+test("Atomic batch commit enforces hourly quota <= 30 and tool unlock progression", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  // Create Alice's initial profile
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(validProfilePayload(ALICE_UID))
+  );
+
+  // Valid atomic batch: draw graphite_pencil stroke + increment profile counters
+  const batch1 = aliceDb.batch();
+  batch1.set(
+    aliceDb.collection("wall_strokes").doc("stroke_001"),
+    validStrokePayload(ALICE_UID)
+  );
+  batch1.update(aliceDb.collection("users").doc(ALICE_UID), {
+    totalStrokes: 1,
+    activeDays: 1,
+    currentStreak: 1,
+    longestStreak: 1,
+    lastActiveDay: "2026-11-30",
+    hourBucket: 498000,
+    strokesThisHour: 1,
+    updatedAt: new Date(Date.now() - 500),
+  });
+  await assertSucceeds(batch1.commit());
+
+  // Locked tool (vine_charcoal) rejected when totalStrokes < 10 and activeDays < 2
+  const lockedBatch = aliceDb.batch();
+  lockedBatch.set(
+    aliceDb.collection("wall_strokes").doc("stroke_locked"),
+    validStrokePayload(ALICE_UID, { toolId: "vine_charcoal" })
+  );
+  lockedBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    totalStrokes: 2,
+    strokesThisHour: 2,
+    updatedAt: new Date(Date.now() - 500),
+  });
+  await assertFails(lockedBatch.commit());
+
+  // Seed Alice at 10 strokes & 30/30 hourly quota to verify both unlock AND quota cap
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).update({
+      totalStrokes: 10,
+      strokesThisHour: 30,
+    });
+  });
+
+  // Attempting 31st stroke in the same hour must FAIL
+  const overQuotaBatch = aliceDb.batch();
+  overQuotaBatch.set(
+    aliceDb.collection("wall_strokes").doc("stroke_over_quota"),
+    validStrokePayload(ALICE_UID, { toolId: "vine_charcoal" })
+  );
+  overQuotaBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    totalStrokes: 11,
+    strokesThisHour: 31,
+    updatedAt: new Date(Date.now() - 500),
+  });
+  await assertFails(overQuotaBatch.commit());
+
+  // Next hour resets strokesThisHour to 1; now vine_charcoal SUCCEEDS because totalStrokes == 10!
+  const unlockedBatch = aliceDb.batch();
+  unlockedBatch.set(
+    aliceDb.collection("wall_strokes").doc("stroke_charcoal_ok"),
+    validStrokePayload(ALICE_UID, { toolId: "vine_charcoal" })
+  );
+  unlockedBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    totalStrokes: 11,
+    hourBucket: 498001,
+    strokesThisHour: 1,
+    updatedAt: new Date(Date.now() - 500),
+  });
+  await assertSucceeds(unlockedBatch.commit());
+});
+
+// 4. Shared Wall Query Alignment, Undo Ownership, and Immutability
+test("Public wall queries require visibility or userId filter; only owner can undo (delete) own strokes", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).set(
+      validProfilePayload(ALICE_UID, { totalStrokes: 1, strokesThisHour: 1 })
+    );
+    await ctx.firestore().collection("wall_strokes").doc("alice_stroke_1").set(
+      validStrokePayload(ALICE_UID)
+    );
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Matches Kotlin WallRepository.observePublicWallStrokes()
+  await assertSucceeds(
+    bobDb.collection("wall_strokes").where("visibility", "==", "public").limit(600).get()
+  );
+
+  // Matches owner-filtered query
+  await assertSucceeds(
+    aliceDb.collection("wall_strokes").where("userId", "==", ALICE_UID).get()
+  );
+
+  // Unfiltered top-level query MUST FAIL (Query Trust Test)
+  await assertFails(bobDb.collection("wall_strokes").get());
+
+  // Strokes are immutable (nobody can update an etched stroke)
+  await assertFails(
+    aliceDb.collection("wall_strokes").doc("alice_stroke_1").update({ strokeWidth: 20.0 })
+  );
+
+  // Bob CANNOT delete Alice's stroke (anti-vandalism)
+  await assertFails(bobDb.collection("wall_strokes").doc("alice_stroke_1").delete());
+
+  // Alice CAN undo (delete) her own stroke in an atomic batch with quota refund
+  const undoBatch = aliceDb.batch();
+  undoBatch.delete(aliceDb.collection("wall_strokes").doc("alice_stroke_1"));
+  undoBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    totalStrokes: 0,
+    hourBucket: 498000,
+    strokesThisHour: 0,
+    updatedAt: new Date(Date.now() - 400),
+  });
+  await assertSucceeds(undoBatch.commit());
+});

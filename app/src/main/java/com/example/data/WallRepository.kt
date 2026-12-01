@@ -1,0 +1,346 @@
+package com.example.data
+
+import android.content.Context
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import kotlin.math.max
+import kotlin.math.min
+
+class WallRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+    }
+
+    fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch for profile stream." }
+        val path = "users/$userId"
+        emitAll(
+            db.collection("users").document(userId)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            UserProfile::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else {
+                        null
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observePublicWallStrokes(): Flow<List<WallStroke>> = flow {
+        val uid = requireUserId()
+        val path = "wall_strokes"
+        emitAll(
+            db.collection("wall_strokes")
+                .whereEqualTo("visibility", "public")
+                .limit(600L)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        WallStroke::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun ensureUserProfile(userId: String, initialDisplayName: String): Result<UserProfile> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Refusing cross-user profile initialization." }
+            val docRef = db.collection("users").document(userId)
+            val snapshot = docRef.get().await()
+            if (snapshot.exists()) {
+                val existing = snapshot.toObject(
+                    UserProfile::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                if (existing != null) {
+                    return Result.success(existing)
+                }
+            }
+
+            val cleanName = sanitizeArtistName(initialDisplayName)
+            val currentBucket = QuotaClock.currentHourBucket()
+            val payload = mapOf(
+                "userId" to userId,
+                "artistName" to cleanName,
+                "totalStrokes" to 0L,
+                "activeDays" to 0L,
+                "currentStreak" to 0L,
+                "longestStreak" to 0L,
+                "lastActiveDay" to "",
+                "hourBucket" to currentBucket,
+                "strokesThisHour" to 0L,
+                "selectedTool" to DrawingTool.GRAPHITE_PENCIL.id,
+                "selectedColor" to AtelierPalette.defaultColorArgb,
+                "lastViewportX" to 0.0,
+                "lastViewportY" to 0.0,
+                "lastViewportZoom" to 1.0,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(
+                UserProfile(
+                    id = userId,
+                    userId = userId,
+                    artistName = cleanName,
+                    hourBucket = currentBucket
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun commitStroke(
+        userId: String,
+        profile: UserProfile,
+        tool: DrawingTool,
+        colorArgb: Long,
+        strokeWidth: Float,
+        opacity: Float,
+        rawPoints: List<StrokePoint>,
+        seed: Long
+    ): Result<String> {
+        var logPath = "wall_strokes"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Refusing cross-user stroke commit." }
+            require(tool.isUnlocked(profile.totalStrokes, profile.activeDays)) {
+                "${tool.displayName} is not unlocked yet."
+            }
+
+            val nowMillis = System.currentTimeMillis()
+            val currentBucket = QuotaClock.currentHourBucket(nowMillis)
+            val currentHourlyCount = profile.effectiveStrokesInBucket(currentBucket)
+            require(currentHourlyCount < MAX_STROKES_PER_HOUR) {
+                "Hourly stroke limit ($MAX_STROKES_PER_HOUR/hr) reached."
+            }
+
+            val points = StrokeSimplifier.prepareForPersistence(rawPoints)
+            require(points.size in 2..StrokeSimplifier.MAX_POINTS) {
+                "Stroke must contain between 2 and ${StrokeSimplifier.MAX_POINTS} points."
+            }
+
+            val pointsX = points.map { it.x.toDouble() }
+            val pointsY = points.map { it.y.toDouble() }
+            var minX = Double.POSITIVE_INFINITY
+            var minY = Double.POSITIVE_INFINITY
+            var maxX = Double.NEGATIVE_INFINITY
+            var maxY = Double.NEGATIVE_INFINITY
+            for (p in points) {
+                minX = min(minX, p.x.toDouble())
+                minY = min(minY, p.y.toDouble())
+                maxX = max(maxX, p.x.toDouble())
+                maxY = max(maxY, p.y.toDouble())
+            }
+
+            val chunkId = WallSectorMath.chunkIdFor(points.first().x, points.first().y)
+            val strokeRef = db.collection("wall_strokes").document()
+            logPath = strokeRef.path
+
+            val todayUtc = QuotaClock.utcDateString(nowMillis)
+            val yesterdayUtc = QuotaClock.yesterdayUtcDateString(nowMillis)
+            val isNewDay = profile.lastActiveDay != todayUtc
+            val newActiveDays = if (isNewDay) profile.activeDays + 1L else profile.activeDays
+            val newStreak = when {
+                profile.lastActiveDay == todayUtc -> max(1L, profile.currentStreak)
+                profile.lastActiveDay == yesterdayUtc -> profile.currentStreak + 1L
+                else -> 1L
+            }
+            val newLongestStreak = max(profile.longestStreak, newStreak)
+            val newTotalStrokes = profile.totalStrokes + 1L
+            val newStrokesThisHour = (currentHourlyCount + 1).toLong()
+
+            val strokePayload = mapOf(
+                "userId" to userId,
+                "authorName" to sanitizeArtistName(profile.artistName),
+                "visibility" to "public",
+                "toolId" to tool.id,
+                "colorArgb" to colorArgb,
+                "strokeWidth" to strokeWidth.toDouble().coerceIn(1.0, 28.0),
+                "opacity" to opacity.toDouble().coerceIn(0.1, 1.0),
+                "seed" to seed,
+                "chunkId" to chunkId,
+                "pointsX" to pointsX,
+                "pointsY" to pointsY,
+                "minX" to minX,
+                "minY" to minY,
+                "maxX" to maxX,
+                "maxY" to maxY,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+
+            val userRef = db.collection("users").document(userId)
+            val profileUpdate = mapOf(
+                "totalStrokes" to newTotalStrokes,
+                "activeDays" to newActiveDays,
+                "currentStreak" to newStreak,
+                "longestStreak" to newLongestStreak,
+                "lastActiveDay" to todayUtc,
+                "hourBucket" to currentBucket,
+                "strokesThisHour" to newStrokesThisHour,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            val batch = db.batch()
+            batch.set(strokeRef, strokePayload)
+            batch.update(userRef, profileUpdate)
+            batch.commit().await()
+
+            Result.success(strokeRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, logPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun undoStroke(
+        userId: String,
+        strokeId: String,
+        profile: UserProfile
+    ): Result<Unit> {
+        val strokePath = "wall_strokes/$strokeId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Refusing cross-user undo." }
+            require(strokeId.isNotBlank()) { "Stroke ID must not be blank." }
+
+            val currentBucket = QuotaClock.currentHourBucket()
+            val updatedHourly = if (profile.hourBucket == currentBucket) {
+                (profile.strokesThisHour - 1L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            val updatedTotal = (profile.totalStrokes - 1L).coerceAtLeast(0L)
+
+            val strokeRef = db.collection("wall_strokes").document(strokeId)
+            val userRef = db.collection("users").document(userId)
+
+            val batch = db.batch()
+            batch.delete(strokeRef)
+            batch.update(
+                userRef,
+                mapOf(
+                    "totalStrokes" to updatedTotal,
+                    "hourBucket" to currentBucket,
+                    "strokesThisHour" to updatedHourly,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, strokePath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncPreferencesAndViewport(
+        userId: String,
+        artistName: String? = null,
+        selectedTool: DrawingTool,
+        selectedColor: Long,
+        viewportX: Float,
+        viewportY: Float,
+        viewportZoom: Float
+    ): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Refusing cross-user preference sync." }
+
+            val updates = mutableMapOf<String, Any>(
+                "selectedTool" to selectedTool.id,
+                "selectedColor" to selectedColor,
+                "lastViewportX" to viewportX.toDouble().coerceIn(-999_000.0, 999_000.0),
+                "lastViewportY" to viewportY.toDouble().coerceIn(-999_000.0, 999_000.0),
+                "lastViewportZoom" to viewportZoom.toDouble().coerceIn(0.15, 8.0),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!artistName.isNullOrBlank()) {
+                updates["artistName"] = sanitizeArtistName(artistName)
+            }
+
+            db.collection("users").document(userId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        fun sanitizeArtistName(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty().replace(Regex("\\s+"), " ")
+            return when {
+                trimmed.isEmpty() -> "Wall Artist"
+                trimmed.length > 40 -> trimmed.take(40)
+                else -> trimmed
+            }
+        }
+    }
+}
