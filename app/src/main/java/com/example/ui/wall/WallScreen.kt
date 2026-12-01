@@ -95,6 +95,7 @@ import com.example.ui.canvas.WallMinimap
 import com.example.ui.sheets.ArtistStudioSheet
 import com.example.ui.sheets.CommunityGuidelinesDialog
 import com.example.ui.sheets.DeleteAccountConfirmDialog
+import com.example.ui.sheets.PrivacyPolicySheet
 import com.example.ui.sheets.StudioMuseSheet
 import com.example.ui.sheets.WallAtlasSheet
 import com.example.ui.sheets.WallSafetySheet
@@ -174,6 +175,7 @@ fun WallScreen(
     var showSafetySheet by remember { mutableStateOf(false) }
     var showMuseSheet by remember { mutableStateOf(false) }
     var showGuidelinesViewer by remember { mutableStateOf(false) }
+    var showPrivacyPolicySheet by remember { mutableStateOf(false) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
     var showPigmentDrawer by remember { mutableStateOf(false) }
     var showMinimap by remember { mutableStateOf(false) }
@@ -900,6 +902,7 @@ fun WallScreen(
             onSaveArtistName = { viewModel.updateArtistName(it) },
             onOpenSafety = { showSafetySheet = true },
             onOpenGuidelines = { showGuidelinesViewer = true },
+            onOpenPrivacyPolicy = { showPrivacyPolicySheet = true },
             onRequestDeleteAccount = { showDeleteAccountDialog = true },
             onSignOut = {
                 showStudioSheet = false
@@ -998,6 +1001,10 @@ fun WallScreen(
             },
             onDismiss = { showMuseSheet = false }
         )
+    }
+
+    if (showPrivacyPolicySheet) {
+        PrivacyPolicySheet(onDismiss = { showPrivacyPolicySheet = false })
     }
 
     if (showDeleteAccountDialog) {

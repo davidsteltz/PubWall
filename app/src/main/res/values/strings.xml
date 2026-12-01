@@ -101,4 +101,12 @@
     <string name="muse_sketch_ideas">3 Sketch Ideas</string>
     <string name="muse_send_question">Send question to Studio Muse</string>
     <string name="muse_thinking">Observing the wall…</string>
+
+    <!-- Privacy Policy -->
+    <string name="privacy_policy_action">Privacy Policy</string>
+    <string name="privacy_policy_title">PubWall Privacy Policy</string>
+    <string name="privacy_policy_effective_date">Effective December 1, 2026 · com.aistudio.etchwall.krmzvp</string>
+    <string name="privacy_policy_open_web">View Online Privacy Policy</string>
+    <!-- Set this to your publicly hosted https:// URL (e.g., GitHub Pages docs/privacy-policy.html) -->
+    <string name="privacy_policy_url" translatable="false"></string>
 </resources>

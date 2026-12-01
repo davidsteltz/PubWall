@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.FilterCenterFocus
 import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.ZoomOutMap
 import androidx.compose.material3.Button
@@ -104,6 +105,7 @@ fun ArtistStudioSheet(
     onSaveArtistName: (String) -> Unit,
     onOpenSafety: () -> Unit,
     onOpenGuidelines: () -> Unit,
+    onOpenPrivacyPolicy: () -> Unit,
     onRequestDeleteAccount: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -442,6 +444,31 @@ fun ArtistStudioSheet(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = stringResource(R.string.guidelines_view_action),
+                            color = EspressoInk
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenPrivacyPolicy()
+                        },
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("open_privacy_policy_from_studio_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PrivacyTip,
+                            contentDescription = null,
+                            tint = EspressoInk,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.privacy_policy_action),
                             color = EspressoInk
                         )
                     }
