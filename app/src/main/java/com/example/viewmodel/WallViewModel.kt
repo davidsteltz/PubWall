@@ -245,13 +245,16 @@ class WallViewModel(
         setWallGazerMode(!_uiState.value.wallGazerMode)
     }
 
-    fun publishPendingTrialStrokes(trials: List<PendingTrialStroke>, onComplete: () -> Unit) {
+    fun publishPendingTrialStrokes(
+        trials: List<PendingTrialStroke>,
+        onComplete: (publishedLocalIds: List<String>) -> Unit
+    ) {
         if (trials.isEmpty()) {
-            onComplete()
+            onComplete(emptyList())
             return
         }
         viewModelScope.launch {
-            var published = 0
+            val publishedIds = mutableListOf<String>()
             var runningProfile = _uiState.value.profile
             for (trial in trials) {
                 val nowMillis = System.currentTimeMillis()
@@ -268,7 +271,7 @@ class WallViewModel(
                     seed = trial.seed
                 )
                 if (res.isSuccess) {
-                    published++
+                    publishedIds.add(trial.localId)
                     val todayUtc = QuotaClock.utcDateString(nowMillis)
                     val yesterdayUtc = QuotaClock.yesterdayUtcDateString(nowMillis)
                     val isNewDay = runningProfile.lastActiveDay != todayUtc
@@ -289,9 +292,10 @@ class WallViewModel(
                     )
                 }
             }
-            onComplete()
-            if (published > 0) {
-                showNotice("Published $published trial stroke${if (published == 1) "" else "s"} to the live wall!")
+            onComplete(publishedIds)
+            if (publishedIds.isNotEmpty()) {
+                val count = publishedIds.size
+                showNotice("Synced $count local stroke${if (count == 1) "" else "s"} to the live wall!")
             }
         }
     }

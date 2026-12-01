@@ -1,0 +1,341 @@
+package com.example.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+data class LocalDeviceState(
+    val deviceId: String,
+    val profile: UserProfile,
+    val strokes: List<PendingTrialStroke>,
+    val publishedStrokeIds: Set<String>
+) {
+    val shortCookieTag: String
+        get() = deviceId.removePrefix("dev_").take(6).uppercase()
+
+    val unpublishedStrokes: List<PendingTrialStroke>
+        get() = strokes.filter { it.localId !in publishedStrokeIds }
+}
+
+/**
+ * Persistent on-device ("device cookie") storage backed by Android SharedPreferences.
+ * Tracks an anonymous per-device cookie ID, saved strokes, the fair 30-strokes/hour quota,
+ * daily practice streak, tool unlocks, and viewport preferences without requiring sign-in
+ * or touching Firestore.
+ */
+class LocalDeviceWallStore(context: Context) {
+
+    private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(
+        PREFS_NAME,
+        Context.MODE_PRIVATE
+    )
+
+    fun loadState(): LocalDeviceState {
+        val deviceId = ensureDeviceId()
+        val artistName = prefs.getString(KEY_ARTIST_NAME, DEFAULT_LOCAL_ARTIST_NAME)
+            ?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_LOCAL_ARTIST_NAME
+
+        val profile = UserProfile(
+            id = deviceId,
+            userId = deviceId,
+            artistName = artistName,
+            totalStrokes = prefs.getLong(KEY_TOTAL_STROKES, 0L).coerceAtLeast(0L),
+            activeDays = prefs.getLong(KEY_ACTIVE_DAYS, 0L).coerceAtLeast(0L),
+            currentStreak = prefs.getLong(KEY_CURRENT_STREAK, 0L).coerceAtLeast(0L),
+            longestStreak = prefs.getLong(KEY_LONGEST_STREAK, 0L).coerceAtLeast(0L),
+            lastActiveDay = prefs.getString(KEY_LAST_ACTIVE_DAY, "").orEmpty(),
+            hourBucket = prefs.getLong(KEY_HOUR_BUCKET, 0L),
+            strokesThisHour = prefs.getLong(KEY_STROKES_THIS_HOUR, 0L).coerceAtLeast(0L),
+            selectedTool = prefs.getString(KEY_SELECTED_TOOL, DrawingTool.GRAPHITE_PENCIL.id)
+                ?: DrawingTool.GRAPHITE_PENCIL.id,
+            selectedColor = prefs.getLong(KEY_SELECTED_COLOR, AtelierPalette.defaultColorArgb),
+            lastViewportX = java.lang.Double.longBitsToDouble(
+                prefs.getLong(KEY_VIEWPORT_X, java.lang.Double.doubleToRawLongBits(0.0))
+            ),
+            lastViewportY = java.lang.Double.longBitsToDouble(
+                prefs.getLong(KEY_VIEWPORT_Y, java.lang.Double.doubleToRawLongBits(0.0))
+            ),
+            lastViewportZoom = java.lang.Double.longBitsToDouble(
+                prefs.getLong(KEY_VIEWPORT_ZOOM, java.lang.Double.doubleToRawLongBits(1.0))
+            ).coerceIn(0.2, 6.0),
+            guidelinesAccepted = prefs.getBoolean(KEY_GUIDELINES_ACCEPTED, false)
+        )
+
+        val strokes = deserializeStrokes(prefs.getString(KEY_STROKES_JSON, null))
+        val publishedIds = prefs.getStringSet(KEY_PUBLISHED_IDS, emptySet())?.toSet() ?: emptySet()
+
+        return LocalDeviceState(
+            deviceId = deviceId,
+            profile = profile,
+            strokes = strokes,
+            publishedStrokeIds = publishedIds
+        )
+    }
+
+    fun recordStroke(
+        stroke: PendingTrialStroke,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Pair<LocalDeviceState, DrawingTool?> {
+        val current = loadState()
+        val bucket = QuotaClock.currentHourBucket(nowMillis)
+        val usedThisHour = current.profile.effectiveStrokesInBucket(bucket)
+        if (usedThisHour >= MAX_STROKES_PER_HOUR) {
+            return current to null
+        }
+
+        val previouslyUnlocked = current.profile.unlockedTools().toSet()
+        val todayUtc = QuotaClock.utcDateString(nowMillis)
+        val yesterdayUtc = QuotaClock.yesterdayUtcDateString(nowMillis)
+        val isNewDay = current.profile.lastActiveDay != todayUtc
+        val nextActiveDays = if (isNewDay) current.profile.activeDays + 1L else current.profile.activeDays
+        val nextStreak = when {
+            current.profile.lastActiveDay == todayUtc -> maxOf(1L, current.profile.currentStreak)
+            current.profile.lastActiveDay == yesterdayUtc -> current.profile.currentStreak + 1L
+            else -> 1L
+        }
+        val nextLongest = maxOf(current.profile.longestStreak, nextStreak)
+        val nextTotal = current.profile.totalStrokes + 1L
+        val nextStrokesThisHour = (usedThisHour + 1).toLong()
+
+        val updatedProfile = current.profile.copy(
+            totalStrokes = nextTotal,
+            activeDays = nextActiveDays,
+            currentStreak = nextStreak,
+            longestStreak = nextLongest,
+            lastActiveDay = todayUtc,
+            hourBucket = bucket,
+            strokesThisHour = nextStrokesThisHour
+        )
+
+        val updatedStrokes = (current.strokes + stroke).takeLast(MAX_STORED_LOCAL_STROKES)
+        val validIds = updatedStrokes.mapTo(HashSet()) { it.localId }
+        val trimmedPublished = current.publishedStrokeIds.filterTo(HashSet()) { it in validIds }
+
+        val updatedState = current.copy(
+            profile = updatedProfile,
+            strokes = updatedStrokes,
+            publishedStrokeIds = trimmedPublished
+        )
+        persistState(updatedState)
+
+        val newlyUnlocked = updatedProfile.unlockedTools()
+            .firstOrNull { it !in previouslyUnlocked }
+        return updatedState to newlyUnlocked
+    }
+
+    fun undoLastStroke(nowMillis: Long = System.currentTimeMillis()): LocalDeviceState {
+        val current = loadState()
+        if (current.strokes.isEmpty()) return current
+
+        val removed = current.strokes.last()
+        val remainingStrokes = current.strokes.dropLast(1)
+        val bucket = QuotaClock.currentHourBucket(nowMillis)
+        val refundedHourCount = if (current.profile.hourBucket == bucket) {
+            (current.profile.strokesThisHour - 1L).coerceAtLeast(0L)
+        } else {
+            current.profile.strokesThisHour
+        }
+        val updatedProfile = current.profile.copy(
+            totalStrokes = (current.profile.totalStrokes - 1L).coerceAtLeast(0L),
+            strokesThisHour = refundedHourCount
+        )
+        val updatedPublished = current.publishedStrokeIds - removed.localId
+        val updatedState = current.copy(
+            profile = updatedProfile,
+            strokes = remainingStrokes,
+            publishedStrokeIds = updatedPublished
+        )
+        persistState(updatedState)
+        return updatedState
+    }
+
+    fun updatePreferences(
+        artistName: String? = null,
+        selectedTool: DrawingTool? = null,
+        selectedColor: Long? = null,
+        viewportX: Float? = null,
+        viewportY: Float? = null,
+        viewportZoom: Float? = null
+    ): LocalDeviceState {
+        val current = loadState()
+        val cleanName = artistName?.let { sanitizeLocalArtistName(it) } ?: current.profile.artistName
+        val updatedProfile = current.profile.copy(
+            artistName = cleanName,
+            selectedTool = selectedTool?.id ?: current.profile.selectedTool,
+            selectedColor = selectedColor ?: current.profile.selectedColor,
+            lastViewportX = viewportX?.toDouble() ?: current.profile.lastViewportX,
+            lastViewportY = viewportY?.toDouble() ?: current.profile.lastViewportY,
+            lastViewportZoom = viewportZoom?.toDouble()?.coerceIn(0.2, 6.0)
+                ?: current.profile.lastViewportZoom
+        )
+        val updatedState = current.copy(profile = updatedProfile)
+        persistProfile(updatedProfile)
+        return updatedState
+    }
+
+    fun acceptGuidelines(): LocalDeviceState {
+        val current = loadState()
+        val updatedProfile = current.profile.copy(guidelinesAccepted = true)
+        prefs.edit().putBoolean(KEY_GUIDELINES_ACCEPTED, true).apply()
+        return current.copy(profile = updatedProfile)
+    }
+
+    fun getUnpublishedStrokes(): List<PendingTrialStroke> {
+        return loadState().unpublishedStrokes
+    }
+
+    fun markStrokesPublished(localIds: Collection<String>): LocalDeviceState {
+        if (localIds.isEmpty()) return loadState()
+        val current = loadState()
+        val merged = current.publishedStrokeIds + localIds
+        prefs.edit().putStringSet(KEY_PUBLISHED_IDS, merged).apply()
+        return current.copy(publishedStrokeIds = merged)
+    }
+
+    fun clearAllLocalData(): LocalDeviceState {
+        val freshDeviceId = generateDeviceId()
+        prefs.edit()
+            .clear()
+            .putString(KEY_DEVICE_ID, freshDeviceId)
+            .apply()
+        return loadState()
+    }
+
+    private fun ensureDeviceId(): String {
+        val existing = prefs.getString(KEY_DEVICE_ID, null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = generateDeviceId()
+        prefs.edit().putString(KEY_DEVICE_ID, created).apply()
+        return created
+    }
+
+    private fun generateDeviceId(): String = "dev_${UUID.randomUUID().toString().replace("-", "")}"
+
+    private fun persistState(state: LocalDeviceState) {
+        val p = state.profile
+        prefs.edit()
+            .putString(KEY_DEVICE_ID, state.deviceId)
+            .putString(KEY_ARTIST_NAME, p.artistName)
+            .putLong(KEY_TOTAL_STROKES, p.totalStrokes)
+            .putLong(KEY_ACTIVE_DAYS, p.activeDays)
+            .putLong(KEY_CURRENT_STREAK, p.currentStreak)
+            .putLong(KEY_LONGEST_STREAK, p.longestStreak)
+            .putString(KEY_LAST_ACTIVE_DAY, p.lastActiveDay)
+            .putLong(KEY_HOUR_BUCKET, p.hourBucket)
+            .putLong(KEY_STROKES_THIS_HOUR, p.strokesThisHour)
+            .putString(KEY_SELECTED_TOOL, p.selectedTool)
+            .putLong(KEY_SELECTED_COLOR, p.selectedColor)
+            .putLong(KEY_VIEWPORT_X, java.lang.Double.doubleToRawLongBits(p.lastViewportX))
+            .putLong(KEY_VIEWPORT_Y, java.lang.Double.doubleToRawLongBits(p.lastViewportY))
+            .putLong(KEY_VIEWPORT_ZOOM, java.lang.Double.doubleToRawLongBits(p.lastViewportZoom))
+            .putBoolean(KEY_GUIDELINES_ACCEPTED, p.guidelinesAccepted)
+            .putString(KEY_STROKES_JSON, serializeStrokes(state.strokes))
+            .putStringSet(KEY_PUBLISHED_IDS, state.publishedStrokeIds)
+            .apply()
+    }
+
+    private fun persistProfile(p: UserProfile) {
+        prefs.edit()
+            .putString(KEY_ARTIST_NAME, p.artistName)
+            .putString(KEY_SELECTED_TOOL, p.selectedTool)
+            .putLong(KEY_SELECTED_COLOR, p.selectedColor)
+            .putLong(KEY_VIEWPORT_X, java.lang.Double.doubleToRawLongBits(p.lastViewportX))
+            .putLong(KEY_VIEWPORT_Y, java.lang.Double.doubleToRawLongBits(p.lastViewportY))
+            .putLong(KEY_VIEWPORT_ZOOM, java.lang.Double.doubleToRawLongBits(p.lastViewportZoom))
+            .apply()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "pubwall_device_cookie_store"
+        private const val KEY_DEVICE_ID = "device_cookie_id"
+        private const val KEY_ARTIST_NAME = "artist_name"
+        private const val KEY_TOTAL_STROKES = "total_strokes"
+        private const val KEY_ACTIVE_DAYS = "active_days"
+        private const val KEY_CURRENT_STREAK = "current_streak"
+        private const val KEY_LONGEST_STREAK = "longest_streak"
+        private const val KEY_LAST_ACTIVE_DAY = "last_active_day"
+        private const val KEY_HOUR_BUCKET = "hour_bucket"
+        private const val KEY_STROKES_THIS_HOUR = "strokes_this_hour"
+        private const val KEY_SELECTED_TOOL = "selected_tool"
+        private const val KEY_SELECTED_COLOR = "selected_color"
+        private const val KEY_VIEWPORT_X = "viewport_x"
+        private const val KEY_VIEWPORT_Y = "viewport_y"
+        private const val KEY_VIEWPORT_ZOOM = "viewport_zoom"
+        private const val KEY_GUIDELINES_ACCEPTED = "guidelines_accepted"
+        private const val KEY_STROKES_JSON = "local_strokes_json"
+        private const val KEY_PUBLISHED_IDS = "published_stroke_ids"
+
+        private const val DEFAULT_LOCAL_ARTIST_NAME = "Local Artist"
+        private const val MAX_STORED_LOCAL_STROKES = 400
+
+        fun sanitizeLocalArtistName(raw: String): String {
+            val trimmed = raw.trim().replace(Regex("\\s+"), " ")
+            return if (trimmed.isEmpty()) DEFAULT_LOCAL_ARTIST_NAME else trimmed.take(40)
+        }
+
+        internal fun serializeStrokes(strokes: List<PendingTrialStroke>): String {
+            val array = JSONArray()
+            for (s in strokes) {
+                val obj = JSONObject()
+                obj.put("id", s.localId)
+                obj.put("tool", s.tool.id)
+                obj.put("color", s.colorArgb)
+                obj.put("width", s.strokeWidth.toDouble())
+                obj.put("opacity", s.opacity.toDouble())
+                obj.put("seed", s.seed)
+                val xs = JSONArray()
+                val ys = JSONArray()
+                for (pt in s.points) {
+                    xs.put(pt.x.toDouble())
+                    ys.put(pt.y.toDouble())
+                }
+                obj.put("xs", xs)
+                obj.put("ys", ys)
+                array.put(obj)
+            }
+            return array.toString()
+        }
+
+        internal fun deserializeStrokes(rawJson: String?): List<PendingTrialStroke> {
+            if (rawJson.isNullOrBlank()) return emptyList()
+            return try {
+                val array = JSONArray(rawJson)
+                val list = ArrayList<PendingTrialStroke>(array.length())
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").takeIf { it.isNotBlank() } ?: continue
+                    val tool = DrawingTool.fromId(obj.optString("tool", DrawingTool.GRAPHITE_PENCIL.id))
+                    val color = obj.optLong("color", AtelierPalette.defaultColorArgb)
+                    val width = obj.optDouble("width", tool.defaultWidth.toDouble()).toFloat()
+                    val opacity = obj.optDouble("opacity", tool.defaultOpacity.toDouble()).toFloat()
+                    val seed = obj.optLong("seed", 0L)
+                    val xs = obj.optJSONArray("xs") ?: continue
+                    val ys = obj.optJSONArray("ys") ?: continue
+                    val count = minOf(xs.length(), ys.length())
+                    if (count < 2) continue
+                    val points = ArrayList<StrokePoint>(count)
+                    for (p in 0 until count) {
+                        points.add(StrokePoint(xs.optDouble(p, 0.0).toFloat(), ys.optDouble(p, 0.0).toFloat()))
+                    }
+                    list.add(
+                        PendingTrialStroke(
+                            localId = id,
+                            tool = tool,
+                            colorArgb = color,
+                            strokeWidth = width,
+                            opacity = opacity,
+                            points = points,
+                            seed = seed
+                        )
+                    )
+                }
+                list
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+    }
+}

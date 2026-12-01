@@ -6,14 +6,19 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.credentials.CredentialManager
 import com.example.ai.configureAppCheck
+import com.example.auth.attemptAutoSignIn
+import com.example.data.LocalDeviceWallStore
 import com.example.data.PendingTrialStroke
-import com.example.ui.auth.AuthScreen
 import com.example.ui.guest.GuestWallMode
 import com.example.ui.guest.GuestWallScreen
 import com.example.ui.theme.EtchWallTheme
@@ -21,12 +26,6 @@ import com.example.ui.wall.WallScreen
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
-
-private enum class UnauthRoute {
-    WELCOME,
-    TRY_NOW,
-    WALL_GAZER
-}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -43,14 +42,22 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun EtchWallApp() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val localStore = remember(context) { LocalDeviceWallStore(context.applicationContext) }
+
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var unauthRoute by remember { mutableStateOf(UnauthRoute.WELCOME) }
-    var pendingTrialStrokes by remember { mutableStateOf<List<PendingTrialStroke>>(emptyList()) }
+    var pendingLocalStrokesToSync by remember { mutableStateOf<List<PendingTrialStroke>>(emptyList()) }
     var startSignedInGazerMode by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+            val nextUser = auth.currentUser
+            if (nextUser != null) {
+                pendingLocalStrokesToSync = localStore.getUnpublishedStrokes()
+            }
+            currentUser = nextUser
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose {
@@ -58,55 +65,50 @@ fun EtchWallApp() {
         }
     }
 
+    // Silently restore an existing authorized Google session if available,
+    // without ever blocking users who prefer on-device mode.
+    LaunchedEffect(Unit) {
+        if (Firebase.auth.currentUser == null) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = {
+                    pendingLocalStrokesToSync = localStore.getUnpublishedStrokes()
+                    currentUser = Firebase.auth.currentUser
+                },
+                onUnauthenticated = { /* Stay seamlessly in on-device cookie mode */ },
+                scope = scope
+            )
+        } else {
+            pendingLocalStrokesToSync = localStore.getUnpublishedStrokes()
+        }
+    }
+
     val user = currentUser
     if (user == null) {
-        when (unauthRoute) {
-            UnauthRoute.WELCOME -> AuthScreen(
-                onAuthSuccess = {
-                    startSignedInGazerMode = false
-                    currentUser = Firebase.auth.currentUser
-                },
-                onTryNow = {
-                    unauthRoute = UnauthRoute.TRY_NOW
-                },
-                onWallGazer = {
-                    unauthRoute = UnauthRoute.WALL_GAZER
-                }
-            )
-            UnauthRoute.TRY_NOW -> GuestWallScreen(
-                initialMode = GuestWallMode.TRY_NOW,
-                trialStrokes = pendingTrialStrokes,
-                onTrialStrokesChanged = { pendingTrialStrokes = it },
-                onBackToWelcome = { unauthRoute = UnauthRoute.WELCOME },
-                onSignedInFromGuest = { inGazer ->
-                    startSignedInGazerMode = inGazer
-                    unauthRoute = UnauthRoute.WELCOME
-                    currentUser = Firebase.auth.currentUser
-                }
-            )
-            UnauthRoute.WALL_GAZER -> GuestWallScreen(
-                initialMode = GuestWallMode.WALL_GAZER,
-                trialStrokes = pendingTrialStrokes,
-                onTrialStrokesChanged = { pendingTrialStrokes = it },
-                onBackToWelcome = { unauthRoute = UnauthRoute.WELCOME },
-                onSignedInFromGuest = { inGazer ->
-                    startSignedInGazerMode = inGazer
-                    unauthRoute = UnauthRoute.WELCOME
-                    currentUser = Firebase.auth.currentUser
-                }
-            )
-        }
+        GuestWallScreen(
+            localStore = localStore,
+            initialMode = GuestWallMode.TRY_NOW,
+            onSignedInFromGuest = { inGazer ->
+                startSignedInGazerMode = inGazer
+                pendingLocalStrokesToSync = localStore.getUnpublishedStrokes()
+                currentUser = Firebase.auth.currentUser
+            }
+        )
     } else {
         key(user.uid) {
             WallScreen(
                 currentUserId = user.uid,
                 initialDisplayName = user.displayName ?: "Wall Artist",
                 initialWallGazerMode = startSignedInGazerMode,
-                pendingTrialStrokes = pendingTrialStrokes,
-                onTrialStrokesConsumed = { pendingTrialStrokes = emptyList() },
+                pendingTrialStrokes = pendingLocalStrokesToSync,
+                onTrialStrokesConsumed = { publishedIds ->
+                    localStore.markStrokesPublished(publishedIds)
+                    pendingLocalStrokesToSync = emptyList()
+                },
                 onSignedOut = {
                     startSignedInGazerMode = false
-                    unauthRoute = UnauthRoute.WELCOME
+                    pendingLocalStrokesToSync = emptyList()
                     currentUser = null
                 }
             )

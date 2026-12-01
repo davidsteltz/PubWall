@@ -100,16 +100,19 @@
     <h2>1. Information We Collect</h2>
     <ul>
       <li>
-        <strong>Account &amp; Sign-In Information:</strong> When you choose to sign in with Google,
-        PubWall uses Android Credential Manager and Firebase Authentication to verify your identity.
-        We store your unique Firebase User ID (UID) and your chosen artist display name (initialized
-        from your Google profile display name, which you can edit at any time in Artist Studio).
+        <strong>Optional Account &amp; Sign-In Information:</strong> Google Sign-In is completely optional
+        in PubWall. If you choose to sign in with Google to join the live shared wall, PubWall uses Android
+        Credential Manager and Firebase Authentication to verify your identity, storing your unique Firebase
+        User ID (UID) and your chosen artist display name (initialized from your Google profile display name,
+        which you can edit at any time in Artist Studio).
       </li>
       <li>
-        <strong>Guest Mode (No Sign-In Required):</strong> If you use <em>Try Now</em> (up to 15 free
-        strokes) or <em>Wall Gazer</em> without signing in, your trial strokes remain strictly on your
-        device in temporary memory and are not sent to our database unless you choose to sign in and
-        publish them.
+        <strong>On-Device Mode (No Sign-In Required):</strong> You can draw, explore, track your 30 strokes/hour
+        pace, build daily streaks, and unlock all 6 drawing mediums without signing in. In this mode, PubWall
+        stores a randomly generated anonymous local device identifier ("device cookie"), your saved strokes,
+        quota count, progression, and canvas preferences strictly on your device in private Android app storage
+        (<code>SharedPreferences</code>). This local data is never sent to our database unless you optionally
+        choose to sign in with Google to sync it to the live shared wall.
       </li>
       <li>
         <strong>Public Shared Wall Artwork:</strong> Strokes you draw while signed in (vector
@@ -143,9 +146,9 @@
 
     <h2>2. How We Use Information</h2>
     <ul>
-      <li>Render and synchronize the shared infinite public canvas in real time.</li>
+      <li>Save and render your local strokes on-device and, when signed in, synchronize the shared infinite public canvas in real time.</li>
       <li>Enforce the fair hourly drawing pace (30 strokes per hour) and track tool unlock progression.</li>
-      <li>Sync your artist signature, tool settings, blocked artist list, and viewport position across devices.</li>
+      <li>Sync your artist signature, tool settings, blocked artist list, and viewport position across devices when signed in.</li>
       <li>Provide optional creative feedback and sketch prompts through Studio Muse.</li>
       <li>Maintain community safety through artwork reporting, user blocking, and anti-abuse protection.</li>
     </ul>
@@ -157,15 +160,16 @@
     </p>
     <ul>
       <li>
-        <strong>Other PubWall Users:</strong> Strokes you publish to the shared wall (along with your
-        chosen artist signature) are visible to other signed-in PubWall users. Your private artist
-        profile, blocked-user list, and submitted reports are never exposed to other users.
+        <strong>Other PubWall Users:</strong> Strokes you publish to the shared wall while signed in (along
+        with your chosen artist signature) are visible to other signed-in PubWall users. Your local on-device
+        strokes (while signed out), private artist profile, blocked-user list, and submitted reports are never
+        exposed to other users.
       </li>
       <li>
         <strong>Google Firebase &amp; Google Cloud (Infrastructure Provider):</strong> PubWall relies on
         Google Firebase Authentication, Cloud Firestore, Firebase App Check (reCAPTCHA Enterprise), and
-        Firebase AI Logic (Gemini API) to authenticate users, store app data securely with encryption in
-        transit (HTTPS/TLS), prevent abuse, and process optional AI requests.
+        Firebase AI Logic (Gemini API) to authenticate optional sign-ins, store cloud app data securely with
+        encryption in transit (HTTPS/TLS), prevent abuse, and process optional AI requests.
       </li>
       <li>
         <strong>Legal Compliance:</strong> We may disclose information if required by applicable law or to
@@ -175,16 +179,21 @@
 
     <h2>4. Data Retention &amp; Your Deletion Controls</h2>
     <p>
-      We retain your account data and published strokes only while your account remains active. You have
+      We retain your cloud account data and published strokes only while your account remains active. You have
       full control directly inside the PubWall app:
     </p>
     <ul>
       <li><strong>Undo Strokes:</strong> Remove your recent strokes directly from the wall toolbar.</li>
       <li>
-        <strong>Permanent Account &amp; Data Deletion:</strong> Open <strong>Artist Studio &rarr; Delete
-        Account &amp; Data</strong> inside PubWall at any time. Confirming deletion permanently removes your
-        artist profile, all wall strokes you authored, any moderation reports you submitted, and your
-        Firebase Authentication account.
+        <strong>Clear Local Device Data:</strong> When using PubWall without signing in, open <strong>Artist
+        Studio &rarr; Clear Device Cookie &amp; Local Strokes</strong> at any time to erase your local device
+        identifier, saved on-device strokes, quota count, and local progression.
+      </li>
+      <li>
+        <strong>Permanent Cloud Account &amp; Data Deletion:</strong> While signed in, open <strong>Artist
+        Studio &rarr; Delete Account &amp; Data</strong> inside PubWall at any time. Confirming deletion
+        permanently removes your artist profile, all wall strokes you authored, any moderation reports you
+        submitted, and your Firebase Authentication account.
       </li>
     </ul>
 

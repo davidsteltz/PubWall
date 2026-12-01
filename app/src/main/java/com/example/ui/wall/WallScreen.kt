@@ -122,7 +122,7 @@ fun WallScreen(
     initialDisplayName: String,
     initialWallGazerMode: Boolean = false,
     pendingTrialStrokes: List<PendingTrialStroke> = emptyList(),
-    onTrialStrokesConsumed: () -> Unit = {},
+    onTrialStrokesConsumed: (publishedLocalIds: List<String>) -> Unit = {},
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current

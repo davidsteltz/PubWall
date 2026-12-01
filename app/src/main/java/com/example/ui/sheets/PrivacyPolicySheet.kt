@@ -95,17 +95,18 @@ fun PrivacyPolicySheet(
 
             item {
                 PrivacySectionCard(
-                    heading = "1. Account & Sign-In Data",
-                    body = "PubWall uses Google Sign-In via Android Credential Manager and Firebase Authentication. " +
-                        "When you sign in, we store your unique Firebase User ID (UID) and editable artist display name. " +
-                        "Guest Try Now (15 free strokes) and Wall Gazer modes stay strictly on your device in memory until you choose to sign in."
+                    heading = "1. Optional Sign-In & On-Device Storage",
+                    body = "Google Sign-In is completely optional in PubWall. Without signing in, PubWall generates a random local device identifier " +
+                        "(device cookie) stored strictly in on-device app storage (SharedPreferences) to save your drawings, enforce the 30 strokes/hour pace, " +
+                        "and track your daily streak and unlocked mediums across app restarts. If you choose to sign in with Google via Android Credential Manager " +
+                        "and Firebase Authentication, we store your Firebase User ID (UID) and editable artist display name."
                 )
             }
 
             item {
                 PrivacySectionCard(
                     heading = "2. Shared Wall Artwork & Studio Sync",
-                    body = "Signed-in strokes (coordinates, drawing medium, color, width, opacity, sector, timestamp, and artist signature) " +
+                    body = "When signed in with Google, your strokes (coordinates, drawing medium, color, width, opacity, sector, timestamp, and artist signature) " +
                         "are stored in Google Cloud Firestore and displayed publicly in real time to signed-in artists. " +
                         "Your private profile also syncs your hourly stroke quota (30/hr), daily practice streak, unlocked tools, " +
                         "last explored viewport, guidelines acceptance, and blocked artist list across devices."
@@ -134,8 +135,8 @@ fun PrivacyPolicySheet(
                 PrivacySectionCard(
                     heading = "5. Retention, Deletion & Age Policy",
                     body = "PubWall is intended for users aged 18+ and is not directed to children under 13. " +
-                        "You can undo individual strokes anytime, or permanently delete your profile, all etched strokes, submitted reports, " +
-                        "and sign-in account directly in Artist Studio → Delete Account & Data. For privacy questions, contact the developer listed on the PubWall Play Store page."
+                        "You can undo individual strokes anytime, erase all on-device cookie data via Artist Studio → Clear Device Cookie & Local Strokes, " +
+                        "or permanently delete your signed-in cloud profile, etched strokes, submitted reports, and account via Artist Studio → Delete Account & Data."
                 )
             }
 

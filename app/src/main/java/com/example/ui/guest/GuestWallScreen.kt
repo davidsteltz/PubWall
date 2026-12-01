@@ -29,7 +29,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -43,6 +42,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,10 +55,13 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,14 +86,20 @@ import com.example.ai.StudioMuseViewModel
 import com.example.auth.onGoogleSignInClicked
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
-import com.example.data.MAX_TRIAL_STROKES
+import com.example.data.LocalDeviceWallStore
+import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PendingTrialStroke
+import com.example.data.QuotaClock
 import com.example.data.SectorSummary
 import com.example.data.StrokePoint
 import com.example.data.StrokeSimplifier
 import com.example.data.WallSectorMath
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.WallMinimap
+import com.example.ui.sheets.ClearLocalDataConfirmDialog
+import com.example.ui.sheets.CommunityGuidelinesDialog
+import com.example.ui.sheets.LocalArtistStudioSheet
+import com.example.ui.sheets.PrivacyPolicySheet
 import com.example.ui.sheets.StudioMuseSheet
 import com.example.ui.sheets.WallAtlasSheet
 import com.example.ui.sheets.toolIcon
@@ -105,6 +114,7 @@ import com.example.ui.theme.TerracottaPrimary
 import com.example.viewmodel.CameraState
 import com.example.viewmodel.InteractionMode
 import com.example.viewmodel.WallViewModel
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -113,51 +123,121 @@ enum class GuestWallMode {
     WALL_GAZER
 }
 
+/**
+ * Full on-device PubWall canvas with persistent device-cookie stroke tracking
+ * (30 strokes/hour quota, daily streaks, tool unlocks, persistent strokes & viewport).
+ * Google Sign-In is completely optional and available anytime in 1 tap to sync with the
+ * live shared cloud wall. Makes zero Firestore calls while signed out.
+ */
 @Composable
 fun GuestWallScreen(
-    initialMode: GuestWallMode,
-    trialStrokes: List<PendingTrialStroke>,
-    onTrialStrokesChanged: (List<PendingTrialStroke>) -> Unit,
-    onBackToWelcome: () -> Unit,
+    localStore: LocalDeviceWallStore,
+    initialMode: GuestWallMode = GuestWallMode.TRY_NOW,
     onSignedInFromGuest: (startInGazerMode: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    BackHandler(onBack = onBackToWelcome)
-
+    var localState by remember(localStore) { mutableStateOf(localStore.loadState()) }
     var guestMode by remember(initialMode) { mutableStateOf(initialMode) }
     var interactionMode by remember(initialMode) {
         mutableStateOf(
             if (initialMode == GuestWallMode.WALL_GAZER) InteractionMode.PAN else InteractionMode.DRAW
         )
     }
-    var selectedTool by remember { mutableStateOf(DrawingTool.GRAPHITE_PENCIL) }
-    var selectedColorArgb by remember { mutableLongStateOf(AtelierPalette.defaultColorArgb) }
-    var strokeWidth by remember { mutableFloatStateOf(DrawingTool.GRAPHITE_PENCIL.defaultWidth) }
-    var camera by remember { mutableStateOf(CameraState()) }
+
+    val initialTool = remember(localState.profile.selectedTool) {
+        val saved = DrawingTool.fromId(localState.profile.selectedTool)
+        if (saved.isUnlocked(localState.profile.totalStrokes, localState.profile.activeDays)) {
+            saved
+        } else {
+            DrawingTool.GRAPHITE_PENCIL
+        }
+    }
+    var selectedTool by remember { mutableStateOf(initialTool) }
+    var selectedColorArgb by remember { mutableLongStateOf(localState.profile.selectedColor) }
+    var strokeWidth by remember { mutableFloatStateOf(initialTool.defaultWidth) }
+    var camera by remember {
+        mutableStateOf(
+            CameraState(
+                centerX = localState.profile.lastViewportX.toFloat(),
+                centerY = localState.profile.lastViewportY.toFloat(),
+                zoom = localState.profile.lastViewportZoom.toFloat()
+                    .coerceIn(WallViewModel.MIN_ZOOM, WallViewModel.MAX_ZOOM)
+            )
+        )
+    }
     var draftPoints by remember { mutableStateOf<List<StrokePoint>>(emptyList()) }
     var draftSeed by remember { mutableLongStateOf(0L) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+
+    var currentHourBucket by remember { mutableLongStateOf(QuotaClock.currentHourBucket()) }
+    var secondsUntilQuotaReset by remember { mutableIntStateOf(QuotaClock.secondsUntilNextHour()) }
 
     val museViewModel: StudioMuseViewModel = viewModel()
     val museStreamState by museViewModel.streamState.collectAsStateWithLifecycle()
     val musePromptsState by museViewModel.promptsState.collectAsStateWithLifecycle()
 
     var showPigmentDrawer by remember { mutableStateOf(false) }
+    var showStudioSheet by remember { mutableStateOf(false) }
     var showAtlasSheet by remember { mutableStateOf(false) }
     var showMuseSheet by remember { mutableStateOf(false) }
+    var showGuidelinesViewer by remember { mutableStateOf(false) }
+    var showPrivacyPolicySheet by remember { mutableStateOf(false) }
+    var showClearDataDialog by remember { mutableStateOf(false) }
     var showMinimap by remember { mutableStateOf(false) }
     var isSigningIn by remember { mutableStateOf(false) }
+    var newlyUnlockedTool by remember { mutableStateOf<DrawingTool?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
 
     val isGazer = guestMode == GuestWallMode.WALL_GAZER
-    val strokesRemaining = (MAX_TRIAL_STROKES - trialStrokes.size).coerceAtLeast(0)
-    val isTrialExhausted = strokesRemaining == 0
 
-    val previewWallStrokes = remember(trialStrokes) {
-        trialStrokes.map { it.toLocalWallStroke() }
+    // Exit Wall Gazer on back press instead of leaving the app immediately
+    BackHandler(enabled = isGazer) {
+        guestMode = GuestWallMode.TRY_NOW
+        interactionMode = InteractionMode.DRAW
+    }
+
+    // Live 1-second hourly quota clock ticker
+    LaunchedEffect(Unit) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            currentHourBucket = QuotaClock.currentHourBucket(now)
+            secondsUntilQuotaReset = QuotaClock.secondsUntilNextHour(now)
+            delay(1000L)
+        }
+    }
+
+    // Debounced camera persistence to device storage
+    LaunchedEffect(camera) {
+        delay(700L)
+        localState = localStore.updatePreferences(
+            viewportX = camera.centerX,
+            viewportY = camera.centerY,
+            viewportZoom = camera.zoom
+        )
+    }
+
+    // Auto-clear transient status notices
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(3800L)
+            notice = null
+        }
+    }
+
+    val profile = localState.profile
+    val strokesRemaining = profile.remainingStrokesInBucket(currentHourBucket)
+    val isQuotaExhausted = strokesRemaining <= 0
+
+    val localWallStrokes = remember(localState.strokes, profile.artistName, localState.deviceId) {
+        localState.strokes.map { stroke ->
+            stroke.toLocalWallStroke().copy(
+                userId = localState.deviceId,
+                authorName = profile.artistName
+            )
+        }
     }
     val currentSector = WallSectorMath.sectorCoord(camera.centerX) to WallSectorMath.sectorCoord(camera.centerY)
     val zoomPercent = (camera.zoom * 100f).roundToInt()
@@ -182,6 +262,23 @@ fun GuestWallScreen(
                 isSigningIn = false
             }
         )
+    }
+
+    fun selectAndPersistTool(tool: DrawingTool) {
+        if (!tool.isUnlocked(profile.totalStrokes, profile.activeDays)) {
+            notice = "Unlock ${tool.displayName} with ${tool.unlockRequirementText()}."
+            return
+        }
+        selectedTool = tool
+        strokeWidth = tool.defaultWidth
+        interactionMode = InteractionMode.DRAW
+        localState = localStore.updatePreferences(selectedTool = tool)
+    }
+
+    fun selectAndPersistColor(argb: Long) {
+        selectedColorArgb = argb
+        interactionMode = InteractionMode.DRAW
+        localState = localStore.updatePreferences(selectedColor = argb)
     }
 
     fun panByScreenDelta(dx: Float, dy: Float) {
@@ -216,15 +313,15 @@ fun GuestWallScreen(
         interactionMode = if (isGazer) InteractionMode.PAN else InteractionMode.DRAW
     }
 
-    fun fitPreviewWall() {
-        if (previewWallStrokes.isEmpty()) {
+    fun fitLocalWall() {
+        if (localWallStrokes.isEmpty()) {
             camera = CameraState(0f, 0f, 1f)
             return
         }
-        val minX = previewWallStrokes.minOf { it.minX.toFloat() } - 80f
-        val minY = previewWallStrokes.minOf { it.minY.toFloat() } - 80f
-        val maxX = previewWallStrokes.maxOf { it.maxX.toFloat() } + 80f
-        val maxY = previewWallStrokes.maxOf { it.maxY.toFloat() } + 80f
+        val minX = localWallStrokes.minOf { it.minX.toFloat() } - 80f
+        val minY = localWallStrokes.minOf { it.minY.toFloat() } - 80f
+        val maxX = localWallStrokes.maxOf { it.maxX.toFloat() } + 80f
+        val maxY = localWallStrokes.maxOf { it.maxY.toFloat() } + 80f
         zoomToRect(
             minX, minY, maxX, maxY,
             viewportSize.width.toFloat().coerceAtLeast(400f),
@@ -236,7 +333,7 @@ fun GuestWallScreen(
         val isWideScreen = maxWidth >= 680.dp
 
         InfiniteWallCanvas(
-            strokes = previewWallStrokes,
+            strokes = localWallStrokes,
             draftPoints = if (isGazer) emptyList() else draftPoints,
             draftSeed = draftSeed,
             selectedTool = selectedTool,
@@ -251,8 +348,9 @@ fun GuestWallScreen(
             onViewportSizeChanged = { viewportSize = it },
             onBeginStroke = { pt ->
                 if (isGazer) return@InfiniteWallCanvas
-                if (isTrialExhausted) {
-                    notice = "All $MAX_TRIAL_STROKES free strokes used. Sign in with Google to publish & continue!"
+                if (isQuotaExhausted) {
+                    notice = "Hourly limit reached ($MAX_STROKES_PER_HOUR/$MAX_STROKES_PER_HOUR). " +
+                        "Resets in ${QuotaClock.formatCountdown(secondsUntilQuotaReset)}."
                     return@InfiniteWallCanvas
                 }
                 notice = null
@@ -272,9 +370,9 @@ fun GuestWallScreen(
                 if (isGazer || draftPoints.isEmpty()) return@InfiniteWallCanvas
                 val prepared = StrokeSimplifier.prepareForPersistence(draftPoints)
                 draftPoints = emptyList()
-                if (prepared.size >= 2 && trialStrokes.size < MAX_TRIAL_STROKES) {
+                if (prepared.size >= 2) {
                     val created = PendingTrialStroke(
-                        localId = "trial_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}",
+                        localId = "loc_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}",
                         tool = selectedTool,
                         colorArgb = selectedColorArgb,
                         strokeWidth = strokeWidth,
@@ -282,7 +380,11 @@ fun GuestWallScreen(
                         points = prepared,
                         seed = draftSeed
                     )
-                    onTrialStrokesChanged(trialStrokes + created)
+                    val (updated, unlocked) = localStore.recordStroke(created)
+                    localState = updated
+                    if (unlocked != null) {
+                        newlyUnlockedTool = unlocked
+                    }
                 }
             },
             onCancelDraft = { draftPoints = emptyList() },
@@ -293,7 +395,7 @@ fun GuestWallScreen(
             }
         )
 
-        // Top Floating Guest HUD
+        // Top Floating HUD
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -310,7 +412,7 @@ fun GuestWallScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left: Back + Atlas Coordinate Pill
+                // Left: Local Artist Studio + Atlas Coordinate Pill
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -322,12 +424,12 @@ fun GuestWallScreen(
                         shadowElevation = 4.dp
                     ) {
                         IconButton(
-                            onClick = onBackToWelcome,
-                            modifier = Modifier.testTag("guest_back_button")
+                            onClick = { showStudioSheet = true },
+                            modifier = Modifier.testTag("local_open_studio_button")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.action_back_welcome),
+                                imageVector = Icons.Outlined.Person,
+                                contentDescription = stringResource(R.string.action_open_studio),
                                 tint = EspressoInk
                             )
                         }
@@ -364,26 +466,33 @@ fun GuestWallScreen(
                     }
                 }
 
-                // Right: Mode Status + Undo (Try Now) + Wall Gazer Toggle + Sign In CTA
+                // Right: 30/hr Quota Pill + Undo + Wall Gazer Toggle + Optional Sign In CTA
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (!isGazer) {
                         Surface(
-                            color = if (isTrialExhausted) MaterialTheme.colorScheme.errorContainer else LimestonePaperLight.copy(alpha = 0.94f),
+                            color = if (isQuotaExhausted) MaterialTheme.colorScheme.errorContainer else LimestonePaperLight.copy(alpha = 0.94f),
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(
                                 1.dp,
-                                if (isTrialExhausted) MaterialTheme.colorScheme.error else LimestoneBorder
+                                if (isQuotaExhausted) MaterialTheme.colorScheme.error else LimestoneBorder
                             ),
                             shadowElevation = 4.dp,
-                            modifier = Modifier.testTag("trial_quota_pill")
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { showStudioSheet = true }
+                                .testTag("local_quota_pill")
                         ) {
                             Text(
-                                text = "$strokesRemaining/$MAX_TRIAL_STROKES",
+                                text = if (isQuotaExhausted) {
+                                    "0/$MAX_STROKES_PER_HOUR · ${QuotaClock.formatCountdown(secondsUntilQuotaReset)}"
+                                } else {
+                                    "$strokesRemaining/$MAX_STROKES_PER_HOUR"
+                                },
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isTrialExhausted) MaterialTheme.colorScheme.onErrorContainer else EspressoInk,
+                                color = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else EspressoInk,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             )
                         }
@@ -396,23 +505,24 @@ fun GuestWallScreen(
                         ) {
                             IconButton(
                                 onClick = {
-                                    if (trialStrokes.isNotEmpty()) {
-                                        onTrialStrokesChanged(trialStrokes.dropLast(1))
+                                    if (localState.strokes.isNotEmpty()) {
+                                        localState = localStore.undoLastStroke()
+                                        notice = "Undid last stroke and refunded quota."
                                     }
                                 },
-                                enabled = trialStrokes.isNotEmpty(),
+                                enabled = localState.strokes.isNotEmpty(),
                                 modifier = Modifier.testTag("guest_undo_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.Undo,
                                     contentDescription = stringResource(R.string.action_undo),
-                                    tint = if (trialStrokes.isNotEmpty()) EspressoInk else EspressoInk.copy(alpha = 0.3f)
+                                    tint = if (localState.strokes.isNotEmpty()) EspressoInk else EspressoInk.copy(alpha = 0.3f)
                                 )
                             }
                         }
                     }
 
-                    // Toggle Wall Gazer <-> Try Now
+                    // Toggle Wall Gazer <-> Local Draw Mode
                     Surface(
                         color = if (isGazer) SageSync else LimestonePaperLight.copy(alpha = 0.94f),
                         shape = CircleShape,
@@ -441,7 +551,7 @@ fun GuestWallScreen(
                         }
                     }
 
-                    // Sign In with Google CTA
+                    // Optional Sign In with Google CTA
                     Button(
                         onClick = { triggerGoogleSignIn() },
                         enabled = !isSigningIn,
@@ -468,17 +578,61 @@ fun GuestWallScreen(
                 }
             }
 
-            // Contextual Banner for Guest Wall Gazer / Trial Quota / Error Notice
+            // Tool Unlock Celebration Banner
+            AnimatedVisibility(visible = newlyUnlockedTool != null, enter = fadeIn(), exit = fadeOut()) {
+                val unlocked = newlyUnlockedTool
+                if (unlocked != null) {
+                    Surface(
+                        color = EspressoInk,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, OchreGold),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.widthIn(max = 520.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = OchreGold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Unlocked ${unlocked.displayName}!",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = LimestonePaperLight,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            TextButton(
+                                onClick = {
+                                    selectAndPersistTool(unlocked)
+                                    newlyUnlockedTool = null
+                                }
+                            ) {
+                                Text("Equip", color = OchreGold)
+                            }
+                            TextButton(onClick = { newlyUnlockedTool = null }) {
+                                Text("Dismiss", color = LimestonePaperLight.copy(alpha = 0.7f))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Contextual Banner for Wall Gazer / Hourly Quota / Transient Notice
             val bannerMessage = notice ?: when {
-                isGazer -> stringResource(R.string.gazer_guest_banner)
-                isTrialExhausted -> stringResource(R.string.trial_limit_banner)
+                isGazer -> stringResource(R.string.gazer_local_banner)
+                isQuotaExhausted -> stringResource(R.string.quota_reached_banner)
                 else -> null
             }
             AnimatedVisibility(visible = bannerMessage != null, enter = fadeIn(), exit = fadeOut()) {
                 Surface(
                     color = CharcoalPanel.copy(alpha = 0.93f),
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, if (isTrialExhausted) OchreGold else CharcoalPanelElevated),
+                    border = BorderStroke(1.dp, if (isQuotaExhausted) OchreGold else CharcoalPanelElevated),
                     shadowElevation = 6.dp,
                     modifier = Modifier.widthIn(max = 520.dp)
                 ) {
@@ -495,7 +649,7 @@ fun GuestWallScreen(
         // Interactive Minimap (toggled from right-edge zoom controls)
         WallMinimap(
             visible = showMinimap,
-            strokes = previewWallStrokes,
+            strokes = localWallStrokes,
             camera = camera,
             viewportSizePx = viewportSize,
             isWideScreen = isWideScreen,
@@ -506,7 +660,7 @@ fun GuestWallScreen(
                 )
             },
             onJumpOrigin = { camera = CameraState(0f, 0f, 1f) },
-            onFitWall = { fitPreviewWall() },
+            onFitWall = { fitLocalWall() },
             onDismiss = { showMinimap = false },
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -603,7 +757,7 @@ fun GuestWallScreen(
             }
         }
 
-        // Bottom Dock: Either Read-Only Wall Gazer Bar OR Try-Now Atelier Dock
+        // Bottom Dock: Either Read-Only Wall Gazer Bar OR Full Local Atelier Dock
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -668,7 +822,7 @@ fun GuestWallScreen(
                             ) {
                                 Icon(Icons.Filled.Brush, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
                                 Text(
-                                    text = "Try 15 Strokes",
+                                    text = stringResource(R.string.gazer_mode_exit),
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = Color.White
                                 )
@@ -713,10 +867,7 @@ fun GuestWallScreen(
                                                 color = if (selected) OchreGold else Color.White.copy(alpha = 0.3f),
                                                 shape = CircleShape
                                             )
-                                            .clickable {
-                                                selectedColorArgb = pigment.argb
-                                                interactionMode = InteractionMode.DRAW
-                                            }
+                                            .clickable { selectAndPersistColor(pigment.argb) }
                                     )
                                 }
                             }
@@ -819,7 +970,7 @@ fun GuestWallScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             DrawingTool.entries.forEach { tool ->
-                                val unlocked = tool.requiredStrokes == 0
+                                val unlocked = tool.isUnlocked(profile.totalStrokes, profile.activeDays)
                                 val selected = selectedTool == tool && interactionMode == InteractionMode.DRAW
                                 Surface(
                                     color = when {
@@ -830,15 +981,7 @@ fun GuestWallScreen(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(14.dp))
-                                        .clickable {
-                                            if (unlocked) {
-                                                selectedTool = tool
-                                                strokeWidth = tool.defaultWidth
-                                                interactionMode = InteractionMode.DRAW
-                                            } else {
-                                                notice = "Sign in with Google and log strokes to unlock ${tool.displayName}!"
-                                            }
-                                        }
+                                        .clickable { selectAndPersistTool(tool) }
                                         .minimumInteractiveComponentSize()
                                         .testTag("guest_tool_${tool.id}")
                                 ) {
@@ -878,9 +1021,29 @@ fun GuestWallScreen(
         }
     }
 
+    if (showStudioSheet) {
+        LocalArtistStudioSheet(
+            localState = localState,
+            selectedTool = selectedTool,
+            currentHourBucket = currentHourBucket,
+            secondsUntilQuotaReset = secondsUntilQuotaReset,
+            isSigningIn = isSigningIn,
+            onDismiss = { showStudioSheet = false },
+            onSelectTool = { selectAndPersistTool(it) },
+            onSaveArtistName = { name ->
+                localState = localStore.updatePreferences(artistName = name)
+                notice = "Artist signature saved as \"${localState.profile.artistName}\"."
+            },
+            onSignInWithGoogle = { triggerGoogleSignIn() },
+            onOpenGuidelines = { showGuidelinesViewer = true },
+            onOpenPrivacyPolicy = { showPrivacyPolicySheet = true },
+            onRequestClearDeviceData = { showClearDataDialog = true }
+        )
+    }
+
     if (showAtlasSheet) {
-        val sectors = remember(previewWallStrokes) {
-            previewWallStrokes.groupBy { it.chunkId }.mapNotNull { (chunkId, list) ->
+        val sectors = remember(localWallStrokes) {
+            localWallStrokes.groupBy { it.chunkId }.mapNotNull { (chunkId, list) ->
                 val coords = WallSectorMath.parseSector(chunkId) ?: return@mapNotNull null
                 SectorSummary(chunkId, coords.first, coords.second, list.size, 1)
             }.sortedByDescending { it.strokeCount }
@@ -890,12 +1053,12 @@ fun GuestWallScreen(
             cameraX = camera.centerX,
             cameraY = camera.centerY,
             zoomPercent = zoomPercent,
-            totalWallStrokes = previewWallStrokes.size,
+            totalWallStrokes = localWallStrokes.size,
             sectors = sectors,
             onDismiss = { showAtlasSheet = false },
             onJumpOrigin = { camera = CameraState(0f, 0f, 1f) },
             onJumpMyLatest = {
-                val latest = previewWallStrokes.lastOrNull()
+                val latest = localWallStrokes.lastOrNull()
                 if (latest != null) {
                     camera = CameraState(
                         centerX = ((latest.minX + latest.maxX) * 0.5).toFloat(),
@@ -904,7 +1067,7 @@ fun GuestWallScreen(
                     )
                 }
             },
-            onFitWall = { fitPreviewWall() },
+            onFitWall = { fitLocalWall() },
             onJumpSector = { cx, cy ->
                 val (wx, wy) = WallSectorMath.sectorCenterWorld(cx, cy)
                 camera = CameraState(wx, wy, 0.85f)
@@ -919,7 +1082,7 @@ fun GuestWallScreen(
             promptsState = musePromptsState,
             onAnalyzeWallView = {
                 museViewModel.analyzeCurrentWallView(
-                    strokes = previewWallStrokes,
+                    strokes = localWallStrokes,
                     camera = camera,
                     viewportSizePx = viewportSize,
                     equippedTool = selectedTool
@@ -932,16 +1095,44 @@ fun GuestWallScreen(
                 museViewModel.askStudioMuse(
                     question = question,
                     equippedTool = selectedTool,
-                    visibleStrokeCount = previewWallStrokes.size
+                    visibleStrokeCount = localWallStrokes.size
                 )
             },
             onApplyPigment = { argb ->
                 if (!isGazer) {
-                    selectedColorArgb = argb
-                    interactionMode = InteractionMode.DRAW
+                    selectAndPersistColor(argb)
                 }
             },
             onDismiss = { showMuseSheet = false }
+        )
+    }
+
+    if (showGuidelinesViewer) {
+        CommunityGuidelinesDialog(
+            requireAcceptance = false,
+            onAccept = { showGuidelinesViewer = false },
+            onDismissOrSignOut = { showGuidelinesViewer = false }
+        )
+    }
+
+    if (showPrivacyPolicySheet) {
+        PrivacyPolicySheet(onDismiss = { showPrivacyPolicySheet = false })
+    }
+
+    if (showClearDataDialog) {
+        ClearLocalDataConfirmDialog(
+            onDismiss = { showClearDataDialog = false },
+            onConfirmClear = {
+                showClearDataDialog = false
+                draftPoints = emptyList()
+                newlyUnlockedTool = null
+                localState = localStore.clearAllLocalData()
+                selectedTool = DrawingTool.GRAPHITE_PENCIL
+                selectedColorArgb = AtelierPalette.defaultColorArgb
+                strokeWidth = DrawingTool.GRAPHITE_PENCIL.defaultWidth
+                camera = CameraState(0f, 0f, 1f)
+                notice = "Cleared local device cookie & saved strokes."
+            }
         )
     }
 }

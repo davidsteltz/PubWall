@@ -53,17 +53,26 @@
     <string name="minimap_expand">Expand minimap</string>
     <string name="minimap_collapse">Shrink minimap</string>
 
-    <!-- Try Now & Wall Gazer -->
-    <string name="auth_try_now">Try Now · 15 Free Strokes</string>
+    <!-- Local Device Mode & Wall Gazer -->
+    <string name="auth_try_now">Draw on Device · No Sign-In</string>
     <string name="auth_wall_gazer">Wall Gazer · Explore Read-Only</string>
     <string name="gazer_mode_label">Wall Gazer</string>
     <string name="gazer_mode_toggle">Toggle Wall Gazer read-only mode</string>
     <string name="gazer_mode_exit">Start Etching</string>
     <string name="gazer_live_badge">READ-ONLY EXPLORE</string>
     <string name="gazer_guest_banner">Wall Gazer preview · Sign in with Google to stream the live public wall</string>
-    <string name="trial_limit_banner">15/15 free strokes used · Sign in with Google to publish to the live wall &amp; unlock 30/hr</string>
+    <string name="gazer_local_banner">Wall Gazer active · Sign in anytime to explore the live shared wall</string>
+    <string name="trial_limit_banner">Hourly limit reached · Sign in with Google anytime to sync with the live wall</string>
     <string name="action_sign_in_short">Sign In</string>
     <string name="action_back_welcome">Back to welcome screen</string>
+    <string name="studio_device_cookie_badge">On-Device</string>
+    <string name="optional_cloud_sync_title">Join the Live Shared Wall (Optional)</string>
+    <string name="optional_cloud_sync_body">Your strokes, 30/hr quota, and tool unlocks are saved right on this device. Sign in with Google anytime to draw live with other artists and sync across devices.</string>
+    <string name="optional_cloud_sync_body_with_count">You have %1$d local stroke(s) saved on this device. Sign in with Google anytime to publish them to the live shared wall and sync across devices.</string>
+    <string name="clear_device_data_action">Clear Device Cookie &amp; Local Strokes</string>
+    <string name="clear_device_data_title">Clear Local Device Data?</string>
+    <string name="clear_device_data_message">This erases your local device cookie ID, saved on-device strokes, hourly quota counter, and local tool progression. This does not affect any signed-in cloud account.</string>
+    <string name="clear_device_data_confirm">Clear Local Data</string>
 
     <!-- Community Guidelines, Safety & Account Deletion -->
     <string name="guidelines_title">PubWall Community Guidelines</string>
