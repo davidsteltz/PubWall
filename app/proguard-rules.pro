@@ -5,3 +5,5 @@
 # Keep only the Firestore document models deserialized via reflection
 -keep class com.example.data.UserProfile { *; }
 -keep class com.example.data.WallStroke { *; }
+-keep class com.example.data.SavedCorner { *; }
+-keep class com.example.data.WallAdmire { *; }
