@@ -86,18 +86,41 @@ beforeEach(async () => {
   }
 });
 
-// 1. Unauthenticated Denial
-test("Unauthenticated user cannot read or write users or wall_strokes", async () => {
+// 1. Unauthenticated Public Read-Only Wall vs. Strict Private/Write Denial
+test("Unauthenticated user can view public wall_strokes read-only, but cannot list unfiltered, write, or access private collections", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).set(validProfilePayload(ALICE_UID));
+    await ctx.firestore().collection("wall_strokes").doc("public_stroke_1").set(
+      validStrokePayload(ALICE_UID)
+    );
+  });
+
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
-  await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).set(validProfilePayload(ALICE_UID))
+
+  // Public wall read-only (Wall Gazer) MUST SUCCEED when properly filtered
+  await assertSucceeds(
+    unauthDb.collection("wall_strokes").where("visibility", "==", "public").limit(600).get()
   );
-  await assertFails(
-    unauthDb.collection("wall_strokes").where("visibility", "==", "public").get()
+  await assertSucceeds(
+    unauthDb.collection("wall_strokes").doc("public_stroke_1").get()
   );
+
+  // Unfiltered wall_strokes list MUST FAIL (Query Trust Test)
+  await assertFails(unauthDb.collection("wall_strokes").get());
+
+  // All writes & deletes MUST FAIL when unauthenticated
   await assertFails(
     unauthDb.collection("wall_strokes").doc("stroke_1").set(validStrokePayload(ALICE_UID))
+  );
+  await assertFails(
+    unauthDb.collection("wall_strokes").doc("public_stroke_1").delete()
+  );
+
+  // Private user profiles MUST remain strictly blocked when unauthenticated
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("users").get());
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).set(validProfilePayload(ALICE_UID))
   );
 });
 

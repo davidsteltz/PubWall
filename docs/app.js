@@ -213,7 +213,12 @@ function activeStrokes() {
     const blocked = new Set(activeProfile().blockedUserIds || []);
     return blocked.size ? state.cloudStrokes.filter((s) => !blocked.has(s.userId)) : state.cloudStrokes;
   }
-  return localStore.strokes;
+  if (state.wallGazer) {
+    return state.cloudStrokes.length ? state.cloudStrokes : localStore.strokes;
+  }
+  const publishedSet = new Set(localStore.publishedIds || []);
+  const pendingLocal = localStore.strokes.filter((s) => !publishedSet.has(s.id));
+  return state.cloudStrokes.length ? [...state.cloudStrokes, ...pendingLocal] : localStore.strokes;
 }
 
 function effectiveStrokesThisHour() {
@@ -722,7 +727,7 @@ function renderHUD() {
   const sy = sectorCoord(state.camera.centerY);
 
   elAtlasLabel.textContent = `S(${sx},${sy}) · ${zoomPct}%`;
-  elSyncDot.classList.toggle("live", Boolean(state.user));
+  elSyncDot.classList.toggle("live", Boolean(state.user || state.cloudStrokes.length > 0));
   elZoomReadout.textContent = `${zoomPct}%`;
 
   const exhausted = rem <= 0;
@@ -773,7 +778,9 @@ function renderHUD() {
   // Contextual status banner
   const bannerText = state.notice || (
     state.wallGazer
-      ? "Wall Gazer active · Tap any drawing to inspect its artist"
+      ? (state.user
+          ? "Wall Gazer active · Tap any drawing to inspect its artist"
+          : "Live Wall Gazer (read-only) · Tap any drawing to inspect · Sign in to draw")
       : exhausted
         ? `Hourly limit reached (30/30). Explore freely while strokes recharge in ${formatCountdown(secondsUntilNextHour())}.`
         : null
@@ -1043,7 +1050,7 @@ function exportCurrentWall4K() {
 
       drawInfiniteWallSurface(octx, width, height, camera);
       for (const stroke of strokes) {
-        drawStrokeTactile(octx, stroke, camera, width, height);
+        drawStrokeTactile(octx, stroke, width, height, camera);
       }
 
       // Subtle archival stamp in bottom-right corner
@@ -1490,11 +1497,11 @@ function renderModal() {
       await cloud.signOut();
       state.user = null;
       state.cloudProfile = null;
-      state.cloudStrokes = [];
       state.inspectedArtist = null;
+      subscribeReadOnlyPublicWall();
       renderCanvas();
       renderHUD();
-      showNotice("Signed out. Switched back to on-device browser mode.");
+      showNotice("Signed out. Live public wall remains viewable read-only.");
     };
 
     const clearBtn = document.getElementById("btn-clear-local");
@@ -1583,7 +1590,7 @@ function renderModal() {
       await cloud.signOut();
       state.user = null;
       state.cloudProfile = null;
-      state.cloudStrokes = [];
+      subscribeReadOnlyPublicWall();
       renderCanvas();
       renderHUD();
     };
@@ -1646,8 +1653,8 @@ function renderModal() {
         await cloud.deleteAccountAndData(state.user.uid);
         state.user = null;
         state.cloudProfile = null;
-        state.cloudStrokes = [];
         state.inspectedArtist = null;
+        subscribeReadOnlyPublicWall();
         renderCanvas();
         renderHUD();
         showNotice("Account and cloud artwork permanently deleted.");
@@ -1712,6 +1719,20 @@ async function syncUnpublishedLocalStrokes() {
   }
 }
 
+function subscribeReadOnlyPublicWall() {
+  if (!cloud.configured || !cloud.initialized) return;
+  cloud.subscribePublicWall(
+    (strokes) => {
+      state.cloudStrokes = strokes;
+      renderCanvas();
+      renderHUD();
+    },
+    () => {
+      // Quietly fall back to on-device mode if offline
+    }
+  );
+}
+
 async function initOptionalFirebase() {
   if (!cloud.configured) return;
   try {
@@ -1720,7 +1741,7 @@ async function initOptionalFirebase() {
       if (!user) {
         cloud.detachListeners();
         state.cloudProfile = null;
-        state.cloudStrokes = [];
+        subscribeReadOnlyPublicWall();
         renderCanvas();
         renderHUD();
         return;

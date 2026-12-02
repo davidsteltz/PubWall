@@ -60,8 +60,8 @@
     <string name="gazer_mode_toggle">Toggle Wall Gazer read-only mode</string>
     <string name="gazer_mode_exit">Start Etching</string>
     <string name="gazer_live_badge">READ-ONLY EXPLORE</string>
-    <string name="gazer_guest_banner">Wall Gazer preview · Sign in with Google to stream the live public wall</string>
-    <string name="gazer_local_banner">Wall Gazer active · Sign in anytime to explore the live shared wall</string>
+    <string name="gazer_guest_banner">Live Wall Gazer · Viewing the public wall read-only · Sign in to draw</string>
+    <string name="gazer_local_banner">Live Wall Gazer · Viewing the public wall read-only · Sign in to draw</string>
     <string name="trial_limit_banner">Hourly limit reached · Sign in with Google anytime to sync with the live wall</string>
     <string name="action_sign_in_short">Sign In</string>
     <string name="action_back_welcome">Back to welcome screen</string>

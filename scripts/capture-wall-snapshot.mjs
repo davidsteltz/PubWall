@@ -154,7 +154,22 @@ async function fetchAllPublicStrokes(accessToken, projectId, databaseId) {
     for (const doc of json.documents || []) {
       const parsed = decodeDocument(doc);
       if (parsed.visibility === "public" && Array.isArray(parsed.pointsX) && parsed.pointsX.length >= 2) {
-        strokes.push(parsed);
+        const pointsX = parsed.pointsX.map(Number);
+        const pointsY = Array.isArray(parsed.pointsY) ? parsed.pointsY.map(Number) : [];
+        if (pointsY.length < 2) continue;
+        strokes.push({
+          ...parsed,
+          pointsX,
+          pointsY,
+          strokeWidth: Number(parsed.strokeWidth) || 4,
+          opacity: Number(parsed.opacity) || 0.85,
+          colorArgb: Number(parsed.colorArgb) || 0xFF231F1C,
+          seed: Number(parsed.seed) || 7,
+          minX: Number.isFinite(Number(parsed.minX)) ? Number(parsed.minX) : Math.min(...pointsX),
+          minY: Number.isFinite(Number(parsed.minY)) ? Number(parsed.minY) : Math.min(...pointsY),
+          maxX: Number.isFinite(Number(parsed.maxX)) ? Number(parsed.maxX) : Math.max(...pointsX),
+          maxY: Number.isFinite(Number(parsed.maxY)) ? Number(parsed.maxY) : Math.max(...pointsY)
+        });
       }
     }
     if (!json.nextPageToken) break;
@@ -207,7 +222,7 @@ function renderWallCanvas(createCanvas, strokes, width, height, timestampIso, ar
 
   drawInfiniteWallSurface(ctx, width, height, camera);
   for (const stroke of strokes) {
-    drawStrokeTactile(ctx, stroke, camera, width, height);
+    drawStrokeTactile(ctx, stroke, width, height, camera);
   }
 
   // Subtle museum archival watermark in bottom-right corner
@@ -267,7 +282,7 @@ async function main() {
   const artistCount = new Set(strokes.map((s) => s.userId).filter(Boolean)).size;
   const fingerprint = crypto
     .createHash("sha256")
-    .update(strokes.map((s) => s.id).join(","))
+    .update("v2:" + strokes.map((s) => s.id).join(","))
     .digest("hex")
     .slice(0, 16);
 

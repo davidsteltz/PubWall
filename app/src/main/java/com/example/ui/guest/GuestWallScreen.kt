@@ -82,7 +82,9 @@ import com.example.data.QuotaClock
 import com.example.data.SectorSummary
 import com.example.data.StrokePoint
 import com.example.data.StrokeSimplifier
+import com.example.data.WallRepository
 import com.example.data.WallSectorMath
+import com.example.data.WallStroke
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.WallMinimap
 import com.example.ui.sheets.ClearLocalDataConfirmDialog
@@ -223,12 +225,28 @@ fun GuestWallScreen(
     val strokesRemaining = profile.remainingStrokesInBucket(currentHourBucket)
     val isQuotaExhausted = strokesRemaining <= 0
 
+    val publicWallRepository = remember(context) { WallRepository(context) }
+    var publicWallStrokes by remember { mutableStateOf<List<WallStroke>>(emptyList()) }
+
+    LaunchedEffect(publicWallRepository) {
+        publicWallRepository.observePublicWallStrokesReadOnly().collect { strokes ->
+            publicWallStrokes = strokes
+        }
+    }
+
     val localWallStrokes = remember(localState.strokes, profile.artistName, localState.deviceId) {
         localState.strokes.map { stroke ->
             stroke.toLocalWallStroke().copy(
                 userId = localState.deviceId,
                 authorName = profile.artistName
             )
+        }
+    }
+    val displayedWallStrokes = remember(isGazer, publicWallStrokes, localWallStrokes) {
+        if (isGazer) {
+            publicWallStrokes.ifEmpty { localWallStrokes }
+        } else {
+            publicWallStrokes + localWallStrokes
         }
     }
     val currentSector = WallSectorMath.sectorCoord(camera.centerX) to WallSectorMath.sectorCoord(camera.centerY)
@@ -306,14 +324,14 @@ fun GuestWallScreen(
     }
 
     fun fitLocalWall() {
-        if (localWallStrokes.isEmpty()) {
+        if (displayedWallStrokes.isEmpty()) {
             camera = CameraState(0f, 0f, 1f)
             return
         }
-        val minX = localWallStrokes.minOf { it.minX.toFloat() } - 80f
-        val minY = localWallStrokes.minOf { it.minY.toFloat() } - 80f
-        val maxX = localWallStrokes.maxOf { it.maxX.toFloat() } + 80f
-        val maxY = localWallStrokes.maxOf { it.maxY.toFloat() } + 80f
+        val minX = displayedWallStrokes.minOf { it.minX.toFloat() } - 80f
+        val minY = displayedWallStrokes.minOf { it.minY.toFloat() } - 80f
+        val maxX = displayedWallStrokes.maxOf { it.maxX.toFloat() } + 80f
+        val maxY = displayedWallStrokes.maxOf { it.maxY.toFloat() } + 80f
         zoomToRect(
             minX, minY, maxX, maxY,
             viewportSize.width.toFloat().coerceAtLeast(400f),
@@ -325,7 +343,7 @@ fun GuestWallScreen(
         val isWideScreen = maxWidth >= 680.dp
 
         InfiniteWallCanvas(
-            strokes = localWallStrokes,
+            strokes = displayedWallStrokes,
             draftPoints = if (isGazer) emptyList() else draftPoints,
             draftSeed = draftSeed,
             selectedTool = selectedTool,
@@ -641,7 +659,7 @@ fun GuestWallScreen(
         // Interactive Minimap (toggled from right-edge zoom controls)
         WallMinimap(
             visible = showMinimap,
-            strokes = localWallStrokes,
+            strokes = displayedWallStrokes,
             camera = camera,
             viewportSizePx = viewportSize,
             isWideScreen = isWideScreen,
@@ -1109,10 +1127,11 @@ fun GuestWallScreen(
     }
 
     if (showAtlasSheet) {
-        val sectors = remember(localWallStrokes) {
-            localWallStrokes.groupBy { it.chunkId }.mapNotNull { (chunkId, list) ->
+        val sectors = remember(displayedWallStrokes) {
+            displayedWallStrokes.groupBy { it.chunkId }.mapNotNull { (chunkId, list) ->
                 val coords = WallSectorMath.parseSector(chunkId) ?: return@mapNotNull null
-                SectorSummary(chunkId, coords.first, coords.second, list.size, 1)
+                val artistCount = list.map { it.userId }.toSet().size.coerceAtLeast(1)
+                SectorSummary(chunkId, coords.first, coords.second, list.size, artistCount)
             }.sortedByDescending { it.strokeCount }
         }
         WallAtlasSheet(
@@ -1120,12 +1139,12 @@ fun GuestWallScreen(
             cameraX = camera.centerX,
             cameraY = camera.centerY,
             zoomPercent = zoomPercent,
-            totalWallStrokes = localWallStrokes.size,
+            totalWallStrokes = displayedWallStrokes.size,
             sectors = sectors,
             onDismiss = { showAtlasSheet = false },
             onJumpOrigin = { camera = CameraState(0f, 0f, 1f) },
             onJumpMyLatest = {
-                val latest = localWallStrokes.lastOrNull()
+                val latest = localWallStrokes.lastOrNull() ?: displayedWallStrokes.lastOrNull()
                 if (latest != null) {
                     camera = CameraState(
                         centerX = ((latest.minX + latest.maxX) * 0.5).toFloat(),
@@ -1156,7 +1175,7 @@ fun GuestWallScreen(
             promptsState = musePromptsState,
             onAnalyzeWallView = {
                 museViewModel.analyzeCurrentWallView(
-                    strokes = localWallStrokes,
+                    strokes = displayedWallStrokes,
                     camera = camera,
                     viewportSizePx = viewportSize,
                     equippedTool = selectedTool
@@ -1169,7 +1188,7 @@ fun GuestWallScreen(
                 museViewModel.askStudioMuse(
                     question = question,
                     equippedTool = selectedTool,
-                    visibleStrokeCount = localWallStrokes.size
+                    visibleStrokeCount = displayedWallStrokes.size
                 )
             },
             onApplyPigment = { argb ->

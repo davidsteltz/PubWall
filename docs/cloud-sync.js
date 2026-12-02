@@ -165,6 +165,36 @@ export class CloudWallBridge {
     );
   }
 
+  subscribePublicWall(onStrokes, onError) {
+    if (!this.configured || !this.initialized) return;
+    if (this.unsubWall) { this.unsubWall(); this.unsubWall = null; }
+    const wallQuery = this.sdk.query(
+      this.sdk.collection(this.db, "wall_strokes"),
+      this.sdk.where("visibility", "==", "public"),
+      this.sdk.orderBy("createdAt", "desc"),
+      this.sdk.limit(500)
+    );
+    this.unsubWall = this.sdk.onSnapshot(
+      wallQuery,
+      (qs) => {
+        const list = [];
+        qs.forEach((docSnap) => {
+          const data = docSnap.data() || {};
+          list.push({
+            id: docSnap.id,
+            ...data,
+            authorName: sanitizeCustomArtistName(data.authorName, "Wall Artist")
+          });
+        });
+        list.reverse();
+        onStrokes(list);
+      },
+      (err) => {
+        if (onError) onError(err);
+      }
+    );
+  }
+
   async commitStroke(uid, profile, strokeData, hourBucket, todayUtc, yesterdayUtc) {
     const usedThisHour = profile.hourBucket === hourBucket ? Number(profile.strokesThisHour || 0) : 0;
     if (usedThisHour >= MAX_STROKES_PER_HOUR) {

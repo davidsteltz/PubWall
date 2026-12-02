@@ -222,13 +222,14 @@ service cloud.firestore {
     }
 
     // --- COLLECTION: /wall_strokes/{strokeId} ---
-    // Shared real-time infinite canvas wall with strict ownership, quota, and unlock enforcement
+    // Shared real-time infinite canvas wall: public strokes are readable in view-only mode without sign-in;
+    // all writes, deletes, quota checks, and tool unlocks remain strictly authenticated.
     match /wall_strokes/{strokeId} {
-      allow get: if isSignedIn() && isValidId(strokeId) &&
-        (existing().visibility == 'public' || existing().userId == request.auth.uid);
+      allow get: if isValidId(strokeId) &&
+        (existing().visibility == 'public' || (isSignedIn() && existing().userId == request.auth.uid));
 
-      allow list: if isSignedIn() &&
-        (existing().visibility == 'public' || existing().userId == request.auth.uid);
+      allow list: if existing().visibility == 'public' ||
+        (isSignedIn() && existing().userId == request.auth.uid);
 
       allow create: if isSignedIn() &&
         isValidId(strokeId) &&

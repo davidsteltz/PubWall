@@ -110,6 +110,31 @@ class WallRepository(
         )
     }
 
+    /**
+     * Streams public wall strokes (`visibility == "public"`) read-only without requiring sign-in,
+     * powering public Wall Gazer exploration while all writes remain strictly authenticated.
+     */
+    fun observePublicWallStrokesReadOnly(): Flow<List<WallStroke>> =
+        db.collection("wall_strokes")
+            .whereEqualTo("visibility", "public")
+            .limit(600L)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(
+                    WallStroke::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).map { stroke ->
+                    stroke.copy(authorName = sanitizeArtistName(stroke.authorName))
+                }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                emit(emptyList())
+            }
+
     suspend fun ensureUserProfile(userId: String, initialDisplayName: String): Result<UserProfile> {
         val path = "users/$userId"
         return try {
