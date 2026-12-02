@@ -151,16 +151,22 @@ object ArtistNameFormatter {
      * Formats an artist's public display name as "First L." (first name + last initial)
      * to protect full-name privacy while keeping drawings attributable.
      */
-    fun toFirstNameLastInitial(rawName: String?): String {
-        val cleaned = rawName.orEmpty().trim().replace(Regex("\\s+"), " ")
-        if (cleaned.isEmpty()) return "Wall Artist"
-        if (cleaned.lowercase(Locale.US) in GENERIC_DEFAULTS) return cleaned
-        val parts = cleaned.split(" ").filter { it.isNotBlank() }
-        if (parts.size <= 1) return parts.first()
-        val firstName = parts.first()
+    fun toFirstNameLastInitial(rawName: String?, fallback: String = "Wall Artist"): String {
+        val rawTrimmed = rawName.orEmpty().trim()
+        if (rawTrimmed.isEmpty()) return fallback
+        val normalized = if ("@" in rawTrimmed && !rawTrimmed.contains(" ")) {
+            rawTrimmed.substringBefore("@").replace(Regex("[._-]+"), " ")
+        } else {
+            rawTrimmed
+        }.trim().replace(Regex("\\s+"), " ")
+        if (normalized.isEmpty()) return fallback
+        if (normalized.lowercase(Locale.US) in GENERIC_DEFAULTS) return normalized.take(40)
+        val parts = normalized.split(" ").filter { it.isNotBlank() }
+        if (parts.size <= 1) return parts.first().take(40)
+        val firstName = parts.first().take(36)
         val lastToken = parts.last().trimEnd('.')
         val lastInitial = lastToken.firstOrNull()?.uppercaseChar() ?: return firstName
-        return "$firstName $lastInitial."
+        return "$firstName $lastInitial.".take(40)
     }
 }
 

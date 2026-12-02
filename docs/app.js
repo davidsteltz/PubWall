@@ -83,9 +83,11 @@ function loadLocalStore() {
     deviceId = parsed?.deviceId || generateDeviceId();
     writeCookie(COOKIE_NAME, deviceId);
   }
+  const rawLocalName = parsed?.profile?.artistName || "Local Artist";
+  const safeLocalName = formatPublicArtistName(rawLocalName, "Local Artist");
   const profile = {
     userId: deviceId,
-    artistName: parsed?.profile?.artistName || "Local Artist",
+    artistName: safeLocalName,
     totalStrokes: Number(parsed?.profile?.totalStrokes || 0),
     activeDays: Number(parsed?.profile?.activeDays || 0),
     currentStreak: Number(parsed?.profile?.currentStreak || 0),
@@ -101,10 +103,16 @@ function loadLocalStore() {
     blockedUserIds: [],
     guidelinesAccepted: Boolean(parsed?.profile?.guidelinesAccepted)
   };
+  const strokes = Array.isArray(parsed?.strokes)
+    ? parsed.strokes.map((s) => ({
+        ...s,
+        authorName: formatPublicArtistName(s.authorName || safeLocalName, "Local Artist")
+      }))
+    : [];
   return {
     deviceId,
     profile,
-    strokes: Array.isArray(parsed?.strokes) ? parsed.strokes : [],
+    strokes,
     publishedIds: Array.isArray(parsed?.publishedIds) ? parsed.publishedIds : []
   };
 }
@@ -1003,9 +1011,10 @@ function renderModal() {
       </div>
 
       <div class="handle-row">
-        <input class="text-input" id="artist-handle-input" maxlength="40" value="${escapeHtml(profile.artistName)}" placeholder="Artist Signature" />
+        <input class="text-input" id="artist-handle-input" maxlength="40" value="${escapeHtml(formatPublicArtistName(profile.artistName, state.user ? "Wall Artist" : "Local Artist"))}" placeholder="Artist Signature" />
         <button class="btn primary" id="btn-save-handle">Save</button>
       </div>
+      <p class="sheet-subtitle" style="margin-top:-6px;font-size:12px;">Last names are automatically shortened to an initial for privacy.</p>
 
       <div>
         <h3 style="margin:0 0 4px;font-size:17px;">Medium Mastery</h3>
@@ -1219,14 +1228,16 @@ function renderModal() {
     if (signBtn) signBtn.onclick = () => { closeModal(); triggerGoogleSignIn(); };
 
     document.getElementById("btn-save-handle").onclick = () => {
-      const val = document.getElementById("artist-handle-input").value.trim().slice(0, 40);
-      if (!val) return;
+      const rawVal = document.getElementById("artist-handle-input").value.trim();
+      if (!rawVal) return;
+      const val = formatPublicArtistName(rawVal, state.user ? "Wall Artist" : "Local Artist");
       if (state.user && state.cloudProfile) {
         cloud.syncPreferences(state.user.uid, { artistName: val }).then(() => {
           showNotice(`Artist signature saved as "${val}".`);
         }).catch((e) => showNotice(e?.message || "Failed to update signature."));
       } else {
         localStore.profile.artistName = val;
+        localStore.strokes = localStore.strokes.map((s) => ({ ...s, authorName: val }));
         saveLocalStore(localStore);
         showNotice(`Artist signature saved as "${val}".`);
       }

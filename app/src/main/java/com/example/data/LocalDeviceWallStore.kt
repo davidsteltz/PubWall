@@ -34,9 +34,13 @@ class LocalDeviceWallStore(context: Context) {
 
     fun loadState(): LocalDeviceState {
         val deviceId = ensureDeviceId()
-        val artistName = prefs.getString(KEY_ARTIST_NAME, DEFAULT_LOCAL_ARTIST_NAME)
+        val rawStoredName = prefs.getString(KEY_ARTIST_NAME, DEFAULT_LOCAL_ARTIST_NAME)
             ?.takeIf { it.isNotBlank() }
             ?: DEFAULT_LOCAL_ARTIST_NAME
+        val artistName = sanitizeLocalArtistName(rawStoredName)
+        if (artistName != rawStoredName) {
+            prefs.edit().putString(KEY_ARTIST_NAME, artistName).apply()
+        }
 
         val profile = UserProfile(
             id = deviceId,
@@ -272,8 +276,7 @@ class LocalDeviceWallStore(context: Context) {
         private const val MAX_STORED_LOCAL_STROKES = 400
 
         fun sanitizeLocalArtistName(raw: String): String {
-            val trimmed = raw.trim().replace(Regex("\\s+"), " ")
-            return if (trimmed.isEmpty()) DEFAULT_LOCAL_ARTIST_NAME else trimmed.take(40)
+            return ArtistNameFormatter.toFirstNameLastInitial(raw, fallback = DEFAULT_LOCAL_ARTIST_NAME)
         }
 
         internal fun serializeStrokes(strokes: List<PendingTrialStroke>): String {

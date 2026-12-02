@@ -112,15 +112,23 @@ export function argbToRgba(argb, alphaOverride = null) {
   return `rgba(${r}, ${g}, ${b}, ${Math.max(0.02, Math.min(1, a))})`;
 }
 
-export function formatPublicArtistName(rawName) {
-  const cleaned = String(rawName || "").trim().replace(/\s+/g, " ");
-  if (!cleaned) return "Wall Artist";
-  const lower = cleaned.toLowerCase();
-  if (["wall artist", "local artist", "artist", "guest sketch"].includes(lower)) return cleaned;
-  const parts = cleaned.split(" ").filter(Boolean);
-  if (parts.length <= 1) return parts[0];
+export function formatPublicArtistName(rawName, fallback = "Wall Artist") {
+  const rawTrimmed = String(rawName || "").trim();
+  if (!rawTrimmed) return fallback;
+  const normalized = (rawTrimmed.includes("@") && !rawTrimmed.includes(" ")
+    ? rawTrimmed.split("@")[0].replace(/[._-]+/g, " ")
+    : rawTrimmed
+  ).trim().replace(/\s+/g, " ");
+  if (!normalized) return fallback;
+  const lower = normalized.toLowerCase();
+  if (["wall artist", "local artist", "artist", "guest sketch"].includes(lower)) {
+    return normalized.slice(0, 40);
+  }
+  const parts = normalized.split(" ").filter(Boolean);
+  if (parts.length <= 1) return parts[0].slice(0, 40);
+  const firstName = parts[0].slice(0, 36);
   const lastInitial = parts[parts.length - 1].replace(/\.+$/, "").charAt(0).toUpperCase();
-  return lastInitial ? `${parts[0]} ${lastInitial}.` : parts[0];
+  return (lastInitial ? `${firstName} ${lastInitial}.` : firstName).slice(0, 40);
 }
 
 export function sectorCoord(worldVal) {

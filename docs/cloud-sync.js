@@ -75,7 +75,7 @@ export class CloudWallBridge {
     const ref = this.sdk.doc(this.db, "users", user.uid);
     const snap = await this.sdk.getDoc(ref);
     if (!snap.exists()) {
-      const displayName = formatPublicArtistName(user.displayName || "Wall Artist").slice(0, 40);
+      const displayName = formatPublicArtistName(user.displayName || "Wall Artist");
       await this.sdk.setDoc(ref, {
         userId: user.uid,
         artistName: displayName,
@@ -96,6 +96,19 @@ export class CloudWallBridge {
         createdAt: this.sdk.serverTimestamp(),
         updatedAt: this.sdk.serverTimestamp()
       });
+    } else {
+      const existingData = snap.data() || {};
+      const safeName = formatPublicArtistName(existingData.artistName || user.displayName || "Wall Artist");
+      if (existingData.artistName !== safeName) {
+        try {
+          await this.sdk.updateDoc(ref, {
+            artistName: safeName,
+            updatedAt: this.sdk.serverTimestamp()
+          });
+        } catch {
+          // Best-effort migration of legacy profile name
+        }
+      }
     }
   }
 
@@ -105,7 +118,14 @@ export class CloudWallBridge {
     this.unsubProfile = this.sdk.onSnapshot(
       userRef,
       (snap) => {
-        if (snap.exists()) onProfile({ id: snap.id, ...snap.data() });
+        if (snap.exists()) {
+          const data = snap.data() || {};
+          onProfile({
+            id: snap.id,
+            ...data,
+            artistName: formatPublicArtistName(data.artistName || "Wall Artist")
+          });
+        }
       },
       (err) => onError(err)
     );
@@ -121,7 +141,12 @@ export class CloudWallBridge {
       (qs) => {
         const list = [];
         qs.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...docSnap.data() });
+          const data = docSnap.data() || {};
+          list.push({
+            id: docSnap.id,
+            ...data,
+            authorName: formatPublicArtistName(data.authorName || "Wall Artist")
+          });
         });
         list.reverse();
         onStrokes(list);
@@ -204,8 +229,12 @@ export class CloudWallBridge {
 
   async syncPreferences(uid, patch) {
     const userRef = this.sdk.doc(this.db, "users", uid);
+    const sanitizedPatch = { ...patch };
+    if (typeof sanitizedPatch.artistName === "string") {
+      sanitizedPatch.artistName = formatPublicArtistName(sanitizedPatch.artistName);
+    }
     await this.sdk.updateDoc(userRef, {
-      ...patch,
+      ...sanitizedPatch,
       updatedAt: this.sdk.serverTimestamp()
     });
   }

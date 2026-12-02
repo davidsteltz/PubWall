@@ -48,7 +48,9 @@ class WallRepository(
                         snapshot.toObject(
                             UserProfile::class.java,
                             DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
+                        )?.let { profile ->
+                            profile.copy(artistName = sanitizeArtistName(profile.artistName))
+                        }
                     } else {
                         null
                     }
@@ -79,7 +81,9 @@ class WallRepository(
                     snapshot.toObjects(
                         WallStroke::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                    ).map { stroke ->
+                        stroke.copy(authorName = sanitizeArtistName(stroke.authorName))
+                    }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -108,7 +112,18 @@ class WallRepository(
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 )
                 if (existing != null) {
-                    return Result.success(existing)
+                    val safeName = sanitizeArtistName(existing.artistName)
+                    if (existing.artistName != safeName) {
+                        runCatching {
+                            docRef.update(
+                                mapOf(
+                                    "artistName" to safeName,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                    }
+                    return Result.success(existing.copy(artistName = safeName))
                 }
             }
 
@@ -466,12 +481,7 @@ class WallRepository(
 
     companion object {
         fun sanitizeArtistName(raw: String?): String {
-            val trimmed = raw?.trim().orEmpty().replace(Regex("\\s+"), " ")
-            return when {
-                trimmed.isEmpty() -> "Wall Artist"
-                trimmed.length > 40 -> trimmed.take(40)
-                else -> trimmed
-            }
+            return ArtistNameFormatter.toFirstNameLastInitial(raw, fallback = "Wall Artist")
         }
     }
 }
