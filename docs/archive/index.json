@@ -1,6 +1,18 @@
 {
-  "updatedAt": null,
+  "updatedAt": "2026-12-02T19:22:13.168Z",
   "intervalHours": 12,
   "resolution": "3840x2160",
-  "snapshots": []
+  "snapshots": [
+    {
+      "id": "wall_20261202_1922Z",
+      "capturedAt": "2026-12-02T19:22:13.168Z",
+      "strokeCount": 279,
+      "artistCount": 5,
+      "width": 3840,
+      "height": 2160,
+      "fingerprint": "556813f5144a8867",
+      "imagePath": "archive/snapshots/wall_20261202_1922Z.png",
+      "thumbPath": "archive/thumbs/wall_20261202_1922Z.jpg"
+    }
+  ]
 }
