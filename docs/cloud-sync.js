@@ -1,0 +1,255 @@
+import { FIREBASE_WEB_CONFIG, isFirebaseWebConfigured } from "./firebase-web-config.js";
+import {
+  ATELIER_PIGMENTS,
+  MAX_STROKES_PER_HOUR,
+  chunkIdFor,
+  formatPublicArtistName
+} from "./renderer.js";
+
+const FB_VERSION = "11.1.0";
+
+export class CloudWallBridge {
+  constructor() {
+    this.configured = isFirebaseWebConfigured();
+    this.initialized = false;
+    this.auth = null;
+    this.db = null;
+    this.sdk = null;
+    this.unsubProfile = null;
+    this.unsubWall = null;
+  }
+
+  async init(onAuthStateChange) {
+    if (!this.configured) return false;
+    if (this.initialized) return true;
+
+    const [appMod, authMod, fsMod] = await Promise.all([
+      import(`https://www.gstatic.com/firebasejs/${FB_VERSION}/firebase-app.js`),
+      import(`https://www.gstatic.com/firebasejs/${FB_VERSION}/firebase-auth.js`),
+      import(`https://www.gstatic.com/firebasejs/${FB_VERSION}/firebase-firestore.js`)
+    ]);
+
+    const app = appMod.initializeApp({
+      apiKey: FIREBASE_WEB_CONFIG.apiKey,
+      authDomain: FIREBASE_WEB_CONFIG.authDomain,
+      projectId: FIREBASE_WEB_CONFIG.projectId,
+      storageBucket: FIREBASE_WEB_CONFIG.storageBucket,
+      messagingSenderId: FIREBASE_WEB_CONFIG.messagingSenderId,
+      appId: FIREBASE_WEB_CONFIG.appId
+    });
+
+    this.auth = authMod.getAuth(app);
+    this.db = fsMod.getFirestore(app, FIREBASE_WEB_CONFIG.databaseId);
+    this.sdk = { ...authMod, ...fsMod };
+    this.initialized = true;
+
+    authMod.onAuthStateChanged(this.auth, (user) => {
+      onAuthStateChange(user);
+    });
+    return true;
+  }
+
+  async signInWithGoogle() {
+    if (!this.configured || !this.initialized) {
+      throw new Error(
+        "Add your Firebase Web App apiKey & appId in docs/firebase-web-config.js to enable live cloud sync."
+      );
+    }
+    const provider = new this.sdk.GoogleAuthProvider();
+    return this.sdk.signInWithPopup(this.auth, provider);
+  }
+
+  async signOut() {
+    this.detachListeners();
+    if (this.auth) {
+      await this.sdk.signOut(this.auth);
+    }
+  }
+
+  detachListeners() {
+    if (this.unsubProfile) { this.unsubProfile(); this.unsubProfile = null; }
+    if (this.unsubWall) { this.unsubWall(); this.unsubWall = null; }
+  }
+
+  async ensureProfile(user) {
+    const ref = this.sdk.doc(this.db, "users", user.uid);
+    const snap = await this.sdk.getDoc(ref);
+    if (!snap.exists()) {
+      const displayName = formatPublicArtistName(user.displayName || "Wall Artist").slice(0, 40);
+      await this.sdk.setDoc(ref, {
+        userId: user.uid,
+        artistName: displayName,
+        totalStrokes: 0,
+        activeDays: 0,
+        currentStreak: 0,
+        longestStreak: 0,
+        lastActiveDay: "",
+        hourBucket: Math.floor(Date.now() / 3600000),
+        strokesThisHour: 0,
+        selectedTool: "graphite_pencil",
+        selectedColor: ATELIER_PIGMENTS[0].argb,
+        lastViewportX: 0,
+        lastViewportY: 0,
+        lastViewportZoom: 1,
+        blockedUserIds: [],
+        guidelinesAccepted: false,
+        createdAt: this.sdk.serverTimestamp(),
+        updatedAt: this.sdk.serverTimestamp()
+      });
+    }
+  }
+
+  subscribe(uid, onProfile, onStrokes, onError) {
+    this.detachListeners();
+    const userRef = this.sdk.doc(this.db, "users", uid);
+    this.unsubProfile = this.sdk.onSnapshot(
+      userRef,
+      (snap) => {
+        if (snap.exists()) onProfile({ id: snap.id, ...snap.data() });
+      },
+      (err) => onError(err)
+    );
+
+    const wallQuery = this.sdk.query(
+      this.sdk.collection(this.db, "wall_strokes"),
+      this.sdk.where("visibility", "==", "public"),
+      this.sdk.orderBy("createdAt", "desc"),
+      this.sdk.limit(500)
+    );
+    this.unsubWall = this.sdk.onSnapshot(
+      wallQuery,
+      (qs) => {
+        const list = [];
+        qs.forEach((docSnap) => {
+          list.push({ id: docSnap.id, ...docSnap.data() });
+        });
+        list.reverse();
+        onStrokes(list);
+      },
+      (err) => onError(err)
+    );
+  }
+
+  async commitStroke(uid, profile, strokeData, hourBucket, todayUtc, yesterdayUtc) {
+    const usedThisHour = profile.hourBucket === hourBucket ? Number(profile.strokesThisHour || 0) : 0;
+    if (usedThisHour >= MAX_STROKES_PER_HOUR) {
+      throw new Error("Hourly limit reached (30/30).");
+    }
+
+    const strokeId = `w_${Date.now()}_${Math.floor(10000 + Math.random() * 89999)}`;
+    const strokeRef = this.sdk.doc(this.db, "wall_strokes", strokeId);
+    const userRef = this.sdk.doc(this.db, "users", uid);
+
+    const isNewDay = profile.lastActiveDay !== todayUtc;
+    const nextActiveDays = isNewDay ? Number(profile.activeDays || 0) + 1 : Number(profile.activeDays || 0);
+    const nextStreak =
+      profile.lastActiveDay === todayUtc
+        ? Math.max(1, Number(profile.currentStreak || 0))
+        : profile.lastActiveDay === yesterdayUtc
+          ? Number(profile.currentStreak || 0) + 1
+          : 1;
+    const nextLongest = Math.max(Number(profile.longestStreak || 0), nextStreak);
+
+    const batch = this.sdk.writeBatch(this.db);
+    batch.set(strokeRef, {
+      userId: uid,
+      authorName: formatPublicArtistName(profile.artistName || "Wall Artist").slice(0, 40),
+      visibility: "public",
+      toolId: strokeData.toolId,
+      colorArgb: Number(strokeData.colorArgb),
+      strokeWidth: Math.max(1, Math.min(28, Number(strokeData.strokeWidth))),
+      opacity: Math.max(0.1, Math.min(1, Number(strokeData.opacity))),
+      seed: Math.floor(Number(strokeData.seed) || 1),
+      chunkId: chunkIdFor(strokeData.pointsX[0], strokeData.pointsY[0]),
+      pointsX: strokeData.pointsX,
+      pointsY: strokeData.pointsY,
+      minX: strokeData.minX,
+      minY: strokeData.minY,
+      maxX: strokeData.maxX,
+      maxY: strokeData.maxY,
+      createdAt: this.sdk.serverTimestamp()
+    });
+
+    batch.update(userRef, {
+      totalStrokes: Number(profile.totalStrokes || 0) + 1,
+      activeDays: nextActiveDays,
+      currentStreak: nextStreak,
+      longestStreak: nextLongest,
+      lastActiveDay: todayUtc,
+      hourBucket,
+      strokesThisHour: usedThisHour + 1,
+      updatedAt: this.sdk.serverTimestamp()
+    });
+
+    await batch.commit();
+    return strokeId;
+  }
+
+  async undoStroke(uid, profile, strokeId, hourBucket) {
+    const strokeRef = this.sdk.doc(this.db, "wall_strokes", strokeId);
+    const userRef = this.sdk.doc(this.db, "users", uid);
+    const refunded = profile.hourBucket === hourBucket
+      ? Math.max(0, Number(profile.strokesThisHour || 0) - 1)
+      : Number(profile.strokesThisHour || 0);
+
+    const batch = this.sdk.writeBatch(this.db);
+    batch.delete(strokeRef);
+    batch.update(userRef, {
+      totalStrokes: Math.max(0, Number(profile.totalStrokes || 0) - 1),
+      strokesThisHour: refunded,
+      updatedAt: this.sdk.serverTimestamp()
+    });
+    await batch.commit();
+  }
+
+  async syncPreferences(uid, patch) {
+    const userRef = this.sdk.doc(this.db, "users", uid);
+    await this.sdk.updateDoc(userRef, {
+      ...patch,
+      updatedAt: this.sdk.serverTimestamp()
+    });
+  }
+
+  async updateSafety(uid, patch) {
+    const userRef = this.sdk.doc(this.db, "users", uid);
+    await this.sdk.updateDoc(userRef, {
+      ...patch,
+      updatedAt: this.sdk.serverTimestamp()
+    });
+  }
+
+  async submitReport(uid, entry, reason, details) {
+    const reportId = `rep_${Date.now()}_${Math.floor(1000 + Math.random() * 8999)}`;
+    const reportRef = this.sdk.doc(this.db, "wall_reports", reportId);
+    await this.sdk.setDoc(reportRef, {
+      reporterId: uid,
+      reportedUserId: entry.userId,
+      reportedAuthorName: formatPublicArtistName(entry.authorName).slice(0, 40),
+      strokeId: entry.latestStrokeId,
+      chunkId: entry.latestChunkId,
+      reason,
+      details: String(details || "").trim().slice(0, 300),
+      createdAt: this.sdk.serverTimestamp()
+    });
+  }
+
+  async deleteAccountAndData(uid) {
+    this.detachListeners();
+    const myStrokes = await this.sdk.getDocs(
+      this.sdk.query(this.sdk.collection(this.db, "wall_strokes"), this.sdk.where("userId", "==", uid))
+    );
+    const myReports = await this.sdk.getDocs(
+      this.sdk.query(this.sdk.collection(this.db, "wall_reports"), this.sdk.where("reporterId", "==", uid))
+    );
+    const docsToDelete = [...myStrokes.docs, ...myReports.docs];
+    for (let i = 0; i < docsToDelete.length; i += 400) {
+      const batch = this.sdk.writeBatch(this.db);
+      docsToDelete.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+    await this.sdk.deleteDoc(this.sdk.doc(this.db, "users", uid));
+    if (this.auth && this.auth.currentUser) {
+      await this.sdk.deleteUser(this.auth.currentUser);
+    }
+  }
+}

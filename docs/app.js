@@ -1,0 +1,1592 @@
+import { CloudWallBridge } from "./cloud-sync.js";
+import {
+  ATELIER_PIGMENTS,
+  DRAWING_TOOLS,
+  MAX_STROKES_PER_HOUR,
+  WALL_SECTOR_SIZE,
+  argbToRgba,
+  chunkIdFor,
+  drawArtistThumbnail,
+  drawHighlightHalo,
+  drawInfiniteWallSurface,
+  drawMinimap,
+  drawStrokeTactile,
+  findNearestStroke,
+  formatPublicArtistName,
+  isToolUnlocked,
+  parseSector,
+  sectorCoord,
+  toolById,
+  toolProgress
+} from "./renderer.js";
+
+const STORAGE_KEY = "pubwall_web_state_v1";
+const COOKIE_NAME = "pubwall_device_id";
+const MAX_LOCAL_STROKES = 400;
+const MIN_ZOOM = 0.2;
+const MAX_ZOOM = 6.0;
+const WORLD_LIMIT = 950000;
+
+// --- Cookie & Local Storage Store ---
+function readCookie(name) {
+  const match = document.cookie.split("; ").find((row) => row.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.split("=")[1]) : "";
+}
+
+function writeCookie(name, value, days = 365) {
+  const expires = new Date(Date.now() + days * 86400000).toUTCString();
+  document.cookie = `${name}=${encodeURIComponent(value)}; expires=${expires}; path=/; SameSite=Lax`;
+}
+
+function generateDeviceId() {
+  const bytes = new Uint8Array(12);
+  if (window.crypto && window.crypto.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return "web_" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function currentHourBucket(now = Date.now()) {
+  return Math.floor(now / 3600000);
+}
+
+function secondsUntilNextHour(now = Date.now()) {
+  const elapsed = Math.floor(now / 1000) % 3600;
+  return Math.max(1, 3600 - elapsed);
+}
+
+function formatCountdown(sec) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m > 0 ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`;
+}
+
+function utcDateString(now = Date.now()) {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+function yesterdayUtcDateString(now = Date.now()) {
+  return utcDateString(now - 86400000);
+}
+
+function loadLocalStore() {
+  let deviceId = readCookie(COOKIE_NAME);
+  let parsed = null;
+  try {
+    parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+  } catch {
+    parsed = null;
+  }
+  if (!deviceId) {
+    deviceId = parsed?.deviceId || generateDeviceId();
+    writeCookie(COOKIE_NAME, deviceId);
+  }
+  const profile = {
+    userId: deviceId,
+    artistName: parsed?.profile?.artistName || "Local Artist",
+    totalStrokes: Number(parsed?.profile?.totalStrokes || 0),
+    activeDays: Number(parsed?.profile?.activeDays || 0),
+    currentStreak: Number(parsed?.profile?.currentStreak || 0),
+    longestStreak: Number(parsed?.profile?.longestStreak || 0),
+    lastActiveDay: parsed?.profile?.lastActiveDay || "",
+    hourBucket: Number(parsed?.profile?.hourBucket || 0),
+    strokesThisHour: Number(parsed?.profile?.strokesThisHour || 0),
+    selectedTool: parsed?.profile?.selectedTool || "graphite_pencil",
+    selectedColor: Number(parsed?.profile?.selectedColor || ATELIER_PIGMENTS[0].argb),
+    lastViewportX: Number(parsed?.profile?.lastViewportX || 0),
+    lastViewportY: Number(parsed?.profile?.lastViewportY || 0),
+    lastViewportZoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(parsed?.profile?.lastViewportZoom || 1))),
+    blockedUserIds: [],
+    guidelinesAccepted: Boolean(parsed?.profile?.guidelinesAccepted)
+  };
+  return {
+    deviceId,
+    profile,
+    strokes: Array.isArray(parsed?.strokes) ? parsed.strokes : [],
+    publishedIds: Array.isArray(parsed?.publishedIds) ? parsed.publishedIds : []
+  };
+}
+
+function saveLocalStore(store) {
+  writeCookie(COOKIE_NAME, store.deviceId);
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    // Trim oldest local strokes if storage quota is tight
+    store.strokes = store.strokes.slice(-150);
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(store)); } catch { /* ignore */ }
+  }
+}
+
+function simplifyPoints(rawPts) {
+  if (!rawPts.length) return [];
+  const deduped = [rawPts[0]];
+  for (let i = 1; i < rawPts.length; i++) {
+    const prev = deduped[deduped.length - 1];
+    const curr = rawPts[i];
+    if (Math.hypot(curr.x - prev.x, curr.y - prev.y) >= 1.4) deduped.push(curr);
+  }
+  if (deduped.length === 1) {
+    deduped.push({ x: deduped[0].x + 1.5, y: deduped[0].y + 0.8 });
+  }
+  if (deduped.length <= 240) return deduped;
+  const out = [];
+  const step = (deduped.length - 1) / 239;
+  for (let i = 0; i < 240; i++) {
+    out.push(deduped[Math.min(deduped.length - 1, Math.round(i * step))]);
+  }
+  return out;
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// --- Application State ---
+const localStore = loadLocalStore();
+const cloud = new CloudWallBridge();
+
+const state = {
+  user: null,
+  cloudProfile: null,
+  cloudStrokes: [],
+  mode: "draw", // "draw" | "pan" | "zoom"
+  wallGazer: false,
+  selectedTool: toolById(localStore.profile.selectedTool),
+  selectedColor: localStore.profile.selectedColor,
+  strokeWidth: toolById(localStore.profile.selectedTool).defaultWidth,
+  camera: {
+    centerX: localStore.profile.lastViewportX,
+    centerY: localStore.profile.lastViewportY,
+    zoom: localStore.profile.lastViewportZoom
+  },
+  showMinimap: false,
+  showPigments: false,
+  draftPoints: [],
+  draftSeed: 1,
+  zoomBox: null,
+  inspectedArtist: null,
+  inspectedToolName: "",
+  inspectedIsSelf: false,
+  newlyUnlockedTool: null,
+  notice: null,
+  noticeTimer: null,
+  viewportSaveTimer: null,
+  minimapTransform: null,
+  activeModal: null, // "studio" | "atlas" | "safety" | "guidelines" | "report" | "clear" | "delete"
+  reportTarget: null
+};
+
+if (!isToolUnlocked(state.selectedTool, localStore.profile.totalStrokes, localStore.profile.activeDays)) {
+  state.selectedTool = toolById("graphite_pencil");
+  state.strokeWidth = state.selectedTool.defaultWidth;
+}
+
+function activeProfile() {
+  return state.user && state.cloudProfile ? state.cloudProfile : localStore.profile;
+}
+
+function activeStrokes() {
+  if (state.user) {
+    const blocked = new Set(activeProfile().blockedUserIds || []);
+    return blocked.size ? state.cloudStrokes.filter((s) => !blocked.has(s.userId)) : state.cloudStrokes;
+  }
+  return localStore.strokes;
+}
+
+function effectiveStrokesThisHour() {
+  const p = activeProfile();
+  return p.hourBucket === currentHourBucket() ? Math.min(MAX_STROKES_PER_HOUR, Number(p.strokesThisHour || 0)) : 0;
+}
+
+function strokesRemaining() {
+  return Math.max(0, MAX_STROKES_PER_HOUR - effectiveStrokesThisHour());
+}
+
+function showNotice(msg) {
+  state.notice = msg;
+  if (state.noticeTimer) clearTimeout(state.noticeTimer);
+  state.noticeTimer = setTimeout(() => {
+    state.notice = null;
+    renderHUD();
+  }, 4200);
+  renderHUD();
+}
+
+// --- DOM References ---
+const canvas = document.getElementById("wall-canvas");
+const ctx = canvas.getContext("2d");
+const minimapCard = document.getElementById("minimap-card");
+const minimapCanvas = document.getElementById("minimap-canvas");
+const modalRoot = document.getElementById("modal-root");
+const emptyWhisper = document.getElementById("empty-whisper");
+
+const elAtlasBtn = document.getElementById("btn-atlas");
+const elAtlasLabel = document.getElementById("atlas-label");
+const elSyncDot = document.getElementById("sync-dot");
+const elStudioBtn = document.getElementById("btn-studio");
+const elQuotaBtn = document.getElementById("btn-quota");
+const elUndoBtn = document.getElementById("btn-undo");
+const elGazerBtn = document.getElementById("btn-gazer");
+const elSignInBtn = document.getElementById("btn-signin");
+const elBanner = document.getElementById("status-banner");
+const elUnlockBanner = document.getElementById("unlock-banner");
+const elZoomReadout = document.getElementById("zoom-readout");
+const elMinimapToggle = document.getElementById("btn-minimap-toggle");
+const elInspector = document.getElementById("inspector-card");
+const elPigmentDrawer = document.getElementById("pigment-drawer");
+const elSwatchRow = document.getElementById("swatch-row");
+const elTipSlider = document.getElementById("tip-slider");
+const elTipLabel = document.getElementById("tip-label");
+const elDock = document.getElementById("atelier-dock");
+const elGazerBar = document.getElementById("gazer-bar");
+const elToolRow = document.getElementById("tool-row");
+const elPigmentToggle = document.getElementById("btn-pigment-toggle");
+const elPigmentDot = document.getElementById("pigment-dot");
+
+let viewW = window.innerWidth;
+let viewH = window.innerHeight;
+
+function resizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  viewW = window.innerWidth;
+  viewH = window.innerHeight;
+  canvas.width = Math.round(viewW * dpr);
+  canvas.height = Math.round(viewH * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  renderCanvas();
+}
+
+function screenToWorld(sx, sy) {
+  return {
+    x: state.camera.centerX + (sx - viewW * 0.5) / state.camera.zoom,
+    y: state.camera.centerY + (sy - viewH * 0.5) / state.camera.zoom
+  };
+}
+
+function renderCanvas() {
+  drawInfiniteWallSurface(ctx, viewW, viewH, state.camera);
+  const strokes = activeStrokes();
+
+  if (state.inspectedArtist) {
+    drawHighlightHalo(ctx, strokes, state.inspectedArtist.userId, viewW, viewH, state.camera);
+  }
+
+  for (const s of strokes) {
+    drawStrokeTactile(ctx, s, viewW, viewH, state.camera);
+  }
+
+  if (state.draftPoints.length > 0) {
+    const xs = state.draftPoints.map((p) => p.x);
+    const ys = state.draftPoints.map((p) => p.y);
+    drawStrokeTactile(
+      ctx,
+      {
+        toolId: state.selectedTool.id,
+        colorArgb: state.selectedColor,
+        strokeWidth: state.strokeWidth,
+        opacity: state.selectedTool.defaultOpacity,
+        seed: state.draftSeed,
+        pointsX: xs,
+        pointsY: ys,
+        minX: Math.min(...xs),
+        maxX: Math.max(...xs),
+        minY: Math.min(...ys),
+        maxY: Math.max(...ys)
+      },
+      viewW,
+      viewH,
+      state.camera
+    );
+  }
+
+  if (state.zoomBox) {
+    const x = Math.min(state.zoomBox.x0, state.zoomBox.x1);
+    const y = Math.min(state.zoomBox.y0, state.zoomBox.y1);
+    const w = Math.abs(state.zoomBox.x1 - state.zoomBox.x0);
+    const h = Math.abs(state.zoomBox.y1 - state.zoomBox.y0);
+    if (w > 4 || h > 4) {
+      ctx.save();
+      ctx.fillStyle = "rgba(184, 74, 50, 0.14)";
+      ctx.strokeStyle = "#B84A32";
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([10, 7]);
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.restore();
+    }
+  }
+
+  emptyWhisper.classList.toggle("hidden", strokes.length > 0 || state.draftPoints.length > 0);
+
+  if (state.showMinimap) {
+    state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH);
+  }
+}
+
+function scheduleViewportSave() {
+  if (state.viewportSaveTimer) clearTimeout(state.viewportSaveTimer);
+  state.viewportSaveTimer = setTimeout(() => {
+    if (state.user && state.cloudProfile) {
+      cloud.syncPreferences(state.user.uid, {
+        lastViewportX: state.camera.centerX,
+        lastViewportY: state.camera.centerY,
+        lastViewportZoom: state.camera.zoom
+      }).catch(() => {});
+    } else {
+      localStore.profile.lastViewportX = state.camera.centerX;
+      localStore.profile.lastViewportY = state.camera.centerY;
+      localStore.profile.lastViewportZoom = state.camera.zoom;
+      saveLocalStore(localStore);
+    }
+  }, 650);
+}
+
+function panBy(dx, dy) {
+  state.camera.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, state.camera.centerX - dx / state.camera.zoom));
+  state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, state.camera.centerY - dy / state.camera.zoom));
+  scheduleViewportSave();
+  renderCanvas();
+  renderHUD();
+}
+
+function zoomAround(factor, focalOffsetX = 0, focalOffsetY = 0) {
+  const oldZ = state.camera.zoom;
+  const newZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, oldZ * factor));
+  if (newZ === oldZ) return;
+  const wx = state.camera.centerX + focalOffsetX / oldZ;
+  const wy = state.camera.centerY + focalOffsetY / oldZ;
+  state.camera.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, wx - focalOffsetX / newZ));
+  state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, wy - focalOffsetY / newZ));
+  state.camera.zoom = newZ;
+  scheduleViewportSave();
+  renderCanvas();
+  renderHUD();
+}
+
+function zoomToWorldRect(minX, minY, maxX, maxY) {
+  const rw = Math.max(40, maxX - minX);
+  const rh = Math.max(40, maxY - minY);
+  const targetZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.min((viewW * 0.85) / rw, (viewH * 0.85) / rh)));
+  state.camera.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, (minX + maxX) * 0.5));
+  state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, (minY + maxY) * 0.5));
+  state.camera.zoom = targetZ;
+  state.mode = state.wallGazer ? "pan" : "draw";
+  scheduleViewportSave();
+  renderCanvas();
+  renderHUD();
+}
+
+function fitActiveWall() {
+  const strokes = activeStrokes();
+  if (!strokes.length) {
+    state.camera = { centerX: 0, centerY: 0, zoom: 1 };
+    renderCanvas();
+    renderHUD();
+    return;
+  }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const s of strokes) {
+    if (s.minX < minX) minX = s.minX;
+    if (s.minY < minY) minY = s.minY;
+    if (s.maxX > maxX) maxX = s.maxX;
+    if (s.maxY > maxY) maxY = s.maxY;
+  }
+  zoomToWorldRect(minX - 80, minY - 80, maxX + 80, maxY + 80);
+}
+
+// --- Stroke Commit & Undo ---
+async function finishDraftStroke() {
+  const raw = state.draftPoints;
+  const seed = state.draftSeed;
+  state.draftPoints = [];
+  renderCanvas();
+  if (!raw.length) return;
+
+  const prepared = simplifyPoints(raw);
+  if (prepared.length < 2) return;
+
+  const xs = prepared.map((p) => Number(p.x.toFixed(2)));
+  const ys = prepared.map((p) => Number(p.y.toFixed(2)));
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  const bucket = currentHourBucket();
+  const todayUtc = utcDateString();
+  const yesterdayUtc = yesterdayUtcDateString();
+  const profile = activeProfile();
+  const prevUnlocked = new Set(DRAWING_TOOLS.filter((t) => isToolUnlocked(t, profile.totalStrokes, profile.activeDays)).map((t) => t.id));
+
+  const payload = {
+    toolId: state.selectedTool.id,
+    colorArgb: state.selectedColor,
+    strokeWidth: state.strokeWidth,
+    opacity: state.selectedTool.defaultOpacity,
+    seed,
+    pointsX: xs,
+    pointsY: ys,
+    minX,
+    minY,
+    maxX,
+    maxY
+  };
+
+  if (state.user && state.cloudProfile) {
+    try {
+      await cloud.commitStroke(state.user.uid, state.cloudProfile, payload, bucket, todayUtc, yesterdayUtc);
+      const nextTotal = Number(state.cloudProfile.totalStrokes || 0) + 1;
+      const nextDays = state.cloudProfile.lastActiveDay !== todayUtc
+        ? Number(state.cloudProfile.activeDays || 0) + 1
+        : Number(state.cloudProfile.activeDays || 0);
+      const unlockedNow = DRAWING_TOOLS.find((t) => !prevUnlocked.has(t.id) && isToolUnlocked(t, nextTotal, nextDays));
+      if (unlockedNow) state.newlyUnlockedTool = unlockedNow;
+    } catch (err) {
+      showNotice(err?.message || "Could not sync stroke.");
+    }
+  } else {
+    const used = effectiveStrokesThisHour();
+    if (used >= MAX_STROKES_PER_HOUR) {
+      showNotice(`Hourly limit reached (${MAX_STROKES_PER_HOUR}/${MAX_STROKES_PER_HOUR}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
+      return;
+    }
+    const isNewDay = localStore.profile.lastActiveDay !== todayUtc;
+    const nextDays = isNewDay ? localStore.profile.activeDays + 1 : localStore.profile.activeDays;
+    const nextStreak =
+      localStore.profile.lastActiveDay === todayUtc
+        ? Math.max(1, localStore.profile.currentStreak)
+        : localStore.profile.lastActiveDay === yesterdayUtc
+          ? localStore.profile.currentStreak + 1
+          : 1;
+    localStore.profile.totalStrokes += 1;
+    localStore.profile.activeDays = nextDays;
+    localStore.profile.currentStreak = nextStreak;
+    localStore.profile.longestStreak = Math.max(localStore.profile.longestStreak, nextStreak);
+    localStore.profile.lastActiveDay = todayUtc;
+    localStore.profile.hourBucket = bucket;
+    localStore.profile.strokesThisHour = used + 1;
+
+    const stroke = {
+      id: `loc_${Date.now()}_${Math.floor(1000 + Math.random() * 8999)}`,
+      userId: localStore.deviceId,
+      authorName: formatPublicArtistName(localStore.profile.artistName),
+      visibility: "public",
+      chunkId: chunkIdFor(xs[0], ys[0]),
+      ...payload
+    };
+    localStore.strokes.push(stroke);
+    if (localStore.strokes.length > MAX_LOCAL_STROKES) {
+      localStore.strokes = localStore.strokes.slice(-MAX_LOCAL_STROKES);
+    }
+    saveLocalStore(localStore);
+
+    const unlockedNow = DRAWING_TOOLS.find(
+      (t) => !prevUnlocked.has(t.id) && isToolUnlocked(t, localStore.profile.totalStrokes, localStore.profile.activeDays)
+    );
+    if (unlockedNow) state.newlyUnlockedTool = unlockedNow;
+  }
+
+  renderCanvas();
+  renderHUD();
+}
+
+async function undoLastStroke() {
+  const bucket = currentHourBucket();
+  if (state.user && state.cloudProfile) {
+    const myLatest = [...state.cloudStrokes].reverse().find((s) => s.userId === state.user.uid);
+    if (!myLatest) return;
+    try {
+      await cloud.undoStroke(state.user.uid, state.cloudProfile, myLatest.id, bucket);
+      showNotice("Undid last stroke and refunded quota.");
+    } catch (err) {
+      showNotice(err?.message || "Could not undo stroke.");
+    }
+  } else {
+    if (!localStore.strokes.length) return;
+    const removed = localStore.strokes.pop();
+    localStore.profile.totalStrokes = Math.max(0, localStore.profile.totalStrokes - 1);
+    if (localStore.profile.hourBucket === bucket) {
+      localStore.profile.strokesThisHour = Math.max(0, localStore.profile.strokesThisHour - 1);
+    }
+    localStore.publishedIds = localStore.publishedIds.filter((id) => id !== removed.id);
+    saveLocalStore(localStore);
+    showNotice("Undid last stroke and refunded quota.");
+  }
+  renderCanvas();
+  renderHUD();
+}
+
+// --- Pointer / Multi-Touch / Wheel Canvas Gestures ---
+const activePointers = new Map();
+let multiTouchActive = false;
+let prevPinchDist = 0;
+let prevPinchCenter = null;
+let singleStartPos = null;
+let singleLastPos = null;
+let singleDragTotal = 0;
+let drawingActive = false;
+
+canvas.addEventListener("pointerdown", (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (activePointers.size >= 2) {
+    multiTouchActive = true;
+    if (drawingActive) {
+      drawingActive = false;
+      state.draftPoints = [];
+    }
+    state.zoomBox = null;
+    const pts = Array.from(activePointers.values());
+    prevPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    prevPinchCenter = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+    renderCanvas();
+    return;
+  }
+
+  multiTouchActive = false;
+  singleStartPos = { x: e.clientX, y: e.clientY };
+  singleLastPos = { x: e.clientX, y: e.clientY };
+  singleDragTotal = 0;
+
+  const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+  if (effectiveMode === "draw") {
+    if (state.user && state.cloudProfile && !state.cloudProfile.guidelinesAccepted) {
+      openModal("guidelines");
+      return;
+    }
+    if (strokesRemaining() <= 0) {
+      showNotice(`Hourly limit reached (${MAX_STROKES_PER_HOUR}/${MAX_STROKES_PER_HOUR}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
+      return;
+    }
+    state.inspectedArtist = null;
+    drawingActive = true;
+    state.draftSeed = Math.floor(1 + Math.random() * 99999999);
+    state.draftPoints = [screenToWorld(e.clientX, e.clientY)];
+    renderCanvas();
+    renderHUD();
+  } else if (effectiveMode === "zoom") {
+    state.zoomBox = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY };
+  }
+});
+
+canvas.addEventListener("pointermove", (e) => {
+  if (!activePointers.has(e.pointerId)) return;
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (activePointers.size >= 2) {
+    const pts = Array.from(activePointers.values());
+    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    const center = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+    if (prevPinchDist > 5 && dist > 5) {
+      zoomAround(dist / prevPinchDist, center.x - viewW * 0.5, center.y - viewH * 0.5);
+    }
+    if (prevPinchCenter) {
+      panBy(center.x - prevPinchCenter.x, center.y - prevPinchCenter.y);
+    }
+    prevPinchDist = dist;
+    prevPinchCenter = center;
+    return;
+  }
+
+  if (multiTouchActive || !singleLastPos) return;
+  const dx = e.clientX - singleLastPos.x;
+  const dy = e.clientY - singleLastPos.y;
+  singleLastPos = { x: e.clientX, y: e.clientY };
+  singleDragTotal += Math.hypot(dx, dy);
+
+  const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+  if (effectiveMode === "draw" && drawingActive) {
+    const pt = screenToWorld(e.clientX, e.clientY);
+    const prev = state.draftPoints[state.draftPoints.length - 1];
+    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.2) {
+      state.draftPoints.push(pt);
+      renderCanvas();
+    }
+  } else if (effectiveMode === "pan") {
+    panBy(dx, dy);
+  } else if (effectiveMode === "zoom" && state.zoomBox) {
+    state.zoomBox.x1 = e.clientX;
+    state.zoomBox.y1 = e.clientY;
+    renderCanvas();
+  }
+});
+
+function handlePointerUp(e) {
+  activePointers.delete(e.pointerId);
+  if (activePointers.size > 0) return;
+
+  const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+  if (!multiTouchActive) {
+    if (effectiveMode === "draw" && drawingActive) {
+      drawingActive = false;
+      finishDraftStroke();
+    } else if (effectiveMode === "zoom" && state.zoomBox) {
+      const box = state.zoomBox;
+      state.zoomBox = null;
+      if (Math.abs(box.x1 - box.x0) < 18 && Math.abs(box.y1 - box.y0) < 18) {
+        zoomAround(1.75, box.x0 - viewW * 0.5, box.y0 - viewH * 0.5);
+      } else {
+        const a = screenToWorld(Math.min(box.x0, box.x1), Math.min(box.y0, box.y1));
+        const b = screenToWorld(Math.max(box.x0, box.x1), Math.max(box.y0, box.y1));
+        zoomToWorldRect(a.x, a.y, b.x, b.y);
+      }
+    } else if (effectiveMode === "pan" && singleDragTotal < 12 && singleStartPos) {
+      // Tap-to-inspect drawing artist
+      const wPt = screenToWorld(singleStartPos.x, singleStartPos.y);
+      const strokes = activeStrokes();
+      const hit = findNearestStroke(strokes, wPt.x, wPt.y, Math.max(8, Math.min(85, 26 / state.camera.zoom)));
+      if (!hit) {
+        state.inspectedArtist = null;
+      } else {
+        const artistStrokes = strokes.filter((s) => s.userId === hit.userId);
+        const myId = state.user ? state.user.uid : localStore.deviceId;
+        state.inspectedIsSelf = hit.userId === myId;
+        state.inspectedToolName = toolById(hit.toolId).displayName;
+        state.inspectedArtist = {
+          userId: hit.userId,
+          authorName: formatPublicArtistName(hit.authorName),
+          latestStrokeId: hit.id,
+          latestChunkId: hit.chunkId,
+          strokeCount: artistStrokes.length,
+          previewStrokes: artistStrokes.slice(-80),
+          focusCenterX: (hit.minX + hit.maxX) * 0.5,
+          focusCenterY: (hit.minY + hit.maxY) * 0.5
+        };
+      }
+      renderCanvas();
+      renderHUD();
+    }
+  }
+  multiTouchActive = false;
+  prevPinchDist = 0;
+  prevPinchCenter = null;
+  singleStartPos = null;
+  singleLastPos = null;
+}
+
+canvas.addEventListener("pointerup", handlePointerUp);
+canvas.addEventListener("pointercancel", handlePointerUp);
+
+canvas.addEventListener(
+  "wheel",
+  (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.14 : 0.88;
+    zoomAround(factor, e.clientX - viewW * 0.5, e.clientY - viewH * 0.5);
+  },
+  { passive: false }
+);
+
+// Minimap click-to-pan
+minimapCanvas.addEventListener("pointerdown", (e) => {
+  if (!state.minimapTransform) return;
+  const rect = minimapCanvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const { minX, minY, scale, offX, offY } = state.minimapTransform;
+  state.camera.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minX + (mx - offX) / scale));
+  state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minY + (my - offY) / scale));
+  scheduleViewportSave();
+  renderCanvas();
+  renderHUD();
+});
+
+// --- UI Rendering ---
+function renderHUD() {
+  const profile = activeProfile();
+  const rem = strokesRemaining();
+  const zoomPct = Math.round(state.camera.zoom * 100);
+  const sx = sectorCoord(state.camera.centerX);
+  const sy = sectorCoord(state.camera.centerY);
+
+  elAtlasLabel.textContent = `S(${sx},${sy}) · ${zoomPct}%`;
+  elSyncDot.classList.toggle("live", Boolean(state.user));
+  elZoomReadout.textContent = `${zoomPct}%`;
+
+  const exhausted = rem <= 0;
+  elQuotaBtn.classList.toggle("hidden", state.wallGazer);
+  elQuotaBtn.classList.toggle("quota-empty", exhausted);
+  elQuotaBtn.textContent = exhausted
+    ? `0/${MAX_STROKES_PER_HOUR} · ${formatCountdown(secondsUntilNextHour())}`
+    : `${rem}/${MAX_STROKES_PER_HOUR}`;
+
+  const myId = state.user ? state.user.uid : localStore.deviceId;
+  const hasMyStroke = activeStrokes().some((s) => s.userId === myId);
+  elUndoBtn.classList.toggle("hidden", state.wallGazer);
+  elUndoBtn.disabled = !hasMyStroke;
+
+  elGazerBtn.classList.toggle("gazer-active", state.wallGazer);
+  elSignInBtn.classList.toggle("hidden", Boolean(state.user));
+
+  // Cursor classes
+  const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+  canvas.classList.toggle("mode-pan", effectiveMode === "pan");
+  canvas.classList.toggle("mode-zoom", effectiveMode === "zoom");
+
+  // Minimap visibility
+  minimapCard.classList.toggle("hidden", !state.showMinimap);
+  elMinimapToggle.classList.toggle("map-active", state.showMinimap);
+
+  // Unlock celebration banner
+  if (state.newlyUnlockedTool) {
+    elUnlockBanner.classList.remove("hidden");
+    elUnlockBanner.innerHTML = `
+      <span>Unlocked <strong>${escapeHtml(state.newlyUnlockedTool.displayName)}</strong>!</span>
+      <button class="banner-action" id="btn-equip-unlocked">Equip</button>
+      <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
+    `;
+    document.getElementById("btn-equip-unlocked").onclick = () => {
+      selectTool(state.newlyUnlockedTool);
+      state.newlyUnlockedTool = null;
+      renderHUD();
+    };
+    document.getElementById("btn-dismiss-unlocked").onclick = () => {
+      state.newlyUnlockedTool = null;
+      renderHUD();
+    };
+  } else {
+    elUnlockBanner.classList.add("hidden");
+  }
+
+  // Contextual status banner
+  const bannerText = state.notice || (
+    state.wallGazer
+      ? "Wall Gazer active · Tap any drawing to inspect its artist"
+      : exhausted
+        ? `Hourly limit reached (30/30). Explore freely while strokes recharge in ${formatCountdown(secondsUntilNextHour())}.`
+        : null
+  );
+  if (bannerText) {
+    elBanner.textContent = bannerText;
+    elBanner.classList.remove("hidden");
+    elBanner.classList.toggle("gold", exhausted);
+  } else {
+    elBanner.classList.add("hidden");
+  }
+
+  // On-Canvas Stroke Inspector
+  if (state.inspectedArtist) {
+    const t = state.inspectedArtist;
+    const sec = parseSector(t.latestChunkId);
+    const secLabel = sec ? `S(${sec[0]},${sec[1]})` : t.latestChunkId;
+    const title = state.inspectedIsSelf ? `Your Drawing (${t.authorName})` : `Artist: ${t.authorName}`;
+    const sub = [state.inspectedToolName, `${t.strokeCount} stroke${t.strokeCount === 1 ? "" : "s"}`, secLabel]
+      .filter(Boolean)
+      .join(" · ");
+    elInspector.classList.remove("hidden");
+    elInspector.innerHTML = `
+      <div class="inspector-head">
+        <div>
+          <div class="inspector-title">${escapeHtml(title)}</div>
+          <div class="inspector-sub">${escapeHtml(sub)}</div>
+        </div>
+        <button class="minimap-close" id="btn-close-inspector" aria-label="Close inspector">✕</button>
+      </div>
+      ${!state.inspectedIsSelf && state.user ? `
+        <div class="inspector-actions">
+          <button class="btn outline-terracotta" id="btn-inspector-report">Report</button>
+          <button class="btn" id="btn-inspector-block">Block</button>
+        </div>
+      ` : ""}
+    `;
+    document.getElementById("btn-close-inspector").onclick = () => {
+      state.inspectedArtist = null;
+      renderCanvas();
+      renderHUD();
+    };
+    if (!state.inspectedIsSelf && state.user) {
+      document.getElementById("btn-inspector-report").onclick = () => {
+        state.reportTarget = t;
+        openModal("report");
+      };
+      document.getElementById("btn-inspector-block").onclick = () => blockArtist(t.userId, t.authorName);
+    }
+  } else {
+    elInspector.classList.add("hidden");
+  }
+
+  // Bottom dock vs Wall Gazer bar
+  elGazerBar.classList.toggle("hidden", !state.wallGazer);
+  elDock.classList.toggle("hidden", state.wallGazer);
+  elPigmentDrawer.classList.toggle("hidden", state.wallGazer || !state.showPigments);
+  elPigmentToggle.classList.toggle("open", state.showPigments);
+  elPigmentDot.style.background = argbToRgba(state.selectedColor, 1);
+
+  // Mode buttons
+  document.querySelectorAll("[data-mode]").forEach((btn) => {
+    btn.classList.toggle("selected", btn.dataset.mode === state.mode);
+  });
+
+  // Tip slider bounds
+  elTipSlider.min = String(state.selectedTool.minWidth);
+  elTipSlider.max = String(state.selectedTool.maxWidth);
+  elTipSlider.step = "0.2";
+  elTipSlider.value = String(state.strokeWidth);
+  elTipLabel.textContent = `TIP ${Math.round(state.strokeWidth)}pt`;
+
+  // Pigment swatches
+  elSwatchRow.innerHTML = ATELIER_PIGMENTS.map(
+    (p) => `<button class="swatch-btn ${p.argb === state.selectedColor ? "selected" : ""}" style="background:${p.hex}" data-color="${p.argb}" title="${p.name}" aria-label="${p.name}"></button>`
+  ).join("");
+  elSwatchRow.querySelectorAll(".swatch-btn").forEach((btn) => {
+    btn.onclick = () => selectColor(Number(btn.dataset.color));
+  });
+
+  // Tool chips
+  elToolRow.innerHTML = DRAWING_TOOLS.map((tool) => {
+    const unlocked = isToolUnlocked(tool, profile.totalStrokes, profile.activeDays);
+    const selected = state.selectedTool.id === tool.id && state.mode === "draw";
+    return `<button class="tool-chip ${selected ? "selected" : ""} ${unlocked ? "" : "locked"}" data-tool="${tool.id}">
+      ${unlocked ? "" : "🔒 "}${escapeHtml(tool.shortName)}
+    </button>`;
+  }).join("");
+  elToolRow.querySelectorAll(".tool-chip").forEach((btn) => {
+    btn.onclick = () => selectTool(toolById(btn.dataset.tool));
+  });
+}
+
+function selectTool(tool) {
+  const p = activeProfile();
+  if (!isToolUnlocked(tool, p.totalStrokes, p.activeDays)) {
+    showNotice(`Unlock ${tool.displayName} with ${tool.requiredStrokes} strokes or ${tool.requiredDays} active days.`);
+    return;
+  }
+  state.selectedTool = tool;
+  state.strokeWidth = tool.defaultWidth;
+  state.mode = "draw";
+  if (state.user && state.cloudProfile) {
+    cloud.syncPreferences(state.user.uid, { selectedTool: tool.id }).catch(() => {});
+  } else {
+    localStore.profile.selectedTool = tool.id;
+    saveLocalStore(localStore);
+  }
+  renderHUD();
+}
+
+function selectColor(argb) {
+  state.selectedColor = argb;
+  state.mode = "draw";
+  if (state.user && state.cloudProfile) {
+    cloud.syncPreferences(state.user.uid, { selectedColor: argb }).catch(() => {});
+  } else {
+    localStore.profile.selectedColor = argb;
+    saveLocalStore(localStore);
+  }
+  renderHUD();
+}
+
+async function blockArtist(targetUid, displayName) {
+  if (!state.user || !state.cloudProfile) return;
+  const next = Array.from(new Set([...(state.cloudProfile.blockedUserIds || []), targetUid]));
+  try {
+    await cloud.updateSafety(state.user.uid, { blockedUserIds: next });
+    state.inspectedArtist = null;
+    showNotice(`Blocked ${formatPublicArtistName(displayName)} — their drawings are now hidden.`);
+    if (state.activeModal === "safety") renderModal();
+  } catch (err) {
+    showNotice(err?.message || "Unable to block artist.");
+  }
+}
+
+async function unblockArtist(targetUid) {
+  if (!state.user || !state.cloudProfile) return;
+  const next = (state.cloudProfile.blockedUserIds || []).filter((id) => id !== targetUid);
+  try {
+    await cloud.updateSafety(state.user.uid, { blockedUserIds: next });
+    showNotice("Artist unblocked — their strokes are visible again.");
+    if (state.activeModal === "safety") renderModal();
+  } catch (err) {
+    showNotice(err?.message || "Unable to unblock artist.");
+  }
+}
+
+function computeOtherArtists() {
+  if (!state.user) return [];
+  const currentChunk = chunkIdFor(state.camera.centerX, state.camera.centerY);
+  const grouped = new Map();
+  for (const s of activeStrokes()) {
+    if (!s.userId || s.userId === state.user.uid) continue;
+    if (!grouped.has(s.userId)) grouped.set(s.userId, []);
+    grouped.get(s.userId).push(s);
+  }
+  return Array.from(grouped.entries())
+    .map(([uid, list]) => {
+      const latest = list[list.length - 1];
+      return {
+        userId: uid,
+        authorName: formatPublicArtistName(latest.authorName),
+        latestStrokeId: latest.id,
+        latestChunkId: latest.chunkId,
+        strokeCount: list.length,
+        isInCurrentSector: list.some((s) => s.chunkId === currentChunk),
+        previewStrokes: list.slice(-80),
+        focusCenterX: (latest.minX + latest.maxX) * 0.5,
+        focusCenterY: (latest.minY + latest.maxY) * 0.5
+      };
+    })
+    .sort((a, b) => Number(b.isInCurrentSector) - Number(a.isInCurrentSector) || b.strokeCount - a.strokeCount);
+}
+
+// --- Modals ---
+function openModal(name) {
+  state.activeModal = name;
+  renderModal();
+}
+
+function closeModal() {
+  state.activeModal = null;
+  modalRoot.innerHTML = "";
+}
+
+function renderModal() {
+  if (!state.activeModal) {
+    modalRoot.innerHTML = "";
+    return;
+  }
+
+  const profile = activeProfile();
+  let inner = "";
+
+  if (state.activeModal === "studio") {
+    const cookieTag = localStore.deviceId.replace(/^web_/, "").slice(0, 6).toUpperCase();
+    const unpublishedCount = localStore.strokes.filter((s) => !localStore.publishedIds.includes(s.id)).length;
+    const unlockedCount = DRAWING_TOOLS.filter((t) => isToolUnlocked(t, profile.totalStrokes, profile.activeDays)).length;
+
+    inner = `
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title">Artist Studio</h2>
+          <p class="sheet-subtitle">${escapeHtml(profile.artistName)}${state.user ? "" : ` · Cookie #${cookieTag}`}</p>
+        </div>
+        <span class="badge ${state.user ? "sage" : "ochre"}">${state.user ? "Cloud Sync Active" : "On-Device"}</span>
+      </div>
+
+      ${!state.user ? `
+        <div class="sync-card">
+          <h3>Join the Live Shared Wall (Optional)</h3>
+          <p>${
+            unpublishedCount > 0
+              ? `You have ${unpublishedCount} local stroke(s) saved in this browser. Sign in with Google anytime to sync them with the live shared wall.`
+              : "Your strokes, 30/hr quota, and tool unlocks are saved right in this browser. Sign in with Google anytime to draw live with Android & Web artists."
+          }</p>
+          <button class="btn light full" id="modal-google-signin">Sign in with Google</button>
+        </div>
+      ` : ""}
+
+      <div class="metric-grid">
+        <div class="metric-card">
+          <span class="metric-label">Hourly Quota</span>
+          <span class="metric-value" style="color:var(--terracotta)">${strokesRemaining()}/${MAX_STROKES_PER_HOUR}</span>
+          <span class="metric-foot">Resets ${formatCountdown(secondsUntilNextHour())}</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">Logged Strokes</span>
+          <span class="metric-value">${profile.totalStrokes}</span>
+          <span class="metric-foot">${unlockedCount}/${DRAWING_TOOLS.length} tools</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">Daily Streak</span>
+          <span class="metric-value" style="color:var(--ochre)">${profile.currentStreak}d</span>
+          <span class="metric-foot">Best: ${profile.longestStreak}d</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">Active Days</span>
+          <span class="metric-value" style="color:var(--sage)">${profile.activeDays}</span>
+          <span class="metric-foot">${state.user ? "Synced across devices" : "Saved in browser"}</span>
+        </div>
+      </div>
+
+      <div class="handle-row">
+        <input class="text-input" id="artist-handle-input" maxlength="40" value="${escapeHtml(profile.artistName)}" placeholder="Artist Signature" />
+        <button class="btn primary" id="btn-save-handle">Save</button>
+      </div>
+
+      <div>
+        <h3 style="margin:0 0 4px;font-size:17px;">Medium Mastery</h3>
+        <p class="sheet-subtitle" style="margin-bottom:10px;">Keep sketching daily to unlock richer surfaces and pigments.</p>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          ${DRAWING_TOOLS.map((tool) => {
+            const unlocked = isToolUnlocked(tool, profile.totalStrokes, profile.activeDays);
+            const prog = Math.round(toolProgress(tool, profile.totalStrokes, profile.activeDays) * 100);
+            const eq = state.selectedTool.id === tool.id;
+            return `
+              <div class="medium-card ${eq ? "equipped" : ""} ${unlocked ? "" : "locked"}" data-studio-tool="${tool.id}">
+                <div class="medium-top">
+                  <div>
+                    <div class="medium-name">${unlocked ? "" : "🔒 "}${escapeHtml(tool.displayName)} ${eq ? '<span class="badge ochre" style="margin-left:4px;">EQUIPPED</span>' : ""}</div>
+                    <div class="medium-desc">${escapeHtml(tool.subtitle)}</div>
+                  </div>
+                  <span style="font-size:13px;font-weight:700;color:${unlocked ? "var(--sage)" : "var(--muted)"}">${unlocked ? "✓" : `${prog}%`}</span>
+                </div>
+                ${!unlocked ? `
+                  <div class="progress-track"><div class="progress-fill" style="width:${prog}%"></div></div>
+                  <div style="font-size:11px;color:var(--muted);">Unlock: ${tool.requiredStrokes} strokes or ${tool.requiredDays} active days</div>
+                ` : ""}
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+
+      <div class="divider"></div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${state.user ? `<button class="btn outline-terracotta full" id="btn-open-safety">Report Artwork &amp; Block Artists${(profile.blockedUserIds || []).length ? ` (${profile.blockedUserIds.length} blocked)` : ""}</button>` : ""}
+        <a class="btn full" href="./privacy-policy.html" target="_blank" rel="noopener">Privacy Policy</a>
+        <a class="btn full" href="./child-safety.html" target="_blank" rel="noopener">Child Safety Standards</a>
+        ${state.user ? `
+          <button class="btn full" id="btn-sign-out">Sign Out</button>
+          <button class="btn danger full" id="btn-delete-account">Delete Account &amp; Data</button>
+        ` : `
+          <button class="btn danger full" id="btn-clear-local">Clear Browser Cookie &amp; Local Strokes</button>
+        `}
+        <button class="btn primary full" id="btn-close-modal">Close</button>
+      </div>
+    `;
+  } else if (state.activeModal === "atlas") {
+    const strokes = activeStrokes();
+    const sectorsMap = new Map();
+    for (const s of strokes) {
+      const key = s.chunkId || "c_0_0";
+      if (!sectorsMap.has(key)) sectorsMap.set(key, { chunkId: key, count: 0, artists: new Set() });
+      const rec = sectorsMap.get(key);
+      rec.count += 1;
+      rec.artists.add(s.userId);
+    }
+    const sectors = Array.from(sectorsMap.values()).sort((a, b) => b.count - a.count);
+    const sx = sectorCoord(state.camera.centerX);
+    const sy = sectorCoord(state.camera.centerY);
+
+    inner = `
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title">Wall Atlas</h2>
+          <p class="sheet-subtitle">The canvas expands infinitely as artists draw across sectors.</p>
+        </div>
+        <button class="minimap-close" id="btn-close-modal">✕</button>
+      </div>
+      <div class="sync-card" style="flex-direction:row;align-items:center;justify-content:space-between;">
+        <div>
+          <div style="font-size:12px;font-weight:700;color:var(--ochre-soft);">SECTOR (${sx}, ${sy})</div>
+          <div style="font-size:12px;opacity:0.8;">X ${Math.round(state.camera.centerX)} · Y ${Math.round(state.camera.centerY)} · ${Math.round(state.camera.zoom * 100)}%</div>
+        </div>
+        <span class="badge" style="background:rgba(255,255,255,0.14);color:#FFF;">${strokes.length} strokes</span>
+      </div>
+      <div class="btn-row">
+        <button class="btn" id="atlas-origin">Origin</button>
+        <button class="btn" id="atlas-mine">Mine</button>
+        <button class="btn" id="atlas-fit">Fit All</button>
+      </div>
+      ${state.user ? `<button class="btn outline-terracotta full" id="atlas-safety">Report Artwork &amp; Block Artists</button>` : ""}
+      <h3 style="margin:4px 0 0;font-size:16px;">Active Sectors</h3>
+      ${sectors.length === 0
+        ? `<div class="metric-card"><span class="metric-foot">No sectors etched yet. Make the first mark on Sector (0, 0).</span></div>`
+        : sectors.map((sec) => {
+            const p = parseSector(sec.chunkId) || [0, 0];
+            return `
+              <div class="sector-card" data-jump-sector="${p[0]},${p[1]}">
+                <div>
+                  <div class="medium-name">Sector (${p[0]}, ${p[1]})</div>
+                  <div class="medium-desc">${sec.count} stroke${sec.count === 1 ? "" : "s"} · ${sec.artists.size} artist${sec.artists.size === 1 ? "" : "s"}</div>
+                </div>
+                <span style="font-size:12px;font-weight:700;color:var(--terracotta);">WARP →</span>
+              </div>
+            `;
+          }).join("")}
+    `;
+  } else if (state.activeModal === "safety") {
+    const artists = computeOtherArtists();
+    const blocked = profile.blockedUserIds || [];
+    inner = `
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title">Wall Safety &amp; Moderation</h2>
+          <p class="sheet-subtitle">Preview each artist's drawings, locate them on the wall, or tap any drawing in Pan / Wall Gazer mode to inspect, report, or block.</p>
+        </div>
+        <button class="minimap-close" id="btn-close-modal">✕</button>
+      </div>
+      <h3 style="margin:0;font-size:15px;">Artists on the Wall</h3>
+      ${artists.length === 0
+        ? `<div class="metric-card"><span class="metric-foot">No drawings from other artists are currently on the wall.</span></div>`
+        : artists.map((entry) => {
+            const sec = parseSector(entry.latestChunkId);
+            const secLabel = sec ? `Sector (${sec[0]}, ${sec[1]})` : entry.latestChunkId;
+            return `
+              <div class="artist-card">
+                <div class="artist-top">
+                  <canvas class="artist-thumb" data-thumb-uid="${escapeHtml(entry.userId)}"></canvas>
+                  <div style="flex:1;">
+                    <div class="medium-name">${escapeHtml(entry.authorName)} ${entry.isInCurrentSector ? '<span class="badge sage" style="margin-left:4px;">NEARBY</span>' : ""}</div>
+                    <div class="medium-desc">${entry.strokeCount} stroke${entry.strokeCount === 1 ? "" : "s"} · ${escapeHtml(secLabel)}</div>
+                    <button class="locate-link" data-locate-uid="${escapeHtml(entry.userId)}">Locate on Wall →</button>
+                  </div>
+                </div>
+                <div class="btn-row">
+                  <button class="btn outline-terracotta" data-report-uid="${escapeHtml(entry.userId)}">Report</button>
+                  <button class="btn" data-block-uid="${escapeHtml(entry.userId)}" data-block-name="${escapeHtml(entry.authorName)}">Block</button>
+                </div>
+              </div>
+            `;
+          }).join("")}
+      <div class="divider"></div>
+      <h3 style="margin:0;font-size:15px;">Blocked Artists (${blocked.length})</h3>
+      ${blocked.length === 0
+        ? `<p class="sheet-subtitle">You haven't blocked any artists.</p>`
+        : blocked.map((uid) => `
+            <div class="sector-card" style="cursor:default;">
+              <span style="font-size:13px;">Blocked Artist (${escapeHtml(uid.slice(0, 8))}…)</span>
+              <button class="locate-link" data-unblock-uid="${escapeHtml(uid)}">Unblock</button>
+            </div>
+          `).join("")}
+    `;
+  } else if (state.activeModal === "guidelines") {
+    inner = `
+      <div class="sheet-handle"></div>
+      <h2 class="sheet-title">PubWall Community Guidelines</h2>
+      <p class="sheet-subtitle">PubWall is a shared public canvas. Before drawing live, please agree to keep the wall welcoming and safe:</p>
+      <ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.6;">
+        <li>Keep artwork PG-13 and respectful — no hate speech, harassment, slurs, or explicit imagery.</li>
+        <li>Share the space fairly — 30 strokes per hour keeps a friendly pace for every artist.</li>
+        <li>Report inappropriate drawings or block artists anytime from Wall Safety or by tapping any stroke in Pan / Wall Gazer mode.</li>
+      </ul>
+      <div class="btn-row">
+        <button class="btn" id="btn-guidelines-signout">Sign Out</button>
+        <button class="btn primary" id="btn-guidelines-accept">I Agree — Enter Wall</button>
+      </div>
+    `;
+  } else if (state.activeModal === "report" && state.reportTarget) {
+    const t = state.reportTarget;
+    inner = `
+      <div class="sheet-handle"></div>
+      <h2 class="sheet-title">Report Artwork · ${escapeHtml(t.authorName)}</h2>
+      <label style="font-size:13px;font-weight:600;">Reason</label>
+      <select class="text-input" id="report-reason-select">
+        <option value="spam_or_vandalism">Spam or vandalism</option>
+        <option value="hate_or_harassment">Hate speech or harassment</option>
+        <option value="explicit_content">Explicit or adult imagery</option>
+        <option value="other">Other guideline violation</option>
+      </select>
+      <textarea class="text-input" id="report-details-input" rows="3" maxlength="300" placeholder="Optional details (max 300 chars)"></textarea>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
+        <input type="checkbox" id="report-also-block" checked /> Also block this artist &amp; hide their strokes
+      </label>
+      <div class="btn-row">
+        <button class="btn" id="btn-close-modal">Cancel</button>
+        <button class="btn terracotta" id="btn-submit-report">Submit Report</button>
+      </div>
+    `;
+  } else if (state.activeModal === "clear") {
+    inner = `
+      <div class="sheet-handle"></div>
+      <h2 class="sheet-title">Clear Local Browser Data?</h2>
+      <p class="sheet-subtitle">This erases your browser cookie ID, saved local strokes, hourly quota counter, and local tool progression. It does not affect any signed-in cloud account.</p>
+      <div class="btn-row">
+        <button class="btn" id="btn-close-modal">Cancel</button>
+        <button class="btn terracotta" id="btn-confirm-clear">Clear Local Data</button>
+      </div>
+    `;
+  } else if (state.activeModal === "delete") {
+    inner = `
+      <div class="sheet-handle"></div>
+      <h2 class="sheet-title">Delete PubWall Account?</h2>
+      <p class="sheet-subtitle">This permanently deletes your artist profile, daily streak, all strokes you etched on the live wall, submitted reports, and your sign-in account.</p>
+      <div class="btn-row">
+        <button class="btn" id="btn-close-modal">Cancel</button>
+        <button class="btn terracotta" id="btn-confirm-delete">Delete Permanently</button>
+      </div>
+    `;
+  }
+
+  modalRoot.innerHTML = `<div class="modal-backdrop" id="modal-backdrop"><div class="sheet" id="modal-sheet">${inner}</div></div>`;
+
+  const backdrop = document.getElementById("modal-backdrop");
+  backdrop.onclick = (e) => {
+    if (e.target === backdrop && state.activeModal !== "guidelines") closeModal();
+  };
+  const closeBtn = document.getElementById("btn-close-modal");
+  if (closeBtn) closeBtn.onclick = closeModal;
+
+  // Bind modal-specific handlers
+  if (state.activeModal === "studio") {
+    const signBtn = document.getElementById("modal-google-signin");
+    if (signBtn) signBtn.onclick = () => { closeModal(); triggerGoogleSignIn(); };
+
+    document.getElementById("btn-save-handle").onclick = () => {
+      const val = document.getElementById("artist-handle-input").value.trim().slice(0, 40);
+      if (!val) return;
+      if (state.user && state.cloudProfile) {
+        cloud.syncPreferences(state.user.uid, { artistName: val }).then(() => {
+          showNotice(`Artist signature saved as "${val}".`);
+        }).catch((e) => showNotice(e?.message || "Failed to update signature."));
+      } else {
+        localStore.profile.artistName = val;
+        saveLocalStore(localStore);
+        showNotice(`Artist signature saved as "${val}".`);
+      }
+      renderModal();
+    };
+
+    modalRoot.querySelectorAll("[data-studio-tool]").forEach((card) => {
+      card.onclick = () => {
+        const tool = toolById(card.dataset.studioTool);
+        if (isToolUnlocked(tool, profile.totalStrokes, profile.activeDays)) {
+          selectTool(tool);
+          closeModal();
+        }
+      };
+    });
+
+    const safetyBtn = document.getElementById("btn-open-safety");
+    if (safetyBtn) safetyBtn.onclick = () => openModal("safety");
+
+    const signOutBtn = document.getElementById("btn-sign-out");
+    if (signOutBtn) signOutBtn.onclick = async () => {
+      closeModal();
+      await cloud.signOut();
+      state.user = null;
+      state.cloudProfile = null;
+      state.cloudStrokes = [];
+      state.inspectedArtist = null;
+      renderCanvas();
+      renderHUD();
+      showNotice("Signed out. Switched back to on-device browser mode.");
+    };
+
+    const clearBtn = document.getElementById("btn-clear-local");
+    if (clearBtn) clearBtn.onclick = () => openModal("clear");
+
+    const delBtn = document.getElementById("btn-delete-account");
+    if (delBtn) delBtn.onclick = () => openModal("delete");
+  } else if (state.activeModal === "atlas") {
+    document.getElementById("atlas-origin").onclick = () => {
+      state.camera = { centerX: 0, centerY: 0, zoom: 1 };
+      closeModal();
+      renderCanvas();
+      renderHUD();
+    };
+    document.getElementById("atlas-mine").onclick = () => {
+      const myId = state.user ? state.user.uid : localStore.deviceId;
+      const latest = [...activeStrokes()].reverse().find((s) => s.userId === myId);
+      if (latest) {
+        state.camera = { centerX: (latest.minX + latest.maxX) * 0.5, centerY: (latest.minY + latest.maxY) * 0.5, zoom: 1.25 };
+        renderCanvas();
+        renderHUD();
+      } else {
+        showNotice("You haven't etched a stroke on the wall yet.");
+      }
+      closeModal();
+    };
+    document.getElementById("atlas-fit").onclick = () => { closeModal(); fitActiveWall(); };
+    const safetyBtn = document.getElementById("atlas-safety");
+    if (safetyBtn) safetyBtn.onclick = () => openModal("safety");
+    modalRoot.querySelectorAll("[data-jump-sector]").forEach((el) => {
+      el.onclick = () => {
+        const [cx, cy] = el.dataset.jumpSector.split(",").map(Number);
+        state.camera = { centerX: (cx + 0.5) * WALL_SECTOR_SIZE, centerY: (cy + 0.5) * WALL_SECTOR_SIZE, zoom: 0.85 };
+        closeModal();
+        renderCanvas();
+        renderHUD();
+      };
+    });
+  } else if (state.activeModal === "safety") {
+    const artists = computeOtherArtists();
+    const byId = new Map(artists.map((a) => [a.userId, a]));
+    modalRoot.querySelectorAll("[data-thumb-uid]").forEach((thumb) => {
+      const entry = byId.get(thumb.dataset.thumbUid);
+      if (entry) {
+        drawArtistThumbnail(thumb, entry.previewStrokes);
+        thumb.onclick = () => locateArtist(entry);
+      }
+    });
+    modalRoot.querySelectorAll("[data-locate-uid]").forEach((btn) => {
+      btn.onclick = () => {
+        const entry = byId.get(btn.dataset.locateUid);
+        if (entry) locateArtist(entry);
+      };
+    });
+    modalRoot.querySelectorAll("[data-report-uid]").forEach((btn) => {
+      btn.onclick = () => {
+        state.reportTarget = byId.get(btn.dataset.reportUid) || null;
+        if (state.reportTarget) openModal("report");
+      };
+    });
+    modalRoot.querySelectorAll("[data-block-uid]").forEach((btn) => {
+      btn.onclick = () => blockArtist(btn.dataset.blockUid, btn.dataset.blockName);
+    });
+    modalRoot.querySelectorAll("[data-unblock-uid]").forEach((btn) => {
+      btn.onclick = () => unblockArtist(btn.dataset.unblockUid);
+    });
+  } else if (state.activeModal === "guidelines") {
+    document.getElementById("btn-guidelines-accept").onclick = async () => {
+      if (state.user) {
+        await cloud.updateSafety(state.user.uid, { guidelinesAccepted: true });
+      }
+      closeModal();
+      syncUnpublishedLocalStrokes();
+    };
+    document.getElementById("btn-guidelines-signout").onclick = async () => {
+      closeModal();
+      await cloud.signOut();
+      state.user = null;
+      state.cloudProfile = null;
+      state.cloudStrokes = [];
+      renderCanvas();
+      renderHUD();
+    };
+  } else if (state.activeModal === "report" && state.reportTarget) {
+    document.getElementById("btn-submit-report").onclick = async () => {
+      const reason = document.getElementById("report-reason-select").value;
+      const details = document.getElementById("report-details-input").value;
+      const alsoBlock = document.getElementById("report-also-block").checked;
+      const target = state.reportTarget;
+      closeModal();
+      try {
+        await cloud.submitReport(state.user.uid, target, reason, details);
+        if (alsoBlock) {
+          await blockArtist(target.userId, target.authorName);
+        } else {
+          showNotice("Report submitted for moderation review. Thank you.");
+        }
+      } catch (err) {
+        showNotice(err?.message || "Unable to submit report.");
+      }
+    };
+  } else if (state.activeModal === "clear") {
+    document.getElementById("btn-confirm-clear").onclick = () => {
+      localStore.deviceId = generateDeviceId();
+      localStore.strokes = [];
+      localStore.publishedIds = [];
+      localStore.profile = {
+        ...localStore.profile,
+        userId: localStore.deviceId,
+        artistName: "Local Artist",
+        totalStrokes: 0,
+        activeDays: 0,
+        currentStreak: 0,
+        longestStreak: 0,
+        lastActiveDay: "",
+        hourBucket: 0,
+        strokesThisHour: 0,
+        selectedTool: "graphite_pencil",
+        selectedColor: ATELIER_PIGMENTS[0].argb,
+        lastViewportX: 0,
+        lastViewportY: 0,
+        lastViewportZoom: 1
+      };
+      saveLocalStore(localStore);
+      state.selectedTool = toolById("graphite_pencil");
+      state.selectedColor = ATELIER_PIGMENTS[0].argb;
+      state.strokeWidth = state.selectedTool.defaultWidth;
+      state.camera = { centerX: 0, centerY: 0, zoom: 1 };
+      state.inspectedArtist = null;
+      state.newlyUnlockedTool = null;
+      closeModal();
+      renderCanvas();
+      renderHUD();
+      showNotice("Cleared local browser cookie & saved strokes.");
+    };
+  } else if (state.activeModal === "delete") {
+    document.getElementById("btn-confirm-delete").onclick = async () => {
+      closeModal();
+      try {
+        await cloud.deleteAccountAndData(state.user.uid);
+        state.user = null;
+        state.cloudProfile = null;
+        state.cloudStrokes = [];
+        state.inspectedArtist = null;
+        renderCanvas();
+        renderHUD();
+        showNotice("Account and cloud artwork permanently deleted.");
+      } catch (err) {
+        showNotice(err?.message || "Please sign in again before deleting your account.");
+      }
+    };
+  }
+}
+
+function locateArtist(entry) {
+  closeModal();
+  state.mode = "pan";
+  state.camera = { centerX: entry.focusCenterX, centerY: entry.focusCenterY, zoom: 1.25 };
+  state.inspectedIsSelf = false;
+  state.inspectedToolName = entry.previewStrokes.length ? toolById(entry.previewStrokes[entry.previewStrokes.length - 1].toolId).displayName : "";
+  state.inspectedArtist = entry;
+  renderCanvas();
+  renderHUD();
+}
+
+// --- Optional Cloud Sign-In & Sync ---
+async function triggerGoogleSignIn() {
+  if (!cloud.configured) {
+    showNotice("Local cookie mode active. Add your Firebase Web config in docs/firebase-web-config.js to enable live Google Sign-In sync.");
+    return;
+  }
+  try {
+    await cloud.signInWithGoogle();
+  } catch (err) {
+    if (err?.code !== "auth/popup-closed-by-user") {
+      showNotice(err?.message || "Google Sign-In failed.");
+    }
+  }
+}
+
+async function syncUnpublishedLocalStrokes() {
+  if (!state.user || !state.cloudProfile || !state.cloudProfile.guidelinesAccepted) return;
+  const pending = localStore.strokes.filter((s) => !localStore.publishedIds.includes(s.id));
+  if (!pending.length) return;
+
+  let synced = 0;
+  let runningProfile = { ...state.cloudProfile };
+  for (const s of pending) {
+    const bucket = currentHourBucket();
+    const used = runningProfile.hourBucket === bucket ? Number(runningProfile.strokesThisHour || 0) : 0;
+    if (used >= MAX_STROKES_PER_HOUR) break;
+    try {
+      await cloud.commitStroke(state.user.uid, runningProfile, s, bucket, utcDateString(), yesterdayUtcDateString());
+      localStore.publishedIds.push(s.id);
+      synced += 1;
+      runningProfile.hourBucket = bucket;
+      runningProfile.strokesThisHour = used + 1;
+      runningProfile.totalStrokes = Number(runningProfile.totalStrokes || 0) + 1;
+    } catch {
+      break;
+    }
+  }
+  if (synced > 0) {
+    saveLocalStore(localStore);
+    showNotice(`Synced ${synced} local stroke${synced === 1 ? "" : "s"} to the live wall!`);
+  }
+}
+
+async function initOptionalFirebase() {
+  if (!cloud.configured) return;
+  try {
+    await cloud.init(async (user) => {
+      state.user = user;
+      if (!user) {
+        cloud.detachListeners();
+        state.cloudProfile = null;
+        state.cloudStrokes = [];
+        renderCanvas();
+        renderHUD();
+        return;
+      }
+      await cloud.ensureProfile(user);
+      let hydrated = false;
+      cloud.subscribe(
+        user.uid,
+        (profile) => {
+          state.cloudProfile = profile;
+          if (!hydrated) {
+            hydrated = true;
+            state.selectedTool = toolById(profile.selectedTool);
+            state.selectedColor = Number(profile.selectedColor || ATELIER_PIGMENTS[0].argb);
+            state.strokeWidth = state.selectedTool.defaultWidth;
+            state.camera = {
+              centerX: Number(profile.lastViewportX || 0),
+              centerY: Number(profile.lastViewportY || 0),
+              zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(profile.lastViewportZoom || 1)))
+            };
+            if (!profile.guidelinesAccepted) {
+              openModal("guidelines");
+            } else {
+              syncUnpublishedLocalStrokes();
+            }
+          }
+          renderCanvas();
+          renderHUD();
+        },
+        (strokes) => {
+          state.cloudStrokes = strokes;
+          renderCanvas();
+          renderHUD();
+        },
+        (err) => {
+          showNotice(err?.message || "Unable to sync live wall.");
+        }
+      );
+    });
+  } catch (err) {
+    console.warn("Firebase Web optional init skipped:", err);
+  }
+}
+
+// --- Static Control Wiring ---
+elStudioBtn.onclick = () => openModal("studio");
+elQuotaBtn.onclick = () => openModal("studio");
+elAtlasBtn.onclick = () => openModal("atlas");
+elUndoBtn.onclick = undoLastStroke;
+elSignInBtn.onclick = triggerGoogleSignIn;
+elGazerBtn.onclick = () => {
+  state.wallGazer = !state.wallGazer;
+  if (state.wallGazer) {
+    state.draftPoints = [];
+    state.showPigments = false;
+    state.mode = "pan";
+  } else {
+    state.mode = "draw";
+  }
+  renderCanvas();
+  renderHUD();
+};
+document.getElementById("btn-exit-gazer").onclick = () => {
+  state.wallGazer = false;
+  state.mode = "draw";
+  renderHUD();
+};
+document.getElementById("btn-zoom-in").onclick = () => zoomAround(1.35);
+document.getElementById("btn-zoom-out").onclick = () => zoomAround(0.74);
+elZoomReadout.onclick = () => {
+  state.camera.zoom = 1;
+  scheduleViewportSave();
+  renderCanvas();
+  renderHUD();
+};
+elMinimapToggle.onclick = () => {
+  state.showMinimap = !state.showMinimap;
+  renderCanvas();
+  renderHUD();
+};
+document.getElementById("minimap-close").onclick = () => {
+  state.showMinimap = false;
+  renderHUD();
+};
+document.getElementById("minimap-origin").onclick = () => {
+  state.camera = { centerX: 0, centerY: 0, zoom: 1 };
+  scheduleViewportSave();
+  renderCanvas();
+  renderHUD();
+};
+document.getElementById("minimap-fit").onclick = fitActiveWall;
+elPigmentToggle.onclick = () => {
+  state.showPigments = !state.showPigments;
+  renderHUD();
+};
+elTipSlider.oninput = (e) => {
+  state.strokeWidth = Number(e.target.value);
+  elTipLabel.textContent = `TIP ${Math.round(state.strokeWidth)}pt`;
+};
+document.querySelectorAll("[data-mode]").forEach((btn) => {
+  btn.onclick = () => {
+    state.mode = btn.dataset.mode;
+    if (state.mode === "draw") state.inspectedArtist = null;
+    renderCanvas();
+    renderHUD();
+  };
+});
+
+window.addEventListener("resize", resizeCanvas);
+setInterval(() => {
+  renderHUD();
+}, 1000);
+
+resizeCanvas();
+renderHUD();
+initOptionalFirebase();
