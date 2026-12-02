@@ -58,6 +58,7 @@ import com.example.R
 import com.example.data.DrawingTool
 import com.example.data.LocalDeviceState
 import com.example.data.MAX_STROKES_PER_HOUR
+import com.example.data.PerformanceSettings
 import com.example.data.QuotaClock
 import com.example.ui.theme.EspressoInk
 import com.example.ui.theme.LimestoneBorder
@@ -79,6 +80,8 @@ fun LocalArtistStudioSheet(
     currentHourBucket: Long,
     secondsUntilQuotaReset: Int,
     isSigningIn: Boolean,
+    performanceSettings: PerformanceSettings,
+    onUpdatePerformanceSettings: (PerformanceSettings) -> Unit,
     onDismiss: () -> Unit,
     onSelectTool: (DrawingTool) -> Unit,
     onSaveArtistName: (String) -> Unit,
@@ -439,6 +442,14 @@ fun LocalArtistStudioSheet(
                         }
                     }
                 }
+            }
+
+            // Performance & Data Controls (Slow Connection Mode + Granular Toggles)
+            item {
+                PerformanceSettingsCard(
+                    settings = performanceSettings,
+                    onUpdateSettings = onUpdatePerformanceSettings
+                )
             }
 
             // Footer: Guidelines, Privacy Policy, Clear Local Device Data

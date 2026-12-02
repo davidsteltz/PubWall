@@ -399,3 +399,171 @@ test("Users can accept guidelines, block artists, submit isolated UGC reports, a
   await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).delete());
 });
 
+// 6. Saved Corners (/users/{userId}/bookmarks/{bookmarkId}) Owner Isolation & Validation
+test("Owner can create, list, and delete Saved Corners; cross-user, unauthenticated, and invalid writes fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const validBookmark = {
+    label: "Botanical Alcove",
+    x: 420.5,
+    y: -180.0,
+    zoom: 1.5,
+    chunkId: "c_0_-1",
+    createdAt: new Date(Date.now() - 1000),
+  };
+
+  // Owner create & list & get succeed
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_01").set(validBookmark)
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bookmarks").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_01").get()
+  );
+
+  // Unauthenticated and Bob cannot read, list, create, or delete Alice's bookmarks
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("bookmarks").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("bookmarks").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_01").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_02").set(validBookmark)
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_01").delete()
+  );
+
+  // Oversized label, shadow field, future timestamp, and updates MUST FAIL
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_long").set({
+      ...validBookmark,
+      label: "A".repeat(40),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_shadow").set({
+      ...validBookmark,
+      extra: true,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_future").set({
+      ...validBookmark,
+      createdAt: new Date(Date.now() + 60000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_01").update({
+      label: "Renamed",
+    })
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_01").delete()
+  );
+});
+
+// 7. Quiet Reactions (/wall_admires/{admireId}) Deterministic ID, Anti-Self-Admire & Public Counts
+test("Users can admire other artists' strokes once, read public counts, and un-admire; self/spoof/unauth writes fail", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).set(validProfilePayload(ALICE_UID));
+    await ctx.firestore().collection("users").doc(BOB_UID).set(validProfilePayload(BOB_UID));
+    await ctx.firestore().collection("wall_strokes").doc("bob_stroke_1").set(
+      validStrokePayload(BOB_UID, { authorName: "Bob Sketcher" })
+    );
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const admireId = `bob_stroke_1__${ALICE_UID}`;
+  const validAdmire = {
+    userId: ALICE_UID,
+    strokeId: "bob_stroke_1",
+    strokeAuthorId: BOB_UID,
+    visibility: "public",
+    createdAt: new Date(Date.now() - 1000),
+  };
+
+  // Alice admires Bob's stroke with deterministic ID
+  await assertSucceeds(
+    aliceDb.collection("wall_admires").doc(admireId).set(validAdmire)
+  );
+
+  // Public filtered read succeeds for unauthenticated Wall Gazer and signed-in users
+  await assertSucceeds(
+    unauthDb.collection("wall_admires").where("visibility", "==", "public").get()
+  );
+  await assertSucceeds(
+    bobDb.collection("wall_admires").where("visibility", "==", "public").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("wall_admires").where("userId", "==", ALICE_UID).get()
+  );
+
+  // Unfiltered list MUST FAIL (Query Trust Test)
+  await assertFails(unauthDb.collection("wall_admires").get());
+  await assertFails(bobDb.collection("wall_admires").get());
+
+  // Unauthenticated write MUST FAIL
+  await assertFails(
+    unauthDb.collection("wall_admires").doc("bob_stroke_1__anon").set({
+      ...validAdmire,
+      userId: "anon",
+    })
+  );
+
+  // Bob cannot admire his own stroke
+  await assertFails(
+    bobDb.collection("wall_admires").doc(`bob_stroke_1__${BOB_UID}`).set({
+      userId: BOB_UID,
+      strokeId: "bob_stroke_1",
+      strokeAuthorId: BOB_UID,
+      visibility: "public",
+      createdAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Wrong document ID (duplicate-bypass attempt) MUST FAIL
+  await assertFails(
+    aliceDb.collection("wall_admires").doc("custom_id_bypass").set(validAdmire)
+  );
+
+  // Spoofed strokeAuthorId or non-existent stroke MUST FAIL
+  await assertFails(
+    aliceDb.collection("wall_admires").doc(`missing_stroke__${ALICE_UID}`).set({
+      ...validAdmire,
+      strokeId: "missing_stroke",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("wall_admires").doc(`bob_stroke_1__${ALICE_UID}`).set({
+      ...validAdmire,
+      strokeAuthorId: "someone_else",
+    })
+  );
+
+  // Updates are forbidden; Bob cannot delete Alice's admire; Alice CAN delete her own admire
+  await assertFails(
+    aliceDb.collection("wall_admires").doc(admireId).update({ visibility: "private" })
+  );
+  await assertFails(
+    bobDb.collection("wall_admires").doc(admireId).delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection("wall_admires").doc(admireId).delete()
+  );
+});
+
+

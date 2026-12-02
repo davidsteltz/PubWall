@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -19,6 +21,7 @@ import com.example.ai.configureAppCheck
 import com.example.auth.attemptAutoSignIn
 import com.example.data.LocalDeviceWallStore
 import com.example.data.PendingTrialStroke
+import com.example.data.PerformanceSettings
 import com.example.ui.guest.GuestWallMode
 import com.example.ui.guest.GuestWallScreen
 import com.example.ui.theme.EtchWallTheme
@@ -27,21 +30,62 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 
+data class DeepLinkSpot(
+    val x: Float,
+    val y: Float,
+    val zoom: Float,
+    val token: Long = System.nanoTime()
+)
+
 class MainActivity : ComponentActivity() {
+    private var incomingDeepLinkSpot by mutableStateOf<DeepLinkSpot?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
+        parseSpotDeepLink(intent?.data)?.let { incomingDeepLinkSpot = it }
         enableEdgeToEdge()
         setContent {
             EtchWallTheme {
-                EtchWallApp()
+                EtchWallApp(
+                    deepLinkSpot = incomingDeepLinkSpot,
+                    onConsumeDeepLinkSpot = { consumed ->
+                        if (incomingDeepLinkSpot?.token == consumed.token) {
+                            incomingDeepLinkSpot = null
+                        }
+                    }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        parseSpotDeepLink(intent.data)?.let { incomingDeepLinkSpot = it }
+    }
+
+    companion object {
+        internal fun parseSpotDeepLink(uri: Uri?): DeepLinkSpot? {
+            if (uri == null) return null
+            val rawX = uri.getQueryParameter("x")?.toFloatOrNull() ?: return null
+            val rawY = uri.getQueryParameter("y")?.toFloatOrNull() ?: return null
+            val rawZ = uri.getQueryParameter("z")?.toFloatOrNull() ?: 1f
+            if (!rawX.isFinite() || !rawY.isFinite() || !rawZ.isFinite()) return null
+            return DeepLinkSpot(
+                x = rawX.coerceIn(-950_000f, 950_000f),
+                y = rawY.coerceIn(-950_000f, 950_000f),
+                zoom = rawZ.coerceIn(0.2f, 6.0f)
+            )
         }
     }
 }
 
 @Composable
-fun EtchWallApp() {
+fun EtchWallApp(
+    deepLinkSpot: DeepLinkSpot? = null,
+    onConsumeDeepLinkSpot: (DeepLinkSpot) -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -50,6 +94,12 @@ fun EtchWallApp() {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var pendingLocalStrokesToSync by remember { mutableStateOf<List<PendingTrialStroke>>(emptyList()) }
     var startSignedInGazerMode by remember { mutableStateOf(false) }
+    var performanceSettings by remember { mutableStateOf(localStore.loadPerformanceSettings()) }
+
+    val updatePerformanceSettings: (PerformanceSettings) -> Unit = { next ->
+        performanceSettings = next
+        localStore.savePerformanceSettings(next)
+    }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -89,6 +139,10 @@ fun EtchWallApp() {
         GuestWallScreen(
             localStore = localStore,
             initialMode = GuestWallMode.TRY_NOW,
+            performanceSettings = performanceSettings,
+            onUpdatePerformanceSettings = updatePerformanceSettings,
+            deepLinkSpot = deepLinkSpot,
+            onConsumeDeepLinkSpot = onConsumeDeepLinkSpot,
             onSignedInFromGuest = { inGazer ->
                 startSignedInGazerMode = inGazer
                 pendingLocalStrokesToSync = localStore.getUnpublishedStrokes()
@@ -101,6 +155,10 @@ fun EtchWallApp() {
                 currentUserId = user.uid,
                 initialDisplayName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(user.displayName),
                 initialWallGazerMode = startSignedInGazerMode,
+                performanceSettings = performanceSettings,
+                onUpdatePerformanceSettings = updatePerformanceSettings,
+                deepLinkSpot = deepLinkSpot,
+                onConsumeDeepLinkSpot = onConsumeDeepLinkSpot,
                 pendingTrialStrokes = pendingLocalStrokesToSync,
                 onTrialStrokesConsumed = { publishedIds ->
                     localStore.markStrokesPublished(publishedIds)

@@ -78,6 +78,30 @@ service cloud.firestore {
              (!('guidelinesAccepted' in data) || data.guidelinesAccepted is bool);
     }
 
+    function isValidSavedCorner(data) {
+      return data.label is string &&
+             data.label.size() >= 1 && data.label.size() <= 32 &&
+             data.x is number &&
+             data.x >= -1000000 && data.x <= 1000000 &&
+             data.y is number &&
+             data.y >= -1000000 && data.y <= 1000000 &&
+             data.zoom is number &&
+             data.zoom >= 0.15 && data.zoom <= 8.0 &&
+             data.chunkId is string &&
+             data.chunkId.size() >= 3 && data.chunkId.size() <= 32 &&
+             data.chunkId.matches('^c_-?[0-9]+_-?[0-9]+$');
+    }
+
+    function isValidWallAdmire(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.strokeId is string && isValidId(data.strokeId) &&
+             data.strokeAuthorId is string &&
+             data.strokeAuthorId.size() >= 1 && data.strokeAuthorId.size() <= 128 &&
+             data.strokeAuthorId != data.userId &&
+             data.visibility == 'public';
+    }
+
     function isValidReportReason(reason) {
       return reason in [
         'hate_or_harassment',
@@ -219,6 +243,27 @@ service cloud.firestore {
         );
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      // --- SUBCOLLECTION: /users/{userId}/bookmarks/{bookmarkId} ---
+      // Owner-isolated Saved Corners synced across devices
+      match /bookmarks/{bookmarkId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(bookmarkId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(bookmarkId) &&
+          request.auth.uid == userId &&
+          incoming().keys().hasAll(['label', 'x', 'y', 'zoom', 'chunkId', 'createdAt']) &&
+          incoming().keys().hasOnly(['label', 'x', 'y', 'zoom', 'chunkId', 'createdAt']) &&
+          incoming().createdAt is timestamp &&
+          incoming().createdAt <= request.time &&
+          isValidSavedCorner(incoming());
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(bookmarkId) && request.auth.uid == userId;
+      }
     }
 
     // --- COLLECTION: /wall_strokes/{strokeId} ---
@@ -257,6 +302,32 @@ service cloud.firestore {
       allow update: if false;
 
       allow delete: if isSignedIn() && isValidId(strokeId) && existing().userId == request.auth.uid;
+    }
+
+    // --- COLLECTION: /wall_admires/{admireId} ---
+    // Quiet appreciation reactions on public strokes. Deterministic ID {strokeId}__{userId} enforces 1 admire per user per stroke.
+    match /wall_admires/{admireId} {
+      allow get: if isValidId(admireId) &&
+        (existing().visibility == 'public' || (isSignedIn() && existing().userId == request.auth.uid));
+
+      allow list: if existing().visibility == 'public' ||
+        (isSignedIn() && existing().userId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+        isValidId(admireId) &&
+        incoming().keys().hasAll(['userId', 'strokeId', 'strokeAuthorId', 'visibility', 'createdAt']) &&
+        incoming().keys().hasOnly(['userId', 'strokeId', 'strokeAuthorId', 'visibility', 'createdAt']) &&
+        incoming().userId == request.auth.uid &&
+        admireId == incoming().strokeId + '__' + request.auth.uid &&
+        incoming().createdAt is timestamp &&
+        incoming().createdAt <= request.time &&
+        isValidWallAdmire(incoming()) &&
+        exists(/databases/$(database)/documents/wall_strokes/$(incoming().strokeId)) &&
+        get(/databases/$(database)/documents/wall_strokes/$(incoming().strokeId)).data.userId == incoming().strokeAuthorId;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(admireId) && existing().userId == request.auth.uid;
     }
 
     // --- COLLECTION: /wall_reports/{reportId} ---

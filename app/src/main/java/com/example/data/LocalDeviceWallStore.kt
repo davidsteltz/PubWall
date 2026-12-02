@@ -212,6 +212,94 @@ class LocalDeviceWallStore(context: Context) {
         prefs.edit().putBoolean(KEY_NAV_TIP_DISMISSED, true).apply()
     }
 
+    fun loadPerformanceSettings(): PerformanceSettings {
+        return PerformanceSettings(
+            liveWallStream = prefs.getBoolean(KEY_PERF_LIVE_WALL, true),
+            liveAdmiresStream = prefs.getBoolean(KEY_PERF_LIVE_ADMIRES, true),
+            animationsEnabled = prefs.getBoolean(KEY_PERF_ANIMATIONS, true),
+            richSurfaceGrain = prefs.getBoolean(KEY_PERF_RICH_GRAIN, true)
+        )
+    }
+
+    fun savePerformanceSettings(settings: PerformanceSettings) {
+        prefs.edit()
+            .putBoolean(KEY_PERF_LIVE_WALL, settings.liveWallStream)
+            .putBoolean(KEY_PERF_LIVE_ADMIRES, settings.liveAdmiresStream)
+            .putBoolean(KEY_PERF_ANIMATIONS, settings.animationsEnabled)
+            .putBoolean(KEY_PERF_RICH_GRAIN, settings.richSurfaceGrain)
+            .apply()
+    }
+
+    fun loadLocalBookmarks(): List<SavedCorner> {
+        val raw = prefs.getString(KEY_LOCAL_BOOKMARKS_JSON, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            val result = ArrayList<SavedCorner>(array.length())
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").takeIf { it.isNotBlank() } ?: continue
+                val label = obj.optString("label", "").trim().take(32)
+                if (label.isEmpty()) continue
+                val x = obj.optDouble("x", 0.0).coerceIn(-1_000_000.0, 1_000_000.0)
+                val y = obj.optDouble("y", 0.0).coerceIn(-1_000_000.0, 1_000_000.0)
+                val zoom = obj.optDouble("zoom", 1.0).coerceIn(0.15, 8.0)
+                val chunkId = obj.optString("chunkId", "").ifBlank {
+                    WallSectorMath.chunkIdFor(x.toFloat(), y.toFloat())
+                }
+                result.add(
+                    SavedCorner(
+                        id = id,
+                        label = label,
+                        x = x,
+                        y = y,
+                        zoom = zoom,
+                        chunkId = chunkId
+                    )
+                )
+            }
+            result
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun addLocalBookmark(label: String, x: Float, y: Float, zoom: Float): List<SavedCorner> {
+        val cleanLabel = label.trim().replace(Regex("\\s+"), " ").take(32)
+            .ifEmpty { "Sector (${WallSectorMath.sectorCoord(x)}, ${WallSectorMath.sectorCoord(y)})" }
+        val corner = SavedCorner(
+            id = "bm_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}",
+            label = cleanLabel,
+            x = x.toDouble().coerceIn(-999_000.0, 999_000.0),
+            y = y.toDouble().coerceIn(-999_000.0, 999_000.0),
+            zoom = zoom.toDouble().coerceIn(0.15, 8.0),
+            chunkId = WallSectorMath.chunkIdFor(x, y)
+        )
+        val updated = (listOf(corner) + loadLocalBookmarks()).take(MAX_BOOKMARKS)
+        persistLocalBookmarks(updated)
+        return updated
+    }
+
+    fun deleteLocalBookmark(bookmarkId: String): List<SavedCorner> {
+        val updated = loadLocalBookmarks().filterNot { it.id == bookmarkId }
+        persistLocalBookmarks(updated)
+        return updated
+    }
+
+    private fun persistLocalBookmarks(bookmarks: List<SavedCorner>) {
+        val array = JSONArray()
+        for (b in bookmarks) {
+            val obj = JSONObject()
+            obj.put("id", b.id)
+            obj.put("label", b.label)
+            obj.put("x", b.x)
+            obj.put("y", b.y)
+            obj.put("zoom", b.zoom)
+            obj.put("chunkId", b.chunkId)
+            array.put(obj)
+        }
+        prefs.edit().putString(KEY_LOCAL_BOOKMARKS_JSON, array.toString()).apply()
+    }
+
     private fun ensureDeviceId(): String {
         val existing = prefs.getString(KEY_DEVICE_ID, null)
         if (!existing.isNullOrBlank()) return existing
@@ -276,9 +364,15 @@ class LocalDeviceWallStore(context: Context) {
         private const val KEY_STROKES_JSON = "local_strokes_json"
         private const val KEY_PUBLISHED_IDS = "published_stroke_ids"
         private const val KEY_NAV_TIP_DISMISSED = "nav_tip_dismissed"
+        private const val KEY_PERF_LIVE_WALL = "perf_live_wall_stream"
+        private const val KEY_PERF_LIVE_ADMIRES = "perf_live_admires_stream"
+        private const val KEY_PERF_ANIMATIONS = "perf_animations_enabled"
+        private const val KEY_PERF_RICH_GRAIN = "perf_rich_surface_grain"
+        private const val KEY_LOCAL_BOOKMARKS_JSON = "local_bookmarks_json"
 
         private const val DEFAULT_LOCAL_ARTIST_NAME = "Local Artist"
         private const val MAX_STORED_LOCAL_STROKES = 400
+        private const val MAX_BOOKMARKS = 30
 
         fun sanitizeLocalArtistName(raw: String): String {
             val trimmed = raw.trim().replace(Regex("\\s+"), " ")

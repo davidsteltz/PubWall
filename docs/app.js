@@ -111,11 +111,33 @@ function loadLocalStore() {
         authorName: sanitizeCustomArtistName(s.authorName || safeLocalName, "Local Artist")
       }))
     : [];
+  const rawPerf = parsed?.perfSettings || {};
+  const perfSettings = {
+    liveWallStream: rawPerf.liveWallStream !== false,
+    liveAdmiresStream: rawPerf.liveAdmiresStream !== false,
+    animationsEnabled: rawPerf.animationsEnabled !== false,
+    richSurfaceGrain: rawPerf.richSurfaceGrain !== false
+  };
+  const bookmarks = Array.isArray(parsed?.bookmarks)
+    ? parsed.bookmarks
+        .filter((b) => b && typeof b.id === "string" && Number.isFinite(Number(b.x)) && Number.isFinite(Number(b.y)))
+        .slice(0, 30)
+        .map((b) => ({
+          id: b.id,
+          label: String(b.label || "Pinned Spot").slice(0, 32),
+          x: Number(b.x),
+          y: Number(b.y),
+          zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(b.zoom) || 1)),
+          chunkId: String(b.chunkId || chunkIdFor(Number(b.x), Number(b.y)))
+        }))
+    : [];
   return {
     deviceId,
     profile,
     strokes,
-    publishedIds: Array.isArray(parsed?.publishedIds) ? parsed.publishedIds : []
+    publishedIds: Array.isArray(parsed?.publishedIds) ? parsed.publishedIds : [],
+    perfSettings,
+    bookmarks
   };
 }
 
@@ -186,6 +208,13 @@ const state = {
   user: null,
   cloudProfile: null,
   cloudStrokes: [],
+  cloudBookmarks: [],
+  admires: [],
+  admireCountByStroke: new Map(),
+  admiredStrokeIds: new Set(),
+  totalAdmiresReceived: 0,
+  isRefreshingWall: false,
+  showPinComposer: false,
   mode: "draw", // "draw" | "pan" | "zoom"
   wallGazer: false,
   selectedTool: toolById(localStore.profile.selectedTool),
@@ -203,6 +232,7 @@ const state = {
   draftSeed: 1,
   zoomBox: null,
   inspectedArtist: null,
+  inspectedStroke: null,
   inspectedToolName: "",
   inspectedIsSelf: false,
   newlyUnlockedTool: null,
@@ -230,6 +260,61 @@ const state = {
     try { return localStorage.getItem(NAV_TIP_KEY) !== "1"; } catch { return true; }
   })()
 };
+
+function perfSettings() {
+  return localStore.perfSettings;
+}
+
+function isSlowConnectionMode(p = localStore.perfSettings) {
+  return !p.liveWallStream && !p.liveAdmiresStream && !p.animationsEnabled && !p.richSurfaceGrain;
+}
+
+function activeBookmarks() {
+  return state.user ? state.cloudBookmarks : localStore.bookmarks;
+}
+
+function rebuildAdmireIndices(admiresList) {
+  state.admires = admiresList;
+  const counts = new Map();
+  const mine = new Set();
+  let received = 0;
+  const uid = state.user ? state.user.uid : null;
+  for (const a of admiresList) {
+    if (a.strokeId) {
+      counts.set(a.strokeId, (counts.get(a.strokeId) || 0) + 1);
+    }
+    if (uid && a.userId === uid && a.strokeId) {
+      mine.add(a.strokeId);
+    }
+    if (uid && a.strokeAuthorId === uid) {
+      received += 1;
+    }
+  }
+  state.admireCountByStroke = counts;
+  state.admiredStrokeIds = mine;
+  state.totalAdmiresReceived = received;
+}
+
+function applyPerformanceSettings(next) {
+  localStore.perfSettings = {
+    liveWallStream: Boolean(next.liveWallStream),
+    liveAdmiresStream: Boolean(next.liveAdmiresStream),
+    animationsEnabled: Boolean(next.animationsEnabled),
+    richSurfaceGrain: Boolean(next.richSurfaceGrain)
+  };
+  saveLocalStore(localStore);
+  document.body.classList.toggle("no-animations", !localStore.perfSettings.animationsEnabled);
+  if (!localStore.perfSettings.animationsEnabled || !localStore.perfSettings.liveWallStream) {
+    state.freshPulses = [];
+    state.latestFreshInk = null;
+    if (state.freshInkTimer) { clearTimeout(state.freshInkTimer); state.freshInkTimer = null; }
+  }
+  syncWallSubscription();
+  syncAdmiresSubscription();
+  renderCanvas();
+  renderHUD();
+  if (state.activeModal === "studio") renderModal();
+}
 
 if (!isToolUnlocked(state.selectedTool, localStore.profile.totalStrokes, localStore.profile.activeDays)) {
   state.selectedTool = toolById("graphite_pencil");
@@ -283,6 +368,7 @@ const emptyWhisper = document.getElementById("empty-whisper");
 const elAtlasBtn = document.getElementById("btn-atlas");
 const elAtlasLabel = document.getElementById("atlas-label");
 const elSyncDot = document.getElementById("sync-dot");
+const elRefreshWallBtn = document.getElementById("btn-refresh-wall");
 const elStudioBtn = document.getElementById("btn-studio");
 const elQuotaBtn = document.getElementById("btn-quota");
 const elUndoBtn = document.getElementById("btn-undo");
@@ -326,7 +412,8 @@ function screenToWorld(sx, sy) {
 }
 
 function renderCanvas() {
-  drawInfiniteWallSurface(ctx, viewW, viewH, state.camera);
+  const richGrain = perfSettings().richSurfaceGrain;
+  drawInfiniteWallSurface(ctx, viewW, viewH, state.camera, richGrain);
   const strokes = activeStrokes();
 
   if (state.inspectedArtist) {
@@ -334,7 +421,7 @@ function renderCanvas() {
   }
 
   for (const s of strokes) {
-    drawStrokeTactile(ctx, s, viewW, viewH, state.camera);
+    drawStrokeTactile(ctx, s, viewW, viewH, state.camera, 1.2, richGrain);
   }
 
   if (state.draftPoints.length > 0) {
@@ -357,7 +444,9 @@ function renderCanvas() {
       },
       viewW,
       viewH,
-      state.camera
+      state.camera,
+      1.2,
+      richGrain
     );
   }
 
@@ -378,11 +467,12 @@ function renderCanvas() {
     }
   }
 
-  document.body.classList.toggle("drawing-active", state.draftPoints.length > 0);
+  document.body.classList.toggle("drawing-active", perfSettings().animationsEnabled && state.draftPoints.length > 0);
   emptyWhisper.classList.toggle("hidden", strokes.length > 0 || state.draftPoints.length > 0);
 
   if (state.showMinimap) {
-    state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, state.freshPulses);
+    const pulses = perfSettings().animationsEnabled && perfSettings().liveWallStream ? state.freshPulses : [];
+    state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, pulses);
   }
 }
 
@@ -420,7 +510,7 @@ function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360) {
   const startX = state.camera.centerX;
   const startY = state.camera.centerY;
   const startZ = state.camera.zoom;
-  if (Math.hypot(tx - startX, ty - startY) < 2 && Math.abs(tz - startZ) < 0.01) {
+  if (!perfSettings().animationsEnabled || (Math.hypot(tx - startX, ty - startY) < 2 && Math.abs(tz - startZ) < 0.01)) {
     state.camera = { centerX: tx, centerY: ty, zoom: tz };
     scheduleViewportSave();
     renderCanvas();
@@ -611,7 +701,7 @@ function ensureFreshPulseLoop() {
 function ingestCloudStrokes(strokes) {
   state.cloudStrokes = strokes;
   const ids = new Set(strokes.map((s) => s.id));
-  if (state.knownCloudIds === null) {
+  if (state.knownCloudIds === null || !perfSettings().animationsEnabled || !perfSettings().liveWallStream) {
     state.knownCloudIds = ids;
     return;
   }
@@ -675,7 +765,20 @@ async function finishDraftStroke() {
 
   if (state.user && state.cloudProfile) {
     try {
-      await cloud.commitStroke(state.user.uid, state.cloudProfile, payload, bucket, todayUtc, yesterdayUtc);
+      const createdId = await cloud.commitStroke(state.user.uid, state.cloudProfile, payload, bucket, todayUtc, yesterdayUtc);
+      if (!perfSettings().liveWallStream) {
+        state.cloudStrokes = [
+          ...state.cloudStrokes,
+          {
+            id: createdId,
+            userId: state.user.uid,
+            authorName: sanitizeCustomArtistName(state.cloudProfile.artistName, "Wall Artist"),
+            visibility: "public",
+            chunkId: chunkIdFor(xs[0], ys[0]),
+            ...payload
+          }
+        ];
+      }
       const nextTotal = Number(state.cloudProfile.totalStrokes || 0) + 1;
       const nextDays = state.cloudProfile.lastActiveDay !== todayUtc
         ? Number(state.cloudProfile.activeDays || 0) + 1
@@ -738,6 +841,9 @@ async function undoLastStroke() {
     if (!myLatest) return;
     try {
       await cloud.undoStroke(state.user.uid, state.cloudProfile, myLatest.id, bucket);
+      if (!perfSettings().liveWallStream) {
+        state.cloudStrokes = state.cloudStrokes.filter((s) => s.id !== myLatest.id);
+      }
       showNotice("Undid last stroke and refunded quota.");
     } catch (err) {
       showNotice(err?.message || "Could not undo stroke.");
@@ -801,6 +907,7 @@ canvas.addEventListener("pointerdown", (e) => {
       return;
     }
     state.inspectedArtist = null;
+    state.inspectedStroke = null;
     drawingActive = true;
     state.draftSeed = Math.floor(1 + Math.random() * 99999999);
     state.draftPoints = [screenToWorld(e.clientX, e.clientY)];
@@ -879,11 +986,13 @@ function handlePointerUp(e) {
       const hit = findNearestStroke(strokes, wPt.x, wPt.y, Math.max(8, Math.min(85, 26 / state.camera.zoom)));
       if (!hit) {
         state.inspectedArtist = null;
+        state.inspectedStroke = null;
       } else {
         const artistStrokes = strokes.filter((s) => s.userId === hit.userId);
         const myId = state.user ? state.user.uid : localStore.deviceId;
         state.inspectedIsSelf = hit.userId === myId;
         state.inspectedToolName = toolById(hit.toolId).displayName;
+        state.inspectedStroke = hit;
         state.inspectedArtist = {
           userId: hit.userId,
           authorName: sanitizeCustomArtistName(hit.authorName, "Wall Artist"),
@@ -943,7 +1052,12 @@ function renderHUD() {
   const sy = sectorCoord(state.camera.centerY);
 
   elAtlasLabel.textContent = `S(${sx},${sy}) · ${zoomPct}%`;
-  elSyncDot.classList.toggle("live", Boolean(state.user || state.cloudStrokes.length > 0));
+  elSyncDot.classList.toggle("live", Boolean(perfSettings().liveWallStream && (state.user || state.cloudStrokes.length > 0)));
+  if (elRefreshWallBtn) {
+    elRefreshWallBtn.classList.toggle("hidden", !cloud.configured || perfSettings().liveWallStream);
+    elRefreshWallBtn.classList.toggle("spinning", state.isRefreshingWall);
+    elRefreshWallBtn.disabled = state.isRefreshingWall;
+  }
   elZoomReadout.textContent = `${zoomPct}%`;
 
   const exhausted = rem <= 0;
@@ -1010,7 +1124,7 @@ function renderHUD() {
   }
 
   // Live "Fresh Ink" jump pill
-  if (state.latestFreshInk) {
+  if (state.latestFreshInk && perfSettings().animationsEnabled && perfSettings().liveWallStream) {
     elFreshInkPill.classList.remove("hidden");
     elFreshInkPill.innerHTML = `<span class="fresh-ink-dot"></span><span>Fresh ink · ${escapeHtml(state.latestFreshInk.authorName)} →</span>`;
   } else {
@@ -1026,15 +1140,22 @@ function renderHUD() {
     state.activeModal !== "guidelines";
   elNavTipCard.classList.toggle("hidden", !shouldShowTip);
 
-  // On-Canvas Stroke Inspector
+  // On-Canvas Stroke Inspector (Admire + Pigment Sampler + Safety)
   if (state.inspectedArtist) {
     const t = state.inspectedArtist;
+    const hitStroke = state.inspectedStroke;
     const sec = parseSector(t.latestChunkId);
     const secLabel = sec ? `S(${sec[0]},${sec[1]})` : t.latestChunkId;
     const title = state.inspectedIsSelf ? `Your Drawing (${t.authorName})` : `Artist: ${t.authorName}`;
     const sub = [state.inspectedToolName, `${t.strokeCount} stroke${t.strokeCount === 1 ? "" : "s"}`, secLabel]
       .filter(Boolean)
       .join(" · ");
+    const strokeId = hitStroke ? hitStroke.id : t.latestStrokeId;
+    const admireCount = state.admireCountByStroke.get(strokeId) || 0;
+    const isAdmired = state.admiredStrokeIds.has(strokeId);
+    const canPickColor = !state.wallGazer && hitStroke && Number.isFinite(Number(hitStroke.colorArgb));
+    const sampledColorCss = canPickColor ? argbToRgba(hitStroke.colorArgb, 1) : "#231F1C";
+
     elInspector.classList.remove("hidden");
     elInspector.innerHTML = `
       <div class="inspector-head">
@@ -1044,18 +1165,51 @@ function renderHUD() {
         </div>
         <button class="minimap-close" id="btn-close-inspector" aria-label="Close inspector">✕</button>
       </div>
+      ${(!state.inspectedIsSelf || canPickColor) ? `
+        <div class="inspector-actions">
+          ${!state.inspectedIsSelf ? `
+            <button class="btn admire-btn ${isAdmired ? "active" : ""}" id="btn-inspector-admire" style="flex:1;">
+              <span>${isAdmired ? "♥" : "♡"}</span>
+              <span>${isAdmired ? "Admired" : "Admire"}${admireCount > 0 ? ` (${admireCount})` : ""}</span>
+            </button>
+          ` : ""}
+          ${canPickColor ? `
+            <button class="btn" id="btn-inspector-pick-color" style="flex:1;">
+              <span class="pigment-swatch-mini" style="background:${sampledColorCss}"></span>
+              <span>Pick Color</span>
+            </button>
+          ` : ""}
+        </div>
+      ` : ""}
       ${!state.inspectedIsSelf && state.user ? `
         <div class="inspector-actions">
-          <button class="btn outline-terracotta" id="btn-inspector-report">Report</button>
-          <button class="btn" id="btn-inspector-block">Block</button>
+          <button class="btn outline-terracotta" id="btn-inspector-report" style="flex:1;">Report</button>
+          <button class="btn" id="btn-inspector-block" style="flex:1;">Block</button>
         </div>
       ` : ""}
     `;
     document.getElementById("btn-close-inspector").onclick = () => {
       state.inspectedArtist = null;
+      state.inspectedStroke = null;
       renderCanvas();
       renderHUD();
     };
+    const admireBtn = document.getElementById("btn-inspector-admire");
+    if (admireBtn) {
+      admireBtn.onclick = () => handleToggleAdmire(hitStroke || { id: t.latestStrokeId, userId: t.userId });
+    }
+    const pickBtn = document.getElementById("btn-inspector-pick-color");
+    if (pickBtn && hitStroke) {
+      pickBtn.onclick = () => {
+        const argb = Number(hitStroke.colorArgb);
+        selectColor(argb);
+        state.inspectedArtist = null;
+        state.inspectedStroke = null;
+        const matched = ATELIER_PIGMENTS.find((p) => p.argb === argb);
+        showNotice(matched ? `Picked ${matched.name} pigment` : "Picked color from wall");
+        renderCanvas();
+      };
+    }
     if (!state.inspectedIsSelf && state.user) {
       document.getElementById("btn-inspector-report").onclick = () => {
         state.reportTarget = t;
@@ -1135,6 +1289,96 @@ function selectColor(argb) {
     saveLocalStore(localStore);
   }
   renderHUD();
+}
+
+async function handleToggleAdmire(stroke) {
+  if (!stroke || !stroke.id) return;
+  if (!state.user) {
+    showNotice("Sign in with Google to admire artwork on the shared wall.");
+    triggerGoogleSignIn();
+    return;
+  }
+  if (stroke.userId === state.user.uid) {
+    showNotice("You can only admire other artists' strokes.");
+    return;
+  }
+  const currentlyAdmired = state.admiredStrokeIds.has(stroke.id);
+  try {
+    const nowAdmired = await cloud.toggleAdmire(state.user.uid, stroke, currentlyAdmired);
+    if (!perfSettings().liveAdmiresStream) {
+      const nextList = nowAdmired
+        ? [...state.admires, { id: `${stroke.id}__${state.user.uid}`, strokeId: stroke.id, strokeAuthorId: stroke.userId, userId: state.user.uid }]
+        : state.admires.filter((a) => !(a.strokeId === stroke.id && a.userId === state.user.uid));
+      rebuildAdmireIndices(nextList);
+    }
+    showNotice(nowAdmired ? "Sent a quiet admire ♥" : "Removed admire");
+    renderHUD();
+  } catch (err) {
+    showNotice(err?.message || "Unable to update admire right now.");
+  }
+}
+
+async function pinCurrentCorner(label) {
+  const sx = sectorCoord(state.camera.centerX);
+  const sy = sectorCoord(state.camera.centerY);
+  const cleanLabel = String(label || "").trim().replace(/\s+/g, " ").slice(0, 32) || `Sector (${sx}, ${sy})`;
+  if (state.user) {
+    try {
+      await cloud.addBookmark(state.user.uid, cleanLabel, state.camera.centerX, state.camera.centerY, state.camera.zoom);
+      state.showPinComposer = false;
+      showNotice(`Pinned corner "${cleanLabel}"`);
+      if (state.activeModal === "atlas") renderModal();
+    } catch (err) {
+      showNotice(err?.message || "Unable to pin corner.");
+    }
+  } else {
+    const corner = {
+      id: `bm_${Date.now()}_${Math.floor(1000 + Math.random() * 8999)}`,
+      label: cleanLabel,
+      x: state.camera.centerX,
+      y: state.camera.centerY,
+      zoom: state.camera.zoom,
+      chunkId: chunkIdFor(state.camera.centerX, state.camera.centerY)
+    };
+    localStore.bookmarks = [corner, ...localStore.bookmarks].slice(0, 30);
+    saveLocalStore(localStore);
+    state.showPinComposer = false;
+    showNotice(`Pinned corner "${cleanLabel}"`);
+    if (state.activeModal === "atlas") renderModal();
+  }
+}
+
+async function deleteCornerById(bookmarkId) {
+  if (state.user) {
+    try {
+      await cloud.deleteBookmark(state.user.uid, bookmarkId);
+      if (state.activeModal === "atlas") renderModal();
+    } catch (err) {
+      showNotice(err?.message || "Unable to remove bookmark.");
+    }
+  } else {
+    localStore.bookmarks = localStore.bookmarks.filter((b) => b.id !== bookmarkId);
+    saveLocalStore(localStore);
+    if (state.activeModal === "atlas") renderModal();
+  }
+}
+
+async function manualRefreshWall() {
+  if (!cloud.configured || !cloud.initialized || state.isRefreshingWall) return;
+  state.isRefreshingWall = true;
+  renderHUD();
+  try {
+    const strokes = await cloud.fetchPublicWallOnce(state.user ? state.user.uid : null);
+    state.cloudStrokes = strokes;
+    state.knownCloudIds = new Set(strokes.map((s) => s.id));
+    showNotice(`Wall refreshed · ${strokes.length} strokes`);
+  } catch (err) {
+    showNotice(err?.message || "Unable to refresh wall right now.");
+  } finally {
+    state.isRefreshingWall = false;
+    renderCanvas();
+    renderHUD();
+  }
 }
 
 async function blockArtist(targetUid, displayName) {
@@ -1522,6 +1766,8 @@ function renderModal() {
     const cookieTag = localStore.deviceId.replace(/^web_/, "").slice(0, 6).toUpperCase();
     const unpublishedCount = localStore.strokes.filter((s) => !localStore.publishedIds.includes(s.id)).length;
     const unlockedCount = DRAWING_TOOLS.filter((t) => isToolUnlocked(t, profile.totalStrokes, profile.activeDays)).length;
+    const perf = perfSettings();
+    const slowOn = isSlowConnectionMode(perf);
 
     inner = `
       <div class="sheet-handle"></div>
@@ -1529,6 +1775,7 @@ function renderModal() {
         <div>
           <h2 class="sheet-title">Artist Studio</h2>
           <p class="sheet-subtitle">${escapeHtml(profile.artistName)}${state.user ? "" : ` · Cookie #${cookieTag}`}</p>
+          ${state.user && state.totalAdmiresReceived > 0 ? `<div style="margin-top:6px;"><span class="studio-admire-badge">♥ ${state.totalAdmiresReceived} admire${state.totalAdmiresReceived === 1 ? "" : "s"} received</span></div>` : ""}
         </div>
         <span class="badge ${state.user ? "sage" : "ochre"}">${state.user ? "Cloud Sync Active" : "On-Device"}</span>
       </div>
@@ -1573,6 +1820,63 @@ function renderModal() {
         <button class="btn primary" id="btn-save-handle">Save</button>
       </div>
       <p class="sheet-subtitle" style="margin-top:-6px;font-size:12px;">${state.user ? "Starts as First Name + Last Initial. Customize freely." : "Customize your artist signature freely."}</p>
+
+      <div class="perf-card">
+        <div class="perf-card-head">
+          <span class="perf-card-title">Performance &amp; Data</span>
+          ${slowOn ? '<span class="badge ochre">DATA SAVER</span>' : ""}
+        </div>
+        <div class="perf-row master">
+          <div class="perf-row-text">
+            <div class="perf-row-label">Slow Connection Mode</div>
+            <div class="perf-row-sub">Pauses live streams, animations, and paper grain at once to save data and battery.</div>
+          </div>
+          <label class="toggle-switch master-switch" aria-label="Slow Connection Mode">
+            <input type="checkbox" id="toggle-slow-mode" ${slowOn ? "checked" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="perf-row">
+          <div class="perf-row-text">
+            <div class="perf-row-label">Live Wall Sync</div>
+            <div class="perf-row-sub">Stream new strokes automatically. Turn off to use the manual Refresh button.</div>
+          </div>
+          <label class="toggle-switch" aria-label="Live Wall Sync">
+            <input type="checkbox" id="toggle-live-wall" ${perf.liveWallStream ? "checked" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="perf-row">
+          <div class="perf-row-text">
+            <div class="perf-row-label">Live Reactions (Admires)</div>
+            <div class="perf-row-sub">Keep ♥ counts synced in real time when inspecting artwork.</div>
+          </div>
+          <label class="toggle-switch" aria-label="Live Reactions">
+            <input type="checkbox" id="toggle-live-admires" ${perf.liveAdmiresStream ? "checked" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="perf-row">
+          <div class="perf-row-text">
+            <div class="perf-row-label">Animations &amp; Effects</div>
+            <div class="perf-row-sub">Smooth camera glides, Fresh Ink minimap ripples, and HUD fade while sketching.</div>
+          </div>
+          <label class="toggle-switch" aria-label="Animations and Effects">
+            <input type="checkbox" id="toggle-animations" ${perf.animationsEnabled ? "checked" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="perf-row">
+          <div class="perf-row-text">
+            <div class="perf-row-label">Paper &amp; Brush Grain</div>
+            <div class="perf-row-sub">Tactile brush passes, dot grid, and eager archive thumbnail preloading.</div>
+          </div>
+          <label class="toggle-switch" aria-label="Paper and Brush Grain">
+            <input type="checkbox" id="toggle-rich-grain" ${perf.richSurfaceGrain ? "checked" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+      </div>
 
       <div>
         <h3 style="margin:0 0 4px;font-size:17px;">Medium Mastery</h3>
@@ -1630,6 +1934,7 @@ function renderModal() {
     const sectors = Array.from(sectorsMap.values()).sort((a, b) => b.count - a.count);
     const sx = sectorCoord(state.camera.centerX);
     const sy = sectorCoord(state.camera.centerY);
+    const corners = activeBookmarks();
 
     inner = `
       <div class="sheet-handle"></div>
@@ -1658,6 +1963,32 @@ function renderModal() {
       </div>
       <button class="btn full" id="atlas-archive">Wall Archive · 4K Snapshots (Every 12h)</button>
       ${state.user ? `<button class="btn outline-terracotta full" id="atlas-safety">Report Artwork &amp; Block Artists</button>` : ""}
+
+      <div class="corners-head">
+        <h3>Saved Corners (${corners.length})</h3>
+        <button class="btn" id="atlas-pin-toggle" style="padding:7px 12px;font-size:12.5px;">${state.showPinComposer ? "Cancel" : "+ Pin This Spot"}</button>
+      </div>
+      ${state.showPinComposer ? `
+        <div class="pin-composer">
+          <input class="text-input" id="pin-label-input" maxlength="32" value="Sector (${sx}, ${sy})" placeholder="Name this corner" />
+          <button class="btn primary" id="btn-save-pin">Save</button>
+        </div>
+      ` : ""}
+      ${corners.length === 0
+        ? `<div class="metric-card"><span class="metric-foot">No saved corners yet. Pin your favorite spots on the wall to warp back in one tap.</span></div>`
+        : corners.map((c) => {
+            const p = parseSector(c.chunkId) || [sectorCoord(c.x), sectorCoord(c.y)];
+            return `
+              <div class="corner-card">
+                <div class="corner-main" data-jump-corner="${escapeHtml(c.id)}">
+                  <div class="medium-name">🔖 ${escapeHtml(c.label)}</div>
+                  <div class="medium-desc">Sector (${p[0]}, ${p[1]}) · X ${Math.round(c.x)}, Y ${Math.round(c.y)} · ${Math.round((c.zoom || 1) * 100)}%</div>
+                </div>
+                <button class="corner-delete" data-delete-corner="${escapeHtml(c.id)}" title="Remove corner" aria-label="Remove corner">✕</button>
+              </div>
+            `;
+          }).join("")}
+
       <h3 style="margin:4px 0 0;font-size:16px;">Active Sectors</h3>
       ${sectors.length === 0
         ? `<div class="metric-card"><span class="metric-foot">No sectors etched yet. Make the first mark on Sector (0, 0).</span></div>`
@@ -1883,6 +2214,35 @@ function renderModal() {
       renderModal();
     };
 
+    // Bind Performance & Data toggle switches
+    const slowToggle = document.getElementById("toggle-slow-mode");
+    if (slowToggle) {
+      slowToggle.onchange = (e) => {
+        const enableSlow = Boolean(e.target.checked);
+        applyPerformanceSettings(
+          enableSlow
+            ? { liveWallStream: false, liveAdmiresStream: false, animationsEnabled: false, richSurfaceGrain: false }
+            : { liveWallStream: true, liveAdmiresStream: true, animationsEnabled: true, richSurfaceGrain: true }
+        );
+      };
+    }
+    const wallToggle = document.getElementById("toggle-live-wall");
+    if (wallToggle) {
+      wallToggle.onchange = (e) => applyPerformanceSettings({ ...perfSettings(), liveWallStream: Boolean(e.target.checked) });
+    }
+    const admiresToggle = document.getElementById("toggle-live-admires");
+    if (admiresToggle) {
+      admiresToggle.onchange = (e) => applyPerformanceSettings({ ...perfSettings(), liveAdmiresStream: Boolean(e.target.checked) });
+    }
+    const animToggle = document.getElementById("toggle-animations");
+    if (animToggle) {
+      animToggle.onchange = (e) => applyPerformanceSettings({ ...perfSettings(), animationsEnabled: Boolean(e.target.checked) });
+    }
+    const grainToggle = document.getElementById("toggle-rich-grain");
+    if (grainToggle) {
+      grainToggle.onchange = (e) => applyPerformanceSettings({ ...perfSettings(), richSurfaceGrain: Boolean(e.target.checked) });
+    }
+
     modalRoot.querySelectorAll("[data-studio-tool]").forEach((card) => {
       card.onclick = () => {
         const tool = toolById(card.dataset.studioTool);
@@ -1905,8 +2265,12 @@ function renderModal() {
       await cloud.signOut();
       state.user = null;
       state.cloudProfile = null;
+      state.cloudBookmarks = [];
       state.inspectedArtist = null;
-      subscribeReadOnlyPublicWall();
+      state.inspectedStroke = null;
+      rebuildAdmireIndices(state.admires);
+      syncWallSubscription();
+      syncAdmiresSubscription();
       renderCanvas();
       renderHUD();
       showNotice("Signed out. Live public wall remains viewable read-only.");
@@ -1932,6 +2296,38 @@ function renderModal() {
     if (archiveBtn) archiveBtn.onclick = () => openModal("archive");
     const safetyBtn = document.getElementById("atlas-safety");
     if (safetyBtn) safetyBtn.onclick = () => openModal("safety");
+
+    const pinToggleBtn = document.getElementById("atlas-pin-toggle");
+    if (pinToggleBtn) {
+      pinToggleBtn.onclick = () => {
+        state.showPinComposer = !state.showPinComposer;
+        renderModal();
+      };
+    }
+    const savePinBtn = document.getElementById("btn-save-pin");
+    if (savePinBtn) {
+      savePinBtn.onclick = () => {
+        const inp = document.getElementById("pin-label-input");
+        pinCurrentCorner(inp ? inp.value : "");
+      };
+    }
+    const cornersById = new Map(activeBookmarks().map((c) => [c.id, c]));
+    modalRoot.querySelectorAll("[data-jump-corner]").forEach((el) => {
+      el.onclick = () => {
+        const corner = cornersById.get(el.dataset.jumpCorner);
+        if (!corner) return;
+        closeModal();
+        glideCameraTo(corner.x, corner.y, corner.zoom || 1);
+        showNotice(`Jumped to "${corner.label}"`);
+      };
+    });
+    modalRoot.querySelectorAll("[data-delete-corner]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        deleteCornerById(btn.dataset.deleteCorner);
+      };
+    });
+
     modalRoot.querySelectorAll("[data-jump-sector]").forEach((el) => {
       el.onclick = () => {
         const [cx, cy] = el.dataset.jumpSector.split(",").map(Number);
@@ -1950,10 +2346,12 @@ function renderModal() {
     const snapshots = state.archiveManifest?.snapshots || [];
     const frameCount = snapshots.length;
     if (frameCount > 1) {
-      // Preload thumbnails for smooth time-lapse scrubbing
-      for (const snap of snapshots) {
-        const pre = new Image();
-        pre.src = `./${snap.thumbPath}`;
+      // Preload thumbnails only when not in data-saver / slow-connection mode
+      if (perfSettings().richSurfaceGrain && perfSettings().liveWallStream) {
+        for (const snap of snapshots) {
+          const pre = new Image();
+          pre.src = `./${snap.thumbPath}`;
+        }
       }
       const playBtn = document.getElementById("timelapse-play");
       const scrubber = document.getElementById("timelapse-scrubber");
@@ -2025,7 +2423,10 @@ function renderModal() {
       await cloud.signOut();
       state.user = null;
       state.cloudProfile = null;
-      subscribeReadOnlyPublicWall();
+      state.cloudBookmarks = [];
+      rebuildAdmireIndices(state.admires);
+      syncWallSubscription();
+      syncAdmiresSubscription();
       renderCanvas();
       renderHUD();
     };
@@ -2052,6 +2453,7 @@ function renderModal() {
       localStore.deviceId = generateDeviceId();
       localStore.strokes = [];
       localStore.publishedIds = [];
+      localStore.bookmarks = [];
       localStore.profile = {
         ...localStore.profile,
         userId: localStore.deviceId,
@@ -2075,6 +2477,7 @@ function renderModal() {
       state.strokeWidth = state.selectedTool.defaultWidth;
       state.camera = { centerX: 0, centerY: 0, zoom: 1 };
       state.inspectedArtist = null;
+      state.inspectedStroke = null;
       state.newlyUnlockedTool = null;
       closeModal();
       renderCanvas();
@@ -2088,8 +2491,12 @@ function renderModal() {
         await cloud.deleteAccountAndData(state.user.uid);
         state.user = null;
         state.cloudProfile = null;
+        state.cloudBookmarks = [];
         state.inspectedArtist = null;
-        subscribeReadOnlyPublicWall();
+        state.inspectedStroke = null;
+        rebuildAdmireIndices(state.admires);
+        syncWallSubscription();
+        syncAdmiresSubscription();
         renderCanvas();
         renderHUD();
         showNotice("Account and cloud artwork permanently deleted.");
@@ -2152,18 +2559,51 @@ async function syncUnpublishedLocalStrokes() {
   }
 }
 
-function subscribeReadOnlyPublicWall() {
+function syncWallSubscription() {
   if (!cloud.configured || !cloud.initialized) return;
-  cloud.subscribePublicWall(
-    (strokes) => {
-      ingestCloudStrokes(strokes);
-      renderCanvas();
-      renderHUD();
-    },
-    () => {
-      // Quietly fall back to on-device mode if offline
+  const uid = state.user ? state.user.uid : null;
+  if (perfSettings().liveWallStream) {
+    cloud.subscribeWall(
+      uid,
+      (strokes) => {
+        ingestCloudStrokes(strokes);
+        renderCanvas();
+        renderHUD();
+      },
+      (err) => {
+        if (state.user) showNotice(err?.message || "Unable to sync live wall.");
+      }
+    );
+  } else {
+    cloud.detachWallListener();
+    if (state.cloudStrokes.length === 0) {
+      cloud.fetchPublicWallOnce(uid)
+        .then((strokes) => {
+          state.cloudStrokes = strokes;
+          state.knownCloudIds = new Set(strokes.map((s) => s.id));
+          renderCanvas();
+          renderHUD();
+        })
+        .catch(() => {});
     }
-  );
+  }
+}
+
+function syncAdmiresSubscription() {
+  if (!cloud.configured || !cloud.initialized) return;
+  if (perfSettings().liveAdmiresStream) {
+    cloud.subscribeAdmires(
+      (admires) => {
+        rebuildAdmireIndices(admires);
+        renderHUD();
+        if (state.activeModal === "studio") renderModal();
+      },
+      () => {}
+    );
+  } else {
+    cloud.detachAdmiresListener();
+    rebuildAdmireIndices([]);
+  }
 }
 
 async function initOptionalFirebase() {
@@ -2174,14 +2614,17 @@ async function initOptionalFirebase() {
       if (!user) {
         cloud.detachListeners();
         state.cloudProfile = null;
-        subscribeReadOnlyPublicWall();
+        state.cloudBookmarks = [];
+        rebuildAdmireIndices(state.admires);
+        syncWallSubscription();
+        syncAdmiresSubscription();
         renderCanvas();
         renderHUD();
         return;
       }
       await cloud.ensureProfile(user);
       let hydrated = false;
-      cloud.subscribe(
+      cloud.subscribeProfile(
         user.uid,
         (profile) => {
           state.cloudProfile = profile;
@@ -2206,15 +2649,20 @@ async function initOptionalFirebase() {
           renderCanvas();
           renderHUD();
         },
-        (strokes) => {
-          ingestCloudStrokes(strokes);
-          renderCanvas();
-          renderHUD();
-        },
         (err) => {
-          showNotice(err?.message || "Unable to sync live wall.");
+          showNotice(err?.message || "Unable to sync artist profile.");
         }
       );
+      cloud.subscribeBookmarks(
+        user.uid,
+        (bookmarks) => {
+          state.cloudBookmarks = bookmarks;
+          if (state.activeModal === "atlas") renderModal();
+        },
+        () => {}
+      );
+      syncWallSubscription();
+      syncAdmiresSubscription();
     });
   } catch (err) {
     console.warn("Firebase Web optional init skipped:", err);
@@ -2224,7 +2672,8 @@ async function initOptionalFirebase() {
 // --- Static Control Wiring ---
 elStudioBtn.onclick = () => openModal("studio");
 elQuotaBtn.onclick = () => openModal("studio");
-elAtlasBtn.onclick = () => openModal("atlas");
+elAtlasBtn.onclick = () => { state.showPinComposer = false; openModal("atlas"); };
+if (elRefreshWallBtn) elRefreshWallBtn.onclick = manualRefreshWall;
 elUndoBtn.onclick = undoLastStroke;
 elSignInBtn.onclick = triggerGoogleSignIn;
 function dismissNavTip() {
@@ -2326,6 +2775,7 @@ setInterval(() => {
   renderHUD();
 }, 1000);
 
+document.body.classList.toggle("no-animations", !perfSettings().animationsEnabled);
 resizeCanvas();
 renderHUD();
 if (urlSpot) {

@@ -1194,6 +1194,221 @@ body.drawing-active .minimap-card {
   padding: 4px 0 2px;
 }
 
+.refresh-btn {
+  border-color: rgba(201, 142, 52, 0.75);
+}
+
+.refresh-btn.spinning svg {
+  animation: spinRefresh 0.8s linear infinite;
+}
+
+@keyframes spinRefresh {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+body.no-animations *,
+body.no-animations *::before,
+body.no-animations *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* Performance & Data Controls Card */
+.perf-card {
+  background: var(--limestone-canvas);
+  border: 1px solid var(--limestone-border);
+  border-radius: 18px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.perf-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.perf-card-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--espresso);
+}
+
+.perf-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+.perf-row.master {
+  background: rgba(201, 142, 52, 0.12);
+  border: 1px solid rgba(201, 142, 52, 0.35);
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+
+.perf-row-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.perf-row-label {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--espresso);
+}
+
+.perf-row-sub {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.toggle-switch {
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 26px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.toggle-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+
+.toggle-slider {
+  position: absolute;
+  inset: 0;
+  background: var(--limestone-border);
+  border-radius: 999px;
+  transition: background 0.16s ease;
+}
+
+.toggle-slider::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--limestone-paper);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  transition: transform 0.16s ease;
+}
+
+.toggle-switch input:checked + .toggle-slider {
+  background: var(--terracotta);
+}
+
+.toggle-switch input:checked + .toggle-slider::before {
+  transform: translateX(18px);
+}
+
+.toggle-switch.master-switch input:checked + .toggle-slider {
+  background: var(--ochre);
+}
+
+/* Saved Corners (Wall Atlas Bookmarks) */
+.corners-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.corners-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.pin-composer {
+  display: flex;
+  gap: 8px;
+  background: var(--limestone-canvas);
+  border: 1px solid rgba(201, 142, 52, 0.55);
+  border-radius: 14px;
+  padding: 8px;
+}
+
+.corner-card {
+  background: var(--limestone-canvas);
+  border: 1px solid var(--limestone-border);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.corner-main {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.corner-delete {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.corner-delete:hover {
+  background: rgba(179, 38, 30, 0.1);
+  color: var(--danger);
+}
+
+/* Inspector Admire & Pigment Sampler Buttons */
+.btn.admire-btn.active {
+  background: rgba(184, 74, 50, 0.14);
+  border-color: var(--terracotta);
+  color: var(--terracotta);
+}
+
+.pigment-swatch-mini {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid rgba(35, 29, 25, 0.35);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.studio-admire-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(184, 74, 50, 0.12);
+  color: var(--terracotta);
+  border: 1px solid rgba(184, 74, 50, 0.28);
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
 .hidden {
   display: none !important;
 }

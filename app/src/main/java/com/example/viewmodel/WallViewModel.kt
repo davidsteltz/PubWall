@@ -8,16 +8,20 @@ import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PendingTrialStroke
+import com.example.data.PerformanceSettings
 import com.example.data.QuotaClock
 import com.example.data.ReportReason
+import com.example.data.SavedCorner
 import com.example.data.SectorSummary
 import com.example.data.StrokePoint
 import com.example.data.UserProfile
+import com.example.data.WallAdmire
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +31,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -70,6 +76,12 @@ data class WallUiState(
     val isUndoing: Boolean = false,
     val isSubmittingReport: Boolean = false,
     val isDeletingAccount: Boolean = false,
+    val isRefreshingWall: Boolean = false,
+    val performanceSettings: PerformanceSettings = PerformanceSettings.Full,
+    val savedCorners: List<SavedCorner> = emptyList(),
+    val admireCountsByStroke: Map<String, Int> = emptyMap(),
+    val myAdmiredStrokeIds: Set<String> = emptySet(),
+    val totalAdmiresReceived: Int = 0,
     val newlyUnlockedTool: DrawingTool? = null,
     val statusNotice: String? = null
 ) {
@@ -89,21 +101,43 @@ data class WallUiState(
         get() = WallSectorMath.sectorCoord(camera.centerX) to WallSectorMath.sectorCoord(camera.centerY)
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class WallViewModel(
     private val repository: WallRepository,
     val currentUserId: String,
-    initialDisplayName: String
+    initialDisplayName: String,
+    initialPerformanceSettings: PerformanceSettings = PerformanceSettings.Full
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(WallUiState())
+    private val _uiState = MutableStateFlow(
+        WallUiState(performanceSettings = initialPerformanceSettings)
+    )
     val uiState: StateFlow<WallUiState> = _uiState.asStateFlow()
+
+    private val manualWallStrokes = MutableStateFlow<List<WallStroke>>(emptyList())
 
     private val blockedIdsFlow = _uiState
         .map { it.profile.blockedUserIds.toSet() }
         .distinctUntilChanged()
 
+    private val liveWallStreamFlow = _uiState
+        .map { it.performanceSettings.liveWallStream }
+        .distinctUntilChanged()
+
+    private val liveAdmiresStreamFlow = _uiState
+        .map { it.performanceSettings.liveAdmiresStream }
+        .distinctUntilChanged()
+
+    private val rawWallStrokesFlow = liveWallStreamFlow.flatMapLatest { liveEnabled ->
+        if (liveEnabled) {
+            repository.observePublicWallStrokes()
+        } else {
+            manualWallStrokes
+        }
+    }
+
     val wallFeedState: StateFlow<WallFeedState> = combine(
-        repository.observePublicWallStrokes(),
+        rawWallStrokesFlow,
         blockedIdsFlow
     ) { strokes, blockedIds ->
         syncUndoStackWithServerStrokes(strokes)
@@ -130,6 +164,7 @@ class WallViewModel(
         )
 
     private var hasHydratedFromCloud = false
+    private var hasExternalDeepLinkCamera = false
     private var viewportSyncJob: Job? = null
     private var noticeClearJob: Job? = null
     private var cameraGlideJob: Job? = null
@@ -137,7 +172,12 @@ class WallViewModel(
     init {
         initializeArtistSession(initialDisplayName)
         observeArtistProfile()
+        observeSavedCorners()
+        observeWallAdmires()
         startQuotaClockTicker()
+        if (!initialPerformanceSettings.liveWallStream) {
+            manualRefreshWall(silent = true)
+        }
     }
 
     private fun initializeArtistSession(initialDisplayName: String) {
@@ -177,11 +217,15 @@ class WallViewModel(
                                 selectedTool = safeTool,
                                 strokeWidth = safeTool.defaultWidth,
                                 selectedColorArgb = profile.selectedColor,
-                                camera = CameraState(
-                                    centerX = profile.lastViewportX.toFloat(),
-                                    centerY = profile.lastViewportY.toFloat(),
-                                    zoom = profile.lastViewportZoom.toFloat().coerceIn(MIN_ZOOM, MAX_ZOOM)
-                                )
+                                camera = if (hasExternalDeepLinkCamera) {
+                                    state.camera
+                                } else {
+                                    CameraState(
+                                        centerX = profile.lastViewportX.toFloat(),
+                                        centerY = profile.lastViewportY.toFloat(),
+                                        zoom = profile.lastViewportZoom.toFloat().coerceIn(MIN_ZOOM, MAX_ZOOM)
+                                    )
+                                }
                             )
                         } else {
                             state.copy(
@@ -192,6 +236,160 @@ class WallViewModel(
                     }
                 }
         }
+    }
+
+    private fun observeSavedCorners() {
+        viewModelScope.launch {
+            repository.observeSavedCorners(currentUserId)
+                .collect { corners ->
+                    _uiState.update { it.copy(savedCorners = corners) }
+                }
+        }
+    }
+
+    private fun observeWallAdmires() {
+        viewModelScope.launch {
+            liveAdmiresStreamFlow.flatMapLatest { enabled ->
+                if (enabled) {
+                    repository.observePublicAdmires()
+                } else {
+                    flowOf(emptyList())
+                }
+            }.collect { admires: List<WallAdmire> ->
+                val counts = HashMap<String, Int>()
+                val mine = HashSet<String>()
+                var received = 0
+                for (a in admires) {
+                    counts[a.strokeId] = (counts[a.strokeId] ?: 0) + 1
+                    if (a.userId == currentUserId) {
+                        mine.add(a.strokeId)
+                    }
+                    if (a.strokeAuthorId == currentUserId) {
+                        received++
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        admireCountsByStroke = counts,
+                        myAdmiredStrokeIds = mine,
+                        totalAdmiresReceived = received
+                    )
+                }
+            }
+        }
+    }
+
+    fun updatePerformanceSettings(settings: PerformanceSettings) {
+        val prev = _uiState.value.performanceSettings
+        _uiState.update { it.copy(performanceSettings = settings) }
+        if (prev.liveWallStream && !settings.liveWallStream) {
+            // Snapshot currently visible strokes into manual cache so canvas stays populated
+            val current = (wallFeedState.value as? WallFeedState.Ready)?.strokes
+            if (current != null) {
+                manualWallStrokes.value = current
+            } else {
+                manualRefreshWall(silent = true)
+            }
+        } else if (!prev.liveWallStream && settings.liveWallStream) {
+            showNotice("Live wall sync resumed.")
+        }
+        if (!settings.animationsEnabled) {
+            cancelCameraGlide()
+        }
+    }
+
+    fun manualRefreshWall(silent: Boolean = false) {
+        if (_uiState.value.isRefreshingWall) return
+        _uiState.update { it.copy(isRefreshingWall = true) }
+        viewModelScope.launch {
+            val res = repository.fetchPublicWallStrokesOnce(forUserId = currentUserId)
+            _uiState.update { it.copy(isRefreshingWall = false) }
+            res.onSuccess { list ->
+                manualWallStrokes.value = list
+                if (!silent) {
+                    showNotice("Wall refreshed (${list.size} strokes).")
+                }
+            }.onFailure { err ->
+                if (!silent) {
+                    showNotice(err.localizedMessage ?: "Could not refresh wall.")
+                }
+            }
+        }
+    }
+
+    fun applyDeepLinkSpot(x: Float, y: Float, zoom: Float) {
+        hasExternalDeepLinkCamera = true
+        jumpToWorldPoint(x, y, zoom, animate = true)
+        val sx = WallSectorMath.sectorCoord(x)
+        val sy = WallSectorMath.sectorCoord(y)
+        showNotice("Arrived at shared spot · Sector ($sx, $sy)")
+    }
+
+    fun pinCurrentCorner(label: String) {
+        val cam = _uiState.value.camera
+        viewModelScope.launch {
+            val res = repository.addSavedCorner(
+                userId = currentUserId,
+                label = label,
+                x = cam.centerX,
+                y = cam.centerY,
+                zoom = cam.zoom
+            )
+            res.onSuccess {
+                showNotice("Corner pinned in Wall Atlas.")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Could not save corner.")
+            }
+        }
+    }
+
+    fun deleteSavedCorner(bookmarkId: String) {
+        viewModelScope.launch {
+            val res = repository.deleteSavedCorner(currentUserId, bookmarkId)
+            res.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Could not remove saved corner.")
+            }
+        }
+    }
+
+    fun toggleAdmireStroke(stroke: WallStroke) {
+        if (stroke.id.isBlank()) return
+        if (stroke.userId == currentUserId) {
+            val count = _uiState.value.admireCountsByStroke[stroke.id] ?: 0
+            showNotice(if (count == 1) "1 artist admired your drawing." else "$count artists admired your drawing.")
+            return
+        }
+        val currentlyAdmired = stroke.id in _uiState.value.myAdmiredStrokeIds
+        // Optimistic UI feedback even when Live Reactions stream is paused
+        _uiState.update { state ->
+            val nextMine = if (currentlyAdmired) state.myAdmiredStrokeIds - stroke.id else state.myAdmiredStrokeIds + stroke.id
+            val prevCount = state.admireCountsByStroke[stroke.id] ?: 0
+            val nextCount = if (currentlyAdmired) (prevCount - 1).coerceAtLeast(0) else prevCount + 1
+            val nextMap = state.admireCountsByStroke.toMutableMap().apply { put(stroke.id, nextCount) }
+            state.copy(myAdmiredStrokeIds = nextMine, admireCountsByStroke = nextMap)
+        }
+        viewModelScope.launch {
+            val res = repository.toggleAdmireStroke(currentUserId, stroke, currentlyAdmired)
+            res.onFailure { err ->
+                // Revert optimistic update on failure
+                _uiState.update { state ->
+                    val revertMine = if (currentlyAdmired) state.myAdmiredStrokeIds + stroke.id else state.myAdmiredStrokeIds - stroke.id
+                    val prevCount = state.admireCountsByStroke[stroke.id] ?: 0
+                    val revertCount = if (currentlyAdmired) prevCount + 1 else (prevCount - 1).coerceAtLeast(0)
+                    val revertMap = state.admireCountsByStroke.toMutableMap().apply { put(stroke.id, revertCount) }
+                    state.copy(myAdmiredStrokeIds = revertMine, admireCountsByStroke = revertMap)
+                }
+                showNotice(err.localizedMessage ?: "Could not update admiration.")
+            }
+        }
+    }
+
+    fun sampleStrokePigment(stroke: WallStroke) {
+        _uiState.update {
+            it.copy(selectedColorArgb = stroke.colorArgb)
+        }
+        scheduleViewportAndPreferenceSync()
+        showNotice("Pigment sampled from ${stroke.authorName}.")
     }
 
     private fun startQuotaClockTicker() {
@@ -444,6 +642,9 @@ class WallViewModel(
                 if (unlockedNow != null) {
                     _uiState.update { it.copy(newlyUnlockedTool = unlockedNow) }
                 }
+                if (!_uiState.value.performanceSettings.liveWallStream) {
+                    manualRefreshWall(silent = true)
+                }
             }.onFailure { err ->
                 showNotice(err.localizedMessage ?: "Stroke could not be saved to the wall.")
             }
@@ -471,6 +672,9 @@ class WallViewModel(
             _uiState.update { it.copy(isUndoing = false) }
             result.onSuccess {
                 showNotice("Last stroke undone (+1 hourly quota restored).")
+                if (!_uiState.value.performanceSettings.liveWallStream) {
+                    manualRefreshWall(silent = true)
+                }
             }.onFailure { err ->
                 showNotice(err.localizedMessage ?: "Unable to undo stroke.")
             }
@@ -575,12 +779,13 @@ class WallViewModel(
         val clampedZ = targetZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
         cancelCameraGlide()
 
+        val shouldAnimate = animate && _uiState.value.performanceSettings.animationsEnabled
         val start = _uiState.value.camera
         val delta = kotlin.math.hypot(
             (clampedX - start.centerX).toDouble(),
             (clampedY - start.centerY).toDouble()
         )
-        if (!animate || (delta < 2.0 && kotlin.math.abs(clampedZ - start.zoom) < 0.01f)) {
+        if (!shouldAnimate || (delta < 2.0 && kotlin.math.abs(clampedZ - start.zoom) < 0.01f)) {
             _uiState.update {
                 it.copy(camera = CameraState(clampedX, clampedY, clampedZ))
             }

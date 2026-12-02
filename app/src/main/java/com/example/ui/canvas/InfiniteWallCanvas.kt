@@ -62,7 +62,8 @@ fun InfiniteWallCanvas(
     onZoomToWorldRect: (minX: Float, minY: Float, maxX: Float, maxY: Float, vw: Float, vh: Float) -> Unit,
     modifier: Modifier = Modifier,
     highlightedUserId: String? = null,
-    onInspectTap: ((StrokePoint) -> Unit)? = null
+    onInspectTap: ((StrokePoint) -> Unit)? = null,
+    richSurfaceGrain: Boolean = true
 ) {
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var zoomBoxStart by remember { mutableStateOf<Offset?>(null) }
@@ -230,7 +231,7 @@ fun InfiniteWallCanvas(
             }
     ) {
         // 1. Infinite tactile limestone/cotton wall surface & architectural sector grid
-        drawInfiniteWallSurface(camera)
+        drawInfiniteWallSurface(camera, richSurfaceGrain = richSurfaceGrain)
 
         // 2. Highlight glow underlay for an inspected/located artist's strokes
         if (!highlightedUserId.isNullOrBlank()) {

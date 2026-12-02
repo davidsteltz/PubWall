@@ -99,7 +99,8 @@ private sealed interface ArchiveLoadState {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WallArchiveSheet(
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    preloadThumbnails: Boolean = true
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -247,7 +248,8 @@ fun WallArchiveSheet(
                         item(key = "timelapse_theater") {
                             ArchiveTimeLapseCard(
                                 snapshotsNewestFirst = current.snapshots,
-                                baseUrl = baseUrl
+                                baseUrl = baseUrl,
+                                preloadAllFrames = preloadThumbnails
                             )
                         }
                         items(current.snapshots, key = { it.id }) { snap ->
@@ -277,7 +279,8 @@ fun WallArchiveSheet(
 @Composable
 private fun ArchiveTimeLapseCard(
     snapshotsNewestFirst: List<WallArchiveSnapshot>,
-    baseUrl: String
+    baseUrl: String,
+    preloadAllFrames: Boolean = true
 ) {
     // Chronological order (oldest -> newest) so time flows naturally forward
     val frames = remember(snapshotsNewestFirst) { snapshotsNewestFirst.reversed() }
@@ -296,13 +299,21 @@ private fun ArchiveTimeLapseCard(
         else -> 1100L
     }
 
-    // Preload thumbnails for flicker-free time-lapse playback
-    LaunchedEffect(frames, baseUrl) {
-        for (snap in frames) {
-            if (!frameBitmaps.containsKey(snap.id)) {
-                val url = baseUrl.trimEnd('/') + "/" + snap.thumbPath.trimStart('/')
-                val bmp = fetchThumbnailBitmap(url)
-                if (bmp != null) frameBitmaps[snap.id] = bmp
+    // Load active frame on demand, and preload remaining frames only when enabled or actively playing
+    LaunchedEffect(frames, baseUrl, currentIndex, preloadAllFrames, isPlaying) {
+        val currentSnap = frames.getOrNull(currentIndex)
+        if (currentSnap != null && !frameBitmaps.containsKey(currentSnap.id)) {
+            val url = baseUrl.trimEnd('/') + "/" + currentSnap.thumbPath.trimStart('/')
+            val bmp = fetchThumbnailBitmap(url)
+            if (bmp != null) frameBitmaps[currentSnap.id] = bmp
+        }
+        if (preloadAllFrames || isPlaying) {
+            for (snap in frames) {
+                if (!frameBitmaps.containsKey(snap.id)) {
+                    val url = baseUrl.trimEnd('/') + "/" + snap.thumbPath.trimStart('/')
+                    val bmp = fetchThumbnailBitmap(url)
+                    if (bmp != null) frameBitmaps[snap.id] = bmp
+                }
             }
         }
     }

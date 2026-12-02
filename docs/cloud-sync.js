@@ -19,6 +19,8 @@ export class CloudWallBridge {
     this.sdk = null;
     this.unsubProfile = null;
     this.unsubWall = null;
+    this.unsubBookmarks = null;
+    this.unsubAdmires = null;
   }
 
   async init(onAuthStateChange) {
@@ -68,9 +70,19 @@ export class CloudWallBridge {
     }
   }
 
+  detachWallListener() {
+    if (this.unsubWall) { this.unsubWall(); this.unsubWall = null; }
+  }
+
+  detachAdmiresListener() {
+    if (this.unsubAdmires) { this.unsubAdmires(); this.unsubAdmires = null; }
+  }
+
   detachListeners() {
     if (this.unsubProfile) { this.unsubProfile(); this.unsubProfile = null; }
-    if (this.unsubWall) { this.unsubWall(); this.unsubWall = null; }
+    if (this.unsubBookmarks) { this.unsubBookmarks(); this.unsubBookmarks = null; }
+    this.detachWallListener();
+    this.detachAdmiresListener();
   }
 
   async ensureProfile(user) {
@@ -118,8 +130,9 @@ export class CloudWallBridge {
     }
   }
 
-  subscribe(uid, onProfile, onStrokes, onError) {
-    this.detachListeners();
+  subscribeProfile(uid, onProfile, onError) {
+    if (!this.configured || !this.initialized) return;
+    if (this.unsubProfile) { this.unsubProfile(); this.unsubProfile = null; }
     const rawGoogleName = this.auth?.currentUser?.displayName || "";
     const userRef = this.sdk.doc(this.db, "users", uid);
     this.unsubProfile = this.sdk.onSnapshot(
@@ -134,9 +147,67 @@ export class CloudWallBridge {
           });
         }
       },
-      (err) => onError(err)
+      (err) => { if (onError) onError(err); }
     );
+  }
 
+  subscribeBookmarks(uid, onBookmarks, onError) {
+    if (!this.configured || !this.initialized) return;
+    if (this.unsubBookmarks) { this.unsubBookmarks(); this.unsubBookmarks = null; }
+    const bmQuery = this.sdk.query(
+      this.sdk.collection(this.db, "users", uid, "bookmarks"),
+      this.sdk.orderBy("createdAt", "desc"),
+      this.sdk.limit(30)
+    );
+    this.unsubBookmarks = this.sdk.onSnapshot(
+      bmQuery,
+      (qs) => {
+        const list = [];
+        qs.forEach((docSnap) => {
+          const d = docSnap.data() || {};
+          list.push({
+            id: docSnap.id,
+            label: String(d.label || "Pinned Spot"),
+            x: Number(d.x || 0),
+            y: Number(d.y || 0),
+            zoom: Number(d.zoom || 1),
+            chunkId: String(d.chunkId || chunkIdFor(Number(d.x || 0), Number(d.y || 0)))
+          });
+        });
+        onBookmarks(list);
+      },
+      (err) => { if (onError) onError(err); }
+    );
+  }
+
+  async addBookmark(uid, label, x, y, zoom) {
+    const cleanLabel = String(label || "").trim().replace(/\s+/g, " ").slice(0, 32) || "Pinned Spot";
+    const id = `bm_${Date.now()}_${Math.floor(1000 + Math.random() * 8999)}`;
+    const clampedX = Math.max(-999000, Math.min(999000, Number(x) || 0));
+    const clampedY = Math.max(-999000, Math.min(999000, Number(y) || 0));
+    const clampedZ = Math.max(0.15, Math.min(8, Number(zoom) || 1));
+    const ref = this.sdk.doc(this.db, "users", uid, "bookmarks", id);
+    await this.sdk.setDoc(ref, {
+      userId: uid,
+      label: cleanLabel,
+      x: clampedX,
+      y: clampedY,
+      zoom: clampedZ,
+      chunkId: chunkIdFor(clampedX, clampedY),
+      createdAt: this.sdk.serverTimestamp()
+    });
+    return id;
+  }
+
+  async deleteBookmark(uid, bookmarkId) {
+    const ref = this.sdk.doc(this.db, "users", uid, "bookmarks", bookmarkId);
+    await this.sdk.deleteDoc(ref);
+  }
+
+  subscribeWall(forUid, onStrokes, onError) {
+    if (!this.configured || !this.initialized) return;
+    this.detachWallListener();
+    const rawGoogleName = forUid ? (this.auth?.currentUser?.displayName || "") : "";
     const wallQuery = this.sdk.query(
       this.sdk.collection(this.db, "wall_strokes"),
       this.sdk.where("visibility", "==", "public"),
@@ -149,7 +220,7 @@ export class CloudWallBridge {
         const list = [];
         qs.forEach((docSnap) => {
           const data = docSnap.data() || {};
-          const displayAuthor = data.userId === uid
+          const displayAuthor = forUid && data.userId === forUid
             ? maskRawGoogleNameIfUnchanged(data.authorName, rawGoogleName, "Wall Artist")
             : sanitizeCustomArtistName(data.authorName, "Wall Artist");
           list.push({
@@ -161,38 +232,80 @@ export class CloudWallBridge {
         list.reverse();
         onStrokes(list);
       },
-      (err) => onError(err)
+      (err) => { if (onError) onError(err); }
     );
   }
 
-  subscribePublicWall(onStrokes, onError) {
-    if (!this.configured || !this.initialized) return;
-    if (this.unsubWall) { this.unsubWall(); this.unsubWall = null; }
+  async fetchPublicWallOnce(forUid = null, limitCount = 350) {
+    if (!this.configured || !this.initialized) return [];
+    const rawGoogleName = forUid ? (this.auth?.currentUser?.displayName || "") : "";
     const wallQuery = this.sdk.query(
       this.sdk.collection(this.db, "wall_strokes"),
       this.sdk.where("visibility", "==", "public"),
       this.sdk.orderBy("createdAt", "desc"),
-      this.sdk.limit(500)
+      this.sdk.limit(limitCount)
     );
-    this.unsubWall = this.sdk.onSnapshot(
-      wallQuery,
+    const qs = await this.sdk.getDocs(wallQuery);
+    const list = [];
+    qs.forEach((docSnap) => {
+      const data = docSnap.data() || {};
+      const displayAuthor = forUid && data.userId === forUid
+        ? maskRawGoogleNameIfUnchanged(data.authorName, rawGoogleName, "Wall Artist")
+        : sanitizeCustomArtistName(data.authorName, "Wall Artist");
+      list.push({
+        id: docSnap.id,
+        ...data,
+        authorName: displayAuthor
+      });
+    });
+    list.reverse();
+    return list;
+  }
+
+  subscribeAdmires(onAdmires, onError) {
+    if (!this.configured || !this.initialized) return;
+    this.detachAdmiresListener();
+    const admiresQuery = this.sdk.query(
+      this.sdk.collection(this.db, "wall_admires"),
+      this.sdk.limit(1000)
+    );
+    this.unsubAdmires = this.sdk.onSnapshot(
+      admiresQuery,
       (qs) => {
         const list = [];
         qs.forEach((docSnap) => {
-          const data = docSnap.data() || {};
+          const d = docSnap.data() || {};
           list.push({
             id: docSnap.id,
-            ...data,
-            authorName: sanitizeCustomArtistName(data.authorName, "Wall Artist")
+            strokeId: String(d.strokeId || ""),
+            strokeAuthorId: String(d.strokeAuthorId || ""),
+            userId: String(d.userId || "")
           });
         });
-        list.reverse();
-        onStrokes(list);
+        onAdmires(list);
       },
-      (err) => {
-        if (onError) onError(err);
-      }
+      (err) => { if (onError) onError(err); }
     );
+  }
+
+  async toggleAdmire(uid, stroke, currentlyAdmired) {
+    if (!stroke || !stroke.id || !stroke.userId || stroke.userId === uid) {
+      throw new Error("You can only admire other artists' strokes.");
+    }
+    const admireId = `${stroke.id}__${uid}`;
+    const ref = this.sdk.doc(this.db, "wall_admires", admireId);
+    if (currentlyAdmired) {
+      await this.sdk.deleteDoc(ref);
+      return false;
+    } else {
+      await this.sdk.setDoc(ref, {
+        strokeId: stroke.id,
+        strokeAuthorId: stroke.userId,
+        userId: uid,
+        createdAt: this.sdk.serverTimestamp()
+      });
+      return true;
+    }
   }
 
   async commitStroke(uid, profile, strokeData, hourBucket, todayUtc, yesterdayUtc) {
@@ -304,13 +417,13 @@ export class CloudWallBridge {
 
   async deleteAccountAndData(uid) {
     this.detachListeners();
-    const myStrokes = await this.sdk.getDocs(
-      this.sdk.query(this.sdk.collection(this.db, "wall_strokes"), this.sdk.where("userId", "==", uid))
-    );
-    const myReports = await this.sdk.getDocs(
-      this.sdk.query(this.sdk.collection(this.db, "wall_reports"), this.sdk.where("reporterId", "==", uid))
-    );
-    const docsToDelete = [...myStrokes.docs, ...myReports.docs];
+    const [myStrokes, myReports, myAdmires, myBookmarks] = await Promise.all([
+      this.sdk.getDocs(this.sdk.query(this.sdk.collection(this.db, "wall_strokes"), this.sdk.where("userId", "==", uid))),
+      this.sdk.getDocs(this.sdk.query(this.sdk.collection(this.db, "wall_reports"), this.sdk.where("reporterId", "==", uid))),
+      this.sdk.getDocs(this.sdk.query(this.sdk.collection(this.db, "wall_admires"), this.sdk.where("userId", "==", uid))),
+      this.sdk.getDocs(this.sdk.collection(this.db, "users", uid, "bookmarks"))
+    ]);
+    const docsToDelete = [...myStrokes.docs, ...myReports.docs, ...myAdmires.docs, ...myBookmarks.docs];
     for (let i = 0; i < docsToDelete.length; i += 400) {
       const batch = this.sdk.writeBatch(this.db);
       docsToDelete.slice(i, i + 400).forEach((d) => batch.delete(d.ref));

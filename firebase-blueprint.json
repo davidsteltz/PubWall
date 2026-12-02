@@ -107,6 +107,46 @@
         "updatedAt"
       ]
     },
+    "SavedCorner": {
+      "title": "SavedCorner",
+      "description": "A user-pinned favorite spot on the infinite wall for quick warping from the Wall Atlas.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Short artist-chosen bookmark label (1-32 chars)."
+        },
+        "x": {
+          "type": "number",
+          "description": "World X coordinate (-1000000..1000000)."
+        },
+        "y": {
+          "type": "number",
+          "description": "World Y coordinate (-1000000..1000000)."
+        },
+        "zoom": {
+          "type": "number",
+          "description": "Saved zoom scale (0.15..8.0)."
+        },
+        "chunkId": {
+          "type": "string",
+          "description": "Spatial sector identifier of the bookmarked spot (e.g. c_0_0)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "label",
+        "x",
+        "y",
+        "zoom",
+        "chunkId",
+        "createdAt"
+      ]
+    },
     "WallStroke": {
       "title": "WallStroke",
       "description": "A single tactile drawing stroke etched onto the shared infinite public wall.",
@@ -208,6 +248,44 @@
         "createdAt"
       ]
     },
+    "WallAdmire": {
+      "title": "WallAdmire",
+      "description": "A quiet appreciation reaction placed by an authenticated user on another artist's public stroke.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user admiring the stroke."
+        },
+        "strokeId": {
+          "type": "string",
+          "description": "Document ID of the admired stroke in wall_strokes."
+        },
+        "strokeAuthorId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the stroke author."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": [
+            "public"
+          ],
+          "description": "Public visibility tag for aggregate admire counts on the wall."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "strokeId",
+        "strokeAuthorId",
+        "visibility",
+        "createdAt"
+      ]
+    },
     "WallReport": {
       "title": "WallReport",
       "description": "User-submitted moderation report flagging inappropriate artwork or artists on the public wall.",
@@ -272,11 +350,23 @@
       },
       "description": "Private per-user artist progression, hourly quota counter, safety preferences, and cross-device studio state."
     },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": {
+        "$ref": "#/entities/SavedCorner"
+      },
+      "description": "Owner-isolated saved corners (favorite wall coordinates) synced across devices."
+    },
     "/wall_strokes/{strokeId}": {
       "schema": {
         "$ref": "#/entities/WallStroke"
       },
-      "description": "Shared infinite public wall strokes observed in real time by all authenticated artists."
+      "description": "Shared infinite public wall strokes observed in real time by all authenticated artists and public Wall Gazers."
+    },
+    "/wall_admires/{admireId}": {
+      "schema": {
+        "$ref": "#/entities/WallAdmire"
+      },
+      "description": "Publicly countable quiet appreciation reactions on strokes, keyed deterministically as {strokeId}__{userId}."
     },
     "/wall_reports/{reportId}": {
       "schema": {

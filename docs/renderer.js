@@ -171,7 +171,7 @@ function seededRand(seed) {
   };
 }
 
-export function drawInfiniteWallSurface(ctx, w, h, camera) {
+export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = true) {
   ctx.fillStyle = "#F6F1E7";
   ctx.fillRect(0, 0, w, h);
 
@@ -184,8 +184,8 @@ export function drawInfiniteWallSurface(ctx, w, h, camera) {
   const worldTop = camera.centerY - halfH / zoom;
   const worldBottom = camera.centerY + halfH / zoom;
 
-  // Fine architectural dot grid when zoomed in enough (adaptive so wide 4K fits stay crisp and fast)
-  const dotStep = zoom >= 0.45 ? 100 : zoom >= 0.12 ? 300 : zoom >= 0.04 ? 1200 : 0;
+  // Fine architectural dot grid when rich surface grain is enabled and zoomed in enough
+  const dotStep = !richSurfaceGrain ? 0 : zoom >= 0.45 ? 100 : zoom >= 0.12 ? 300 : zoom >= 0.04 ? 1200 : 0;
   if (dotStep > 0 && dotStep * zoom >= 12) {
     const startDotX = Math.floor(worldLeft / dotStep) * dotStep;
     const startDotY = Math.floor(worldTop / dotStep) * dotStep;
@@ -236,7 +236,7 @@ export function drawInfiniteWallSurface(ctx, w, h, camera) {
   }
 }
 
-export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2) {
+export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, richSurfaceGrain = true) {
   const xs = stroke.pointsX;
   const ys = stroke.pointsY;
   const count = Math.min(xs.length, ys.length);
@@ -278,6 +278,17 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2) 
       ctx.lineTo(pts[i][0] + dx, pts[i][1] + dy);
     }
   };
+
+  if (!richSurfaceGrain) {
+    // Lightweight single-pass rendering when Paper & Brush Grain is off
+    if (toolId === "felt_marker") ctx.lineCap = "square";
+    tracePath(0, 0);
+    ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
+    ctx.lineWidth = sw;
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
 
   if (toolId === "stone_scratch") {
     // Sunlit limestone bevel highlight + sharp incised groove

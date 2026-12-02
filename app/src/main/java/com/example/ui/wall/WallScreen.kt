@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.outlined.Person
 import com.example.ui.theme.PubWallIcons
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -75,7 +76,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.DeepLinkSpot
 import com.example.R
+import com.example.data.PerformanceSettings
+import com.example.data.WallStroke
 import com.example.ai.StudioMuseViewModel
 import com.example.auth.deleteCurrentAuthAccount
 import com.example.auth.signOutUser
@@ -108,9 +112,11 @@ import com.example.ui.theme.CharcoalPanel
 import com.example.ui.theme.CharcoalPanelElevated
 import com.example.ui.theme.EspressoInk
 import com.example.ui.theme.LimestoneBorder
+import com.example.ui.theme.LimestoneCanvas
 import com.example.ui.theme.LimestonePaperLight
 import com.example.ui.theme.OchreGold
 import com.example.ui.theme.SageSync
+import com.example.ui.theme.TerracottaContainer
 import com.example.ui.theme.TerracottaPrimary
 import com.example.viewmodel.InteractionMode
 import com.example.viewmodel.WallFeedState
@@ -126,6 +132,10 @@ fun WallScreen(
     currentUserId: String,
     initialDisplayName: String,
     initialWallGazerMode: Boolean = false,
+    performanceSettings: PerformanceSettings = PerformanceSettings.Full,
+    onUpdatePerformanceSettings: (PerformanceSettings) -> Unit = {},
+    deepLinkSpot: DeepLinkSpot? = null,
+    onConsumeDeepLinkSpot: (DeepLinkSpot) -> Unit = {},
     pendingTrialStrokes: List<PendingTrialStroke> = emptyList(),
     onTrialStrokesConsumed: (publishedLocalIds: List<String>) -> Unit = {},
     onSignedOut: () -> Unit
@@ -146,7 +156,8 @@ fun WallScreen(
                 WallViewModel(
                     repository = WallRepository(db),
                     currentUserId = currentUserId,
-                    initialDisplayName = initialDisplayName
+                    initialDisplayName = initialDisplayName,
+                    initialPerformanceSettings = performanceSettings
                 )
             }
         }
@@ -154,6 +165,16 @@ fun WallScreen(
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val feedState by viewModel.wallFeedState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(performanceSettings) {
+        viewModel.updatePerformanceSettings(performanceSettings)
+    }
+
+    LaunchedEffect(deepLinkSpot) {
+        val spot = deepLinkSpot ?: return@LaunchedEffect
+        viewModel.applyDeepLinkSpot(spot.x, spot.y, spot.zoom)
+        onConsumeDeepLinkSpot(spot)
+    }
 
     LaunchedEffect(initialWallGazerMode) {
         if (initialWallGazerMode) {
@@ -187,6 +208,7 @@ fun WallScreen(
     var showMinimap by remember { mutableStateOf(false) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var inspectedArtist by remember { mutableStateOf<ArtistWallEntry?>(null) }
+    var inspectedStroke by remember { mutableStateOf<WallStroke?>(null) }
     var inspectedStrokeTool by remember { mutableStateOf<DrawingTool?>(null) }
     var inspectedIsSelf by remember { mutableStateOf(false) }
     var directReportTarget by remember { mutableStateOf<ArtistWallEntry?>(null) }
@@ -198,16 +220,26 @@ fun WallScreen(
         else -> emptyList()
     }
 
+    val animationsOn = uiState.performanceSettings.animationsEnabled
+    val liveWallOn = uiState.performanceSettings.liveWallStream
+
     // Live "Fresh Ink" detection for new strokes arriving from other artists
     var hasInitializedStrokeIds by remember { mutableStateOf(false) }
     var knownStrokeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var freshInkPulses by remember { mutableStateOf<List<FreshInkPulse>>(emptyList()) }
     var latestFreshInk by remember { mutableStateOf<FreshInkPulse?>(null) }
 
-    LaunchedEffect(feedState) {
+    LaunchedEffect(animationsOn, liveWallOn) {
+        if (!animationsOn || !liveWallOn) {
+            freshInkPulses = emptyList()
+            latestFreshInk = null
+        }
+    }
+
+    LaunchedEffect(feedState, animationsOn, liveWallOn) {
         if (feedState !is WallFeedState.Ready) return@LaunchedEffect
         val currentIds = strokes.map { it.id }.toSet()
-        if (!hasInitializedStrokeIds) {
+        if (!hasInitializedStrokeIds || !animationsOn || !liveWallOn) {
             knownStrokeIds = currentIds
             hasInitializedStrokeIds = true
             return@LaunchedEffect
@@ -243,13 +275,14 @@ fun WallScreen(
         val currentInspected = inspectedArtist
         if (currentInspected != null && currentInspected.userId in uiState.profile.blockedUserIds) {
             inspectedArtist = null
+            inspectedStroke = null
         }
     }
 
     val isActivelyDrawing = !uiState.wallGazerMode && uiState.activeDraftPoints.isNotEmpty()
     val hudAlpha by animateFloatAsState(
-        targetValue = if (isActivelyDrawing) 0.14f else 1f,
-        animationSpec = tween(durationMillis = if (isActivelyDrawing) 140 else 220),
+        targetValue = if (isActivelyDrawing && animationsOn) 0.14f else 1f,
+        animationSpec = tween(durationMillis = if (!animationsOn) 0 else if (isActivelyDrawing) 140 else 220),
         label = "hud_draw_fade"
     )
 
@@ -273,6 +306,7 @@ fun WallScreen(
                 uiState.interactionMode
             },
             highlightedUserId = inspectedArtist?.userId,
+            richSurfaceGrain = uiState.performanceSettings.richSurfaceGrain,
             onInspectTap = { worldPoint ->
                 val hit = StrokeHitTester.findNearestStroke(
                     strokes = strokes,
@@ -281,6 +315,7 @@ fun WallScreen(
                 )
                 if (hit == null) {
                     inspectedArtist = null
+                    inspectedStroke = null
                     inspectedStrokeTool = null
                     inspectedIsSelf = false
                 } else {
@@ -289,6 +324,7 @@ fun WallScreen(
                     val cx = ((hit.minX + hit.maxX) * 0.5).toFloat()
                     val cy = ((hit.minY + hit.maxY) * 0.5).toFloat()
                     inspectedIsSelf = hit.userId == currentUserId
+                    inspectedStroke = hit
                     inspectedStrokeTool = hit.tool
                     inspectedArtist = ArtistWallEntry(
                         userId = hit.userId,
@@ -306,6 +342,7 @@ fun WallScreen(
             onViewportSizeChanged = { viewportSize = it },
             onBeginStroke = {
                 inspectedArtist = null
+                inspectedStroke = null
                 viewModel.beginStroke(it)
             },
             onExtendStroke = { viewModel.extendStroke(it) },
@@ -365,46 +402,82 @@ fun WallScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left: Live Atlas / Sector Coordinate Pill
-                Surface(
-                    color = LimestonePaperLight.copy(alpha = 0.94f),
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, LimestoneBorder),
-                    shadowElevation = 4.dp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable { showAtlasSheet = true }
-                        .minimumInteractiveComponentSize()
-                        .testTag("wall_atlas_pill")
+                // Left: Live Atlas / Sector Coordinate Pill (+ manual Refresh when Live Wall Sync is paused)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        color = LimestonePaperLight.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showAtlasSheet = true }
+                            .minimumInteractiveComponentSize()
+                            .testTag("wall_atlas_pill")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when (feedState) {
-                                        is WallFeedState.Error -> MaterialTheme.colorScheme.error
-                                        WallFeedState.Loading -> OchreGold
-                                        is WallFeedState.Ready -> SageSync
-                                    }
-                                )
-                        )
-                        Icon(
-                            imageVector = PubWallIcons.Explore,
-                            contentDescription = stringResource(R.string.action_open_compass),
-                            tint = EspressoInk,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "S(${uiState.currentSector.first},${uiState.currentSector.second}) · $zoomPercent%",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = EspressoInk
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            !liveWallOn -> OchreGold
+                                            feedState is WallFeedState.Error -> MaterialTheme.colorScheme.error
+                                            feedState is WallFeedState.Loading -> OchreGold
+                                            else -> SageSync
+                                        }
+                                    )
+                            )
+                            Icon(
+                                imageVector = PubWallIcons.Explore,
+                                contentDescription = stringResource(R.string.action_open_compass),
+                                tint = EspressoInk,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "S(${uiState.currentSector.first},${uiState.currentSector.second}) · $zoomPercent%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = EspressoInk
+                            )
+                        }
+                    }
+
+                    if (!liveWallOn) {
+                        Surface(
+                            color = LimestonePaperLight.copy(alpha = 0.94f),
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f)),
+                            shadowElevation = 4.dp
+                        ) {
+                            IconButton(
+                                onClick = { viewModel.manualRefreshWall() },
+                                enabled = !uiState.isRefreshingWall,
+                                modifier = Modifier.testTag("manual_refresh_wall_button")
+                            ) {
+                                if (uiState.isRefreshingWall) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = TerracottaPrimary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = PubWallIcons.Sync,
+                                        contentDescription = stringResource(R.string.action_manual_refresh_wall),
+                                        tint = EspressoInk,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -913,7 +986,10 @@ fun WallScreen(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { inspectedArtist = null },
+                                    onClick = {
+                                        inspectedArtist = null
+                                        inspectedStroke = null
+                                    },
                                     modifier = Modifier.testTag("close_stroke_inspector_button")
                                 ) {
                                     Icon(
@@ -921,6 +997,94 @@ fun WallScreen(
                                         contentDescription = stringResource(R.string.inspector_close_desc),
                                         tint = EspressoInk
                                     )
+                                }
+                            }
+                            inspectedStroke?.let { tappedStroke ->
+                                val admireCount = uiState.admireCountsByStroke[tappedStroke.id] ?: 0
+                                val isAdmired = tappedStroke.id in uiState.myAdmiredStrokeIds
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (!inspectedIsSelf) {
+                                        FilledTonalButton(
+                                            onClick = { viewModel.toggleAdmireStroke(tappedStroke) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = if (isAdmired) TerracottaPrimary else LimestoneCanvas,
+                                                contentColor = if (isAdmired) LimestonePaperLight else EspressoInk
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("inspector_admire_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isAdmired) PubWallIcons.Favorite else PubWallIcons.FavoriteBorder,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            val label = if (isAdmired) {
+                                                stringResource(R.string.inspector_admired_action)
+                                            } else {
+                                                stringResource(R.string.inspector_admire_action)
+                                            }
+                                            Text(if (admireCount > 0) "$label · $admireCount" else label)
+                                        }
+                                    } else if (admireCount > 0) {
+                                        Surface(
+                                            color = TerracottaContainer.copy(alpha = 0.65f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = PubWallIcons.Favorite,
+                                                    contentDescription = null,
+                                                    tint = TerracottaPrimary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = stringResource(R.string.studio_admires_received_badge, admireCount),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = EspressoInk
+                                                )
+                                            }
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.sampleStrokePigment(tappedStroke) },
+                                        border = BorderStroke(1.dp, LimestoneBorder),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("inspector_sample_pigment_button")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(tappedStroke.colorArgb))
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Icon(
+                                            imageVector = PubWallIcons.Colorize,
+                                            contentDescription = null,
+                                            tint = EspressoInk,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = stringResource(R.string.inspector_sample_pigment),
+                                            color = EspressoInk
+                                        )
+                                    }
                                 }
                             }
                             if (!inspectedIsSelf) {
@@ -1231,6 +1395,10 @@ fun WallScreen(
             onDismiss = { showStudioSheet = false },
             onSelectTool = { viewModel.selectTool(it) },
             onSaveArtistName = { viewModel.updateArtistName(it) },
+            onUpdatePerformanceSettings = { next ->
+                onUpdatePerformanceSettings(next)
+                viewModel.updatePerformanceSettings(next)
+            },
             onOpenSafety = { showSafetySheet = true },
             onOpenArchive = { showArchiveSheet = true },
             onOpenGuidelines = { showGuidelinesViewer = true },
@@ -1255,11 +1423,17 @@ fun WallScreen(
             zoomPercent = zoomPercent,
             totalWallStrokes = strokes.size,
             sectors = viewModel.computeActiveSectors(strokes),
+            savedCorners = uiState.savedCorners,
             onDismiss = { showAtlasSheet = false },
             onJumpOrigin = { viewModel.jumpToWorldPoint(0f, 0f, 1f) },
             onCenterArtwork = { viewModel.centerOnArtwork(strokes) },
             onRandomArtwork = { viewModel.jumpToRandomArtwork(strokes) },
             onJumpSector = { cx, cy -> viewModel.jumpToSector(cx, cy) },
+            onPinCurrentCorner = { label -> viewModel.pinCurrentCorner(label) },
+            onJumpCorner = { corner ->
+                viewModel.jumpToWorldPoint(corner.x.toFloat(), corner.y.toFloat(), corner.zoom.toFloat())
+            },
+            onDeleteCorner = { id -> viewModel.deleteSavedCorner(id) },
             onShareSpot = { PostcardExporter.copyAndShareSpotLink(context, uiState.camera) },
             onExportPostcard = {
                 PostcardExporter.shareViewportPostcard(
@@ -1276,7 +1450,8 @@ fun WallScreen(
 
     if (showArchiveSheet) {
         WallArchiveSheet(
-            onDismiss = { showArchiveSheet = false }
+            onDismiss = { showArchiveSheet = false },
+            preloadThumbnails = uiState.performanceSettings.richSurfaceGrain && uiState.performanceSettings.liveWallStream
         )
     }
 
@@ -1290,6 +1465,7 @@ fun WallScreen(
                 viewModel.selectMode(InteractionMode.PAN)
                 viewModel.jumpToWorldPoint(entry.focusCenterX, entry.focusCenterY, 1.25f)
                 inspectedIsSelf = false
+                inspectedStroke = entry.previewStrokes.lastOrNull()
                 inspectedStrokeTool = entry.previewStrokes.lastOrNull()?.tool
                 inspectedArtist = entry
             },

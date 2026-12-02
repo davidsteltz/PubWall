@@ -125,6 +125,58 @@ data class SectorSummary(
     val artistCount: Int
 )
 
+/**
+ * Local per-device performance and data controls so users on slow connections or older hardware
+ * can disable individual real-time listeners, animations, or procedural canvas grain.
+ */
+data class PerformanceSettings(
+    val liveWallStream: Boolean = true,
+    val liveAdmiresStream: Boolean = true,
+    val animationsEnabled: Boolean = true,
+    val richSurfaceGrain: Boolean = true
+) {
+    val isSlowConnectionMode: Boolean
+        get() = !liveWallStream && !liveAdmiresStream && !animationsEnabled && !richSurfaceGrain
+
+    companion object {
+        val Full = PerformanceSettings(
+            liveWallStream = true,
+            liveAdmiresStream = true,
+            animationsEnabled = true,
+            richSurfaceGrain = true
+        )
+        val SlowConnection = PerformanceSettings(
+            liveWallStream = false,
+            liveAdmiresStream = false,
+            animationsEnabled = false,
+            richSurfaceGrain = false
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SavedCorner(
+    @DocumentId val id: String = "",
+    val label: String = "",
+    val x: Double = 0.0,
+    val y: Double = 0.0,
+    val zoom: Double = 1.0,
+    val chunkId: String = "c_0_0",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class WallAdmire(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val strokeId: String = "",
+    val strokeAuthorId: String = "",
+    val visibility: String = "public",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
 enum class ReportReason(val id: String, val label: String) {
     HATE_OR_HARASSMENT("hate_or_harassment", "Hate speech or harassment"),
     EXPLICIT_CONTENT("explicit_content", "Explicit or adult imagery"),

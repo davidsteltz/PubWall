@@ -135,6 +135,207 @@ class WallRepository(
                 emit(emptyList())
             }
 
+    /**
+     * One-shot fetch of public strokes used when the user disables Live Wall Sync
+     * (Slow Connection Mode / manual refresh) to save background bandwidth.
+     */
+    suspend fun fetchPublicWallStrokesOnce(
+        forUserId: String? = null,
+        limitCount: Long = 350L
+    ): Result<List<WallStroke>> {
+        val path = "wall_strokes"
+        return try {
+            val snapshot = db.collection("wall_strokes")
+                .whereEqualTo("visibility", "public")
+                .limit(limitCount)
+                .get()
+                .await()
+            val rawGoogleName = auth.currentUser?.displayName
+            val list = snapshot.toObjects(
+                WallStroke::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).map { stroke ->
+                val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
+                    maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
+                } else {
+                    sanitizeArtistName(stroke.authorName)
+                }
+                stroke.copy(authorName = displayAuthor)
+            }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeSavedCorners(userId: String): Flow<List<SavedCorner>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Refusing cross-user saved corners stream." }
+        val path = "users/$userId/bookmarks"
+        emitAll(
+            db.collection("users").document(userId).collection("bookmarks")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SavedCorner::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    emit(emptyList())
+                }
+        )
+    }
+
+    suspend fun addSavedCorner(
+        userId: String,
+        label: String,
+        x: Float,
+        y: Float,
+        zoom: Float
+    ): Result<String> {
+        var path = "users/$userId/bookmarks"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Refusing cross-user bookmark create." }
+            val clampedX = x.toDouble().coerceIn(-999_000.0, 999_000.0)
+            val clampedY = y.toDouble().coerceIn(-999_000.0, 999_000.0)
+            val clampedZoom = zoom.toDouble().coerceIn(0.15, 8.0)
+            val chunkId = WallSectorMath.chunkIdFor(clampedX.toFloat(), clampedY.toFloat())
+            val cleanLabel = label.trim().replace(Regex("\\s+"), " ").take(32)
+                .ifEmpty { "Sector (${WallSectorMath.sectorCoord(clampedX.toFloat())}, ${WallSectorMath.sectorCoord(clampedY.toFloat())})" }
+            val ref = db.collection("users").document(userId).collection("bookmarks").document()
+            path = ref.path
+            val payload = mapOf(
+                "label" to cleanLabel,
+                "x" to clampedX,
+                "y" to clampedY,
+                "zoom" to clampedZoom,
+                "chunkId" to chunkId,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            ref.set(payload).await()
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSavedCorner(userId: String, bookmarkId: String): Result<Unit> {
+        val path = "users/$userId/bookmarks/$bookmarkId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Refusing cross-user bookmark delete." }
+            require(bookmarkId.isNotBlank()) { "Bookmark ID must not be blank." }
+            db.collection("users").document(userId)
+                .collection("bookmarks").document(bookmarkId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observePublicAdmires(): Flow<List<WallAdmire>> = flow {
+        val uid = requireUserId()
+        val path = "wall_admires"
+        emitAll(
+            db.collection("wall_admires")
+                .whereEqualTo("visibility", "public")
+                .limit(1000L)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        WallAdmire::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    emit(emptyList())
+                }
+        )
+    }
+
+    fun observePublicAdmiresReadOnly(): Flow<List<WallAdmire>> =
+        db.collection("wall_admires")
+            .whereEqualTo("visibility", "public")
+            .limit(1000L)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(
+                    WallAdmire::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                emit(emptyList())
+            }
+
+    suspend fun toggleAdmireStroke(
+        userId: String,
+        stroke: WallStroke,
+        currentlyAdmired: Boolean
+    ): Result<Boolean> {
+        val admireId = "${stroke.id}__$userId"
+        val path = "wall_admires/$admireId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Refusing cross-user admire write." }
+            require(stroke.id.isNotBlank()) { "Stroke ID is required." }
+            require(stroke.userId != userId) { "Artists cannot admire their own stroke." }
+            val ref = db.collection("wall_admires").document(admireId)
+            if (currentlyAdmired) {
+                ref.delete().await()
+                Result.success(false)
+            } else {
+                val payload = mapOf(
+                    "userId" to userId,
+                    "strokeId" to stroke.id,
+                    "strokeAuthorId" to stroke.userId,
+                    "visibility" to "public",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                ref.set(payload).await()
+                Result.success(true)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (currentlyAdmired) OperationType.DELETE else OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun ensureUserProfile(userId: String, initialDisplayName: String): Result<UserProfile> {
         val path = "users/$userId"
         return try {
@@ -506,7 +707,35 @@ class WallRepository(
                 batch.commit().await()
             }
 
-            // 3. Delete user profile document
+            // 3. Delete all admires placed by this user
+            path = "wall_admires"
+            val myAdmires = db.collection("wall_admires")
+                .whereEqualTo("userId", userId)
+                .get()
+                .await()
+            for (chunk in myAdmires.documents.chunked(400)) {
+                val batch = db.batch()
+                for (doc in chunk) {
+                    batch.delete(doc.reference)
+                }
+                batch.commit().await()
+            }
+
+            // 4. Delete all saved corners under users/{userId}/bookmarks
+            path = "users/$userId/bookmarks"
+            val myBookmarks = db.collection("users").document(userId)
+                .collection("bookmarks")
+                .get()
+                .await()
+            for (chunk in myBookmarks.documents.chunked(400)) {
+                val batch = db.batch()
+                for (doc in chunk) {
+                    batch.delete(doc.reference)
+                }
+                batch.commit().await()
+            }
+
+            // 5. Delete user profile document
             path = "users/$userId"
             db.collection("users").document(userId).delete().await()
             Result.success(Unit)

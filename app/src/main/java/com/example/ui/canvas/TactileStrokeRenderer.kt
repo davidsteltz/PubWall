@@ -27,7 +27,10 @@ import kotlin.math.min
 
 object TactileStrokeRenderer {
 
-    fun DrawScope.drawInfiniteWallSurface(camera: CameraState) {
+    fun DrawScope.drawInfiniteWallSurface(
+        camera: CameraState,
+        richSurfaceGrain: Boolean = true
+    ) {
         // Warm gallery sunlit limestone gradient base
         drawRect(
             brush = Brush.radialGradient(
@@ -100,7 +103,7 @@ object TactileStrokeRenderer {
 
         // Tactile deterministic limestone/cotton paper grain specks anchored to world coordinates
         val grainTile = 160f
-        if (zoom >= 0.35f) {
+        if (richSurfaceGrain && zoom >= 0.35f) {
             val gStartX = floor(worldLeft / grainTile).toInt()
             val gEndX = floor(worldRight / grainTile).toInt()
             val gStartY = floor(worldTop / grainTile).toInt()

@@ -30,8 +30,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.outlined.Person
 import com.example.ui.theme.PubWallIcons
@@ -42,6 +44,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -73,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.DeepLinkSpot
 import com.example.R
 import com.example.ai.StudioMuseViewModel
 import com.example.auth.onGoogleSignInClicked
@@ -81,10 +85,14 @@ import com.example.data.DrawingTool
 import com.example.data.LocalDeviceWallStore
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PendingTrialStroke
+import com.example.data.PerformanceSettings
 import com.example.data.QuotaClock
+import com.example.data.SavedCorner
 import com.example.data.SectorSummary
+import com.example.data.StrokeHitTester
 import com.example.data.StrokePoint
 import com.example.data.StrokeSimplifier
+import com.example.data.WallAdmire
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
@@ -134,6 +142,10 @@ enum class GuestWallMode {
 fun GuestWallScreen(
     localStore: LocalDeviceWallStore,
     initialMode: GuestWallMode = GuestWallMode.TRY_NOW,
+    performanceSettings: PerformanceSettings = PerformanceSettings.Full,
+    onUpdatePerformanceSettings: (PerformanceSettings) -> Unit = {},
+    deepLinkSpot: DeepLinkSpot? = null,
+    onConsumeDeepLinkSpot: (DeepLinkSpot) -> Unit = {},
     onSignedInFromGuest: (startInGazerMode: Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -141,6 +153,9 @@ fun GuestWallScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var localState by remember(localStore) { mutableStateOf(localStore.loadState()) }
+    var savedCorners by remember(localStore) { mutableStateOf(localStore.loadLocalBookmarks()) }
+    var inspectedStroke by remember { mutableStateOf<WallStroke?>(null) }
+    var isRefreshingWall by remember { mutableStateOf(false) }
     var guestMode by remember(initialMode) { mutableStateOf(initialMode) }
     var interactionMode by remember(initialMode) {
         mutableStateOf(
@@ -236,37 +251,68 @@ fun GuestWallScreen(
 
     val publicWallRepository = remember(context) { WallRepository(context) }
     var publicWallStrokes by remember { mutableStateOf<List<WallStroke>>(emptyList()) }
+    var publicAdmires by remember { mutableStateOf<List<WallAdmire>>(emptyList()) }
     var hasInitializedPublicIds by remember { mutableStateOf(false) }
     var knownPublicIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var freshInkPulses by remember { mutableStateOf<List<FreshInkPulse>>(emptyList()) }
     var latestFreshInk by remember { mutableStateOf<FreshInkPulse?>(null) }
     var cameraGlideJob by remember { mutableStateOf<Job?>(null) }
 
-    LaunchedEffect(publicWallRepository) {
-        publicWallRepository.observePublicWallStrokesReadOnly().collect { strokes ->
-            publicWallStrokes = strokes
-            val currentIds = strokes.map { it.id }.toSet()
-            if (!hasInitializedPublicIds) {
-                knownPublicIds = currentIds
-                hasInitializedPublicIds = true
-            } else {
-                val newlyArrived = strokes.filter { it.id !in knownPublicIds }
-                knownPublicIds = currentIds
-                if (newlyArrived.isNotEmpty()) {
-                    val now = System.currentTimeMillis()
-                    val added = newlyArrived.map { s ->
-                        FreshInkPulse(
-                            id = s.id,
-                            worldX = ((s.minX + s.maxX) * 0.5).toFloat(),
-                            worldY = ((s.minY + s.maxY) * 0.5).toFloat(),
-                            authorName = s.authorName.ifBlank { "Artist" },
-                            createdAtMs = now
-                        )
+    val animationsOn = performanceSettings.animationsEnabled
+    val liveWallOn = performanceSettings.liveWallStream
+    val liveAdmiresOn = performanceSettings.liveAdmiresStream
+
+    LaunchedEffect(animationsOn, liveWallOn) {
+        if (!animationsOn || !liveWallOn) {
+            freshInkPulses = emptyList()
+            latestFreshInk = null
+        }
+    }
+
+    LaunchedEffect(publicWallRepository, liveWallOn, animationsOn) {
+        if (liveWallOn) {
+            publicWallRepository.observePublicWallStrokesReadOnly().collect { strokes ->
+                publicWallStrokes = strokes
+                val currentIds = strokes.map { it.id }.toSet()
+                if (!hasInitializedPublicIds || !animationsOn) {
+                    knownPublicIds = currentIds
+                    hasInitializedPublicIds = true
+                } else {
+                    val newlyArrived = strokes.filter { it.id !in knownPublicIds }
+                    knownPublicIds = currentIds
+                    if (newlyArrived.isNotEmpty()) {
+                        val now = System.currentTimeMillis()
+                        val added = newlyArrived.map { s ->
+                            FreshInkPulse(
+                                id = s.id,
+                                worldX = ((s.minX + s.maxX) * 0.5).toFloat(),
+                                worldY = ((s.minY + s.maxY) * 0.5).toFloat(),
+                                authorName = s.authorName.ifBlank { "Artist" },
+                                createdAtMs = now
+                            )
+                        }
+                        freshInkPulses = (freshInkPulses.filter { now - it.createdAtMs < 12_000L } + added).takeLast(12)
+                        latestFreshInk = added.last()
                     }
-                    freshInkPulses = (freshInkPulses.filter { now - it.createdAtMs < 12_000L } + added).takeLast(12)
-                    latestFreshInk = added.last()
                 }
             }
+        } else if (publicWallStrokes.isEmpty()) {
+            val fetched = publicWallRepository.fetchPublicWallStrokesOnce()
+            fetched.onSuccess { strokes ->
+                publicWallStrokes = strokes
+                knownPublicIds = strokes.map { it.id }.toSet()
+                hasInitializedPublicIds = true
+            }
+        }
+    }
+
+    LaunchedEffect(publicWallRepository, liveAdmiresOn) {
+        if (liveAdmiresOn) {
+            publicWallRepository.observePublicAdmiresReadOnly().collect { list ->
+                publicAdmires = list
+            }
+        } else {
+            publicAdmires = emptyList()
         }
     }
 
@@ -276,6 +322,10 @@ fun GuestWallScreen(
         if (latestFreshInk?.id == active.id) {
             latestFreshInk = null
         }
+    }
+
+    val admireCountByStroke = remember(publicAdmires) {
+        publicAdmires.groupingBy { it.strokeId }.eachCount()
     }
 
     val localWallStrokes = remember(localState.strokes, profile.artistName, localState.deviceId) {
@@ -297,8 +347,8 @@ fun GuestWallScreen(
     val zoomPercent = (camera.zoom * 100f).roundToInt()
     val isActivelyDrawing = !isGazer && draftPoints.isNotEmpty()
     val hudAlpha by animateFloatAsState(
-        targetValue = if (isActivelyDrawing) 0.14f else 1f,
-        animationSpec = tween(durationMillis = if (isActivelyDrawing) 140 else 220),
+        targetValue = if (isActivelyDrawing && animationsOn) 0.14f else 1f,
+        animationSpec = tween(durationMillis = if (!animationsOn) 0 else if (isActivelyDrawing) 140 else 220),
         label = "guest_hud_draw_fade"
     )
 
@@ -353,7 +403,7 @@ fun GuestWallScreen(
         cancelGlide()
         val start = camera
         val dist = hypot((tx - start.centerX).toDouble(), (ty - start.centerY).toDouble())
-        if (dist < 2.0 && abs(tz - start.zoom) < 0.01f) {
+        if (!performanceSettings.animationsEnabled || (dist < 2.0 && abs(tz - start.zoom) < 0.01f)) {
             camera = CameraState(tx, ty, tz)
             return
         }
@@ -373,6 +423,33 @@ fun GuestWallScreen(
                 delay(16L)
             }
             cameraGlideJob = null
+        }
+    }
+
+    // Handle incoming shared-spot deep links (?x=&y=&z=)
+    LaunchedEffect(deepLinkSpot?.token) {
+        val spot = deepLinkSpot ?: return@LaunchedEffect
+        glideCameraTo(spot.x, spot.y, spot.zoom)
+        val sx = WallSectorMath.sectorCoord(spot.x)
+        val sy = WallSectorMath.sectorCoord(spot.y)
+        notice = "Arrived at shared spot · Sector ($sx, $sy)"
+        onConsumeDeepLinkSpot(spot)
+    }
+
+    fun manualRefreshPublicWall() {
+        if (isRefreshingWall) return
+        isRefreshingWall = true
+        scope.launch {
+            val result = publicWallRepository.fetchPublicWallStrokesOnce()
+            result.onSuccess { strokes ->
+                publicWallStrokes = strokes
+                knownPublicIds = strokes.map { it.id }.toSet()
+                hasInitializedPublicIds = true
+                notice = "Wall refreshed · ${strokes.size} strokes"
+            }.onFailure {
+                notice = "Unable to refresh wall right now."
+            }
+            isRefreshingWall = false
         }
     }
 
@@ -438,9 +515,19 @@ fun GuestWallScreen(
             } else {
                 interactionMode
             },
+            highlightedUserId = inspectedStroke?.userId,
+            richSurfaceGrain = performanceSettings.richSurfaceGrain,
+            onInspectTap = { worldPoint ->
+                inspectedStroke = StrokeHitTester.findNearestStroke(
+                    strokes = displayedWallStrokes,
+                    worldPoint = worldPoint,
+                    toleranceWorld = (26f / camera.zoom).coerceIn(6f, 90f)
+                )
+            },
             onViewportSizeChanged = { viewportSize = it },
             onBeginStroke = { pt ->
                 if (isGazer) return@InfiniteWallCanvas
+                inspectedStroke = null
                 if (isQuotaExhausted) {
                     notice = "Hourly limit reached ($MAX_STROKES_PER_HOUR/$MAX_STROKES_PER_HOUR). " +
                         "Resets in ${QuotaClock.formatCountdown(secondsUntilQuotaReset)}."
@@ -556,6 +643,35 @@ fun GuestWallScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = EspressoInk
                             )
+                        }
+                    }
+
+                    if (!liveWallOn) {
+                        Surface(
+                            color = LimestonePaperLight.copy(alpha = 0.94f),
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f)),
+                            shadowElevation = 4.dp
+                        ) {
+                            IconButton(
+                                onClick = { manualRefreshPublicWall() },
+                                enabled = !isRefreshingWall,
+                                modifier = Modifier.testTag("guest_manual_refresh_wall_button")
+                            ) {
+                                if (isRefreshingWall) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = EspressoInk,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = PubWallIcons.Sync,
+                                        contentDescription = stringResource(R.string.action_manual_refresh_wall),
+                                        tint = EspressoInk
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -741,7 +857,7 @@ fun GuestWallScreen(
 
             // Live "Fresh Ink" jump pill when another artist sketches on the live wall
             AnimatedVisibility(
-                visible = latestFreshInk != null,
+                visible = latestFreshInk != null && animationsOn && liveWallOn,
                 enter = slideInVertically { -it / 2 } + fadeIn(),
                 exit = slideOutVertically { -it / 2 } + fadeOut()
             ) {
@@ -809,7 +925,7 @@ fun GuestWallScreen(
                 glideCameraTo(rx, ry, 1f)
             },
             onDismiss = { showMinimap = false },
-            freshInkPulses = freshInkPulses,
+            freshInkPulses = if (animationsOn && liveWallOn) freshInkPulses else emptyList(),
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
@@ -918,9 +1034,147 @@ fun GuestWallScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Compact Stroke Inspector Card (Pigment Sampler + Admire Count)
+            AnimatedVisibility(
+                visible = inspectedStroke != null,
+                enter = slideInVertically { it / 2 } + fadeIn(),
+                exit = slideOutVertically { it / 2 } + fadeOut()
+            ) {
+                val stroke = inspectedStroke
+                if (stroke != null) {
+                    val isSelf = stroke.userId == localState.deviceId
+                    val admireCount = admireCountByStroke[stroke.id] ?: 0
+                    val sectorText = WallSectorMath.parseSector(stroke.chunkId)?.let { "S(${it.first},${it.second})" }
+                        ?: stroke.chunkId
+                    val sampledPigment = AtelierPalette.pigments.firstOrNull { it.argb == stroke.colorArgb }
+                    Surface(
+                        color = LimestonePaperLight.copy(alpha = 0.97f),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.5.dp, OchreGold),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 560.dp)
+                            .testTag("guest_stroke_inspector_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = if (isSelf) {
+                                            "Your Sketch (${profile.artistName})"
+                                        } else {
+                                            "Artist: ${WallRepository.sanitizeArtistName(stroke.authorName)}"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = EspressoInk
+                                    )
+                                    Text(
+                                        text = "${stroke.tool.displayName} • $sectorText",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { inspectedStroke = null },
+                                    modifier = Modifier.testTag("guest_dismiss_inspector_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = stringResource(R.string.action_close),
+                                        tint = EspressoInk
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (!isSelf) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            notice = "Sign in with Google to admire artwork on the shared wall."
+                                            triggerGoogleSignIn()
+                                        },
+                                        border = BorderStroke(1.dp, LimestoneBorder),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("guest_inspector_admire_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = PubWallIcons.FavoriteBorder,
+                                            contentDescription = null,
+                                            tint = TerracottaPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (admireCount > 0) {
+                                                "${stringResource(R.string.inspector_admire_action)} ($admireCount)"
+                                            } else {
+                                                stringResource(R.string.inspector_admire_action)
+                                            },
+                                            color = EspressoInk,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                if (!isGazer) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectAndPersistColor(stroke.colorArgb)
+                                            inspectedStroke = null
+                                            notice = if (sampledPigment != null) {
+                                                "Picked ${sampledPigment.name} pigment"
+                                            } else {
+                                                "Picked color from wall"
+                                            }
+                                        },
+                                        border = BorderStroke(1.dp, LimestoneBorder),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("guest_inspector_pick_color_button")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clip(CircleShape)
+                                                .background(AtelierPalette.colorFromArgb(stroke.colorArgb))
+                                                .border(1.dp, EspressoInk.copy(alpha = 0.35f), CircleShape)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = stringResource(R.string.inspector_sample_pigment),
+                                            color = EspressoInk,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // First-Time Dismissible Navigation Tip (Draw vs. Pan / Wall Gazer)
             AnimatedVisibility(
-                visible = showNavTip && !isGazer && !showPigmentDrawer,
+                visible = showNavTip && !isGazer && !showPigmentDrawer && inspectedStroke == null,
                 enter = slideInVertically { it / 2 } + fadeIn(),
                 exit = slideOutVertically { it / 2 } + fadeOut()
             ) {
@@ -1253,6 +1507,8 @@ fun GuestWallScreen(
             currentHourBucket = currentHourBucket,
             secondsUntilQuotaReset = secondsUntilQuotaReset,
             isSigningIn = isSigningIn,
+            performanceSettings = performanceSettings,
+            onUpdatePerformanceSettings = onUpdatePerformanceSettings,
             onDismiss = { showStudioSheet = false },
             onSelectTool = { selectAndPersistTool(it) },
             onSaveArtistName = { name ->
@@ -1282,6 +1538,7 @@ fun GuestWallScreen(
             zoomPercent = zoomPercent,
             totalWallStrokes = displayedWallStrokes.size,
             sectors = sectors,
+            savedCorners = savedCorners,
             onDismiss = { showAtlasSheet = false },
             onJumpOrigin = { glideCameraTo(0f, 0f, 1f) },
             onCenterArtwork = {
@@ -1299,6 +1556,17 @@ fun GuestWallScreen(
             onJumpSector = { cx, cy ->
                 val (wx, wy) = WallSectorMath.sectorCenterWorld(cx, cy)
                 glideCameraTo(wx, wy, 0.85f)
+            },
+            onPinCurrentCorner = { label ->
+                savedCorners = localStore.addLocalBookmark(label, camera.centerX, camera.centerY, camera.zoom)
+                notice = "Pinned corner \"$label\""
+            },
+            onJumpCorner = { corner ->
+                glideCameraTo(corner.x.toFloat(), corner.y.toFloat(), corner.zoom.toFloat())
+                notice = "Jumped to \"${corner.label}\""
+            },
+            onDeleteCorner = { cornerId ->
+                savedCorners = localStore.deleteLocalBookmark(cornerId)
             },
             onShareSpot = {
                 PostcardExporter.copyAndShareSpotLink(context, camera)
@@ -1319,7 +1587,8 @@ fun GuestWallScreen(
 
     if (showArchiveSheet) {
         WallArchiveSheet(
-            onDismiss = { showArchiveSheet = false }
+            onDismiss = { showArchiveSheet = false },
+            preloadThumbnails = performanceSettings.richSurfaceGrain && performanceSettings.liveWallStream
         )
     }
 
@@ -1374,7 +1643,9 @@ fun GuestWallScreen(
                 showClearDataDialog = false
                 draftPoints = emptyList()
                 newlyUnlockedTool = null
+                inspectedStroke = null
                 localState = localStore.clearAllLocalData()
+                savedCorners = localStore.loadLocalBookmarks()
                 selectedTool = DrawingTool.GRAPHITE_PENCIL
                 selectedColorArgb = AtelierPalette.defaultColorArgb
                 strokeWidth = DrawingTool.GRAPHITE_PENCIL.defaultWidth
