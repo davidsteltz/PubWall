@@ -161,6 +161,26 @@ function escapeHtml(str) {
 const localStore = loadLocalStore();
 const cloud = new CloudWallBridge();
 
+// Parse optional shareable spot link query params (?x=420&y=-180&z=1.2)
+const urlSpot = (() => {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has("x") || !params.has("y")) return null;
+    const x = Number(params.get("x"));
+    const y = Number(params.get("y"));
+    const zRaw = params.has("z") ? Number(params.get("z")) : 1;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const z = Number.isFinite(zRaw) ? Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zRaw)) : 1;
+    return {
+      centerX: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, x)),
+      centerY: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, y)),
+      zoom: z
+    };
+  } catch {
+    return null;
+  }
+})();
+
 const state = {
   user: null,
   cloudProfile: null,
@@ -170,11 +190,12 @@ const state = {
   selectedTool: toolById(localStore.profile.selectedTool),
   selectedColor: localStore.profile.selectedColor,
   strokeWidth: toolById(localStore.profile.selectedTool).defaultWidth,
-  camera: {
+  camera: urlSpot ? { ...urlSpot } : {
     centerX: localStore.profile.lastViewportX,
     centerY: localStore.profile.lastViewportY,
     zoom: localStore.profile.lastViewportZoom
   },
+  hasUrlSpot: Boolean(urlSpot),
   showMinimap: false,
   showPigments: false,
   draftPoints: [],
@@ -187,12 +208,22 @@ const state = {
   notice: null,
   noticeTimer: null,
   viewportSaveTimer: null,
+  cameraGlideRaf: null,
   minimapTransform: null,
+  knownCloudIds: null,
+  freshPulses: [],
+  latestFreshInk: null,
+  freshInkTimer: null,
+  freshPulseRaf: null,
   activeModal: null, // "studio" | "atlas" | "archive" | "safety" | "guidelines" | "report" | "clear" | "delete"
   reportTarget: null,
   archiveLoading: false,
   archiveError: null,
   archiveManifest: null,
+  timelapseIndex: 0,
+  timelapsePlaying: false,
+  timelapseSpeedStep: 0,
+  timelapseTimer: null,
   exporting4k: false,
   showNavTip: (() => {
     try { return localStorage.getItem(NAV_TIP_KEY) !== "1"; } catch { return true; }
@@ -258,6 +289,7 @@ const elGazerBtn = document.getElementById("btn-gazer");
 const elSignInBtn = document.getElementById("btn-signin");
 const elBanner = document.getElementById("status-banner");
 const elUnlockBanner = document.getElementById("unlock-banner");
+const elFreshInkPill = document.getElementById("fresh-ink-pill");
 const elZoomReadout = document.getElementById("zoom-readout");
 const elMinimapToggle = document.getElementById("btn-minimap-toggle");
 const elNavTipCard = document.getElementById("nav-tip-card");
@@ -345,10 +377,11 @@ function renderCanvas() {
     }
   }
 
+  document.body.classList.toggle("drawing-active", state.draftPoints.length > 0);
   emptyWhisper.classList.toggle("hidden", strokes.length > 0 || state.draftPoints.length > 0);
 
   if (state.showMinimap) {
-    state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH);
+    state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, state.freshPulses);
   }
 }
 
@@ -370,7 +403,53 @@ function scheduleViewportSave() {
   }, 650);
 }
 
+function cancelCameraGlide() {
+  if (state.cameraGlideRaf != null) {
+    cancelAnimationFrame(state.cameraGlideRaf);
+    state.cameraGlideRaf = null;
+  }
+}
+
+function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360) {
+  const tx = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, targetX));
+  const ty = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, targetY));
+  const tz = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetZoom));
+  cancelCameraGlide();
+
+  const startX = state.camera.centerX;
+  const startY = state.camera.centerY;
+  const startZ = state.camera.zoom;
+  if (Math.hypot(tx - startX, ty - startY) < 2 && Math.abs(tz - startZ) < 0.01) {
+    state.camera = { centerX: tx, centerY: ty, zoom: tz };
+    scheduleViewportSave();
+    renderCanvas();
+    renderHUD();
+    return;
+  }
+
+  const startTime = performance.now();
+  const step = (now) => {
+    const t = Math.min(1, Math.max(0, (now - startTime) / durationMs));
+    const eased = 1 - Math.pow(1 - t, 3);
+    state.camera = {
+      centerX: startX + (tx - startX) * eased,
+      centerY: startY + (ty - startY) * eased,
+      zoom: startZ + (tz - startZ) * eased
+    };
+    renderCanvas();
+    renderHUD();
+    if (t < 1) {
+      state.cameraGlideRaf = requestAnimationFrame(step);
+    } else {
+      state.cameraGlideRaf = null;
+      scheduleViewportSave();
+    }
+  };
+  state.cameraGlideRaf = requestAnimationFrame(step);
+}
+
 function panBy(dx, dy) {
+  cancelCameraGlide();
   state.camera.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, state.camera.centerX - dx / state.camera.zoom));
   state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, state.camera.centerY - dy / state.camera.zoom));
   scheduleViewportSave();
@@ -379,6 +458,7 @@ function panBy(dx, dy) {
 }
 
 function zoomAround(factor, focalOffsetX = 0, focalOffsetY = 0) {
+  cancelCameraGlide();
   const oldZ = state.camera.zoom;
   const newZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, oldZ * factor));
   if (newZ === oldZ) return;
@@ -396,21 +476,14 @@ function zoomToWorldRect(minX, minY, maxX, maxY) {
   const rw = Math.max(40, maxX - minX);
   const rh = Math.max(40, maxY - minY);
   const targetZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.min((viewW * 0.85) / rw, (viewH * 0.85) / rh)));
-  state.camera.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, (minX + maxX) * 0.5));
-  state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, (minY + maxY) * 0.5));
-  state.camera.zoom = targetZ;
   state.mode = state.wallGazer ? "pan" : "draw";
-  scheduleViewportSave();
-  renderCanvas();
-  renderHUD();
+  glideCameraTo((minX + maxX) * 0.5, (minY + maxY) * 0.5, targetZ);
 }
 
 function fitActiveWall() {
   const strokes = activeStrokes();
   if (!strokes.length) {
-    state.camera = { centerX: 0, centerY: 0, zoom: 1 };
-    renderCanvas();
-    renderHUD();
+    glideCameraTo(0, 0, 1);
     return;
   }
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -426,51 +499,23 @@ function fitActiveWall() {
 function centerOnArtwork() {
   const strokes = activeStrokes();
   if (!strokes.length) {
-    state.camera = { centerX: 0, centerY: 0, zoom: 1 };
-    scheduleViewportSave();
-    renderCanvas();
-    renderHUD();
+    glideCameraTo(0, 0, 1);
     return;
   }
-  const centers = strokes.map((s) => ({
-    x: (s.minX + s.maxX) * 0.5,
-    y: (s.minY + s.maxY) * 0.5
-  }));
-  const sortedX = centers.map((c) => c.x).sort((a, b) => a - b);
-  const sortedY = centers.map((c) => c.y).sort((a, b) => a - b);
-  const mid = Math.floor(centers.length / 2);
-  const medX = centers.length % 2 === 1 ? sortedX[mid] : (sortedX[mid - 1] + sortedX[mid]) * 0.5;
-  const medY = centers.length % 2 === 1 ? sortedY[mid] : (sortedY[mid - 1] + sortedY[mid]) * 0.5;
-
-  let nearest = centers[0];
-  let nearestDistSq = Infinity;
-  for (const pt of centers) {
-    const dx = pt.x - medX;
-    const dy = pt.y - medY;
-    const dSq = dx * dx + dy * dy;
-    if (dSq < nearestDistSq) {
-      nearestDistSq = dSq;
-      nearest = pt;
-    }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const s of strokes) {
+    if (s.minX < minX) minX = s.minX;
+    if (s.minY < minY) minY = s.minY;
+    if (s.maxX > maxX) maxX = s.maxX;
+    if (s.maxY > maxY) maxY = s.maxY;
   }
-  const target = nearestDistSq <= 350 * 350 ? { x: medX, y: medY } : nearest;
-  state.camera = {
-    centerX: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, target.x)),
-    centerY: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, target.y)),
-    zoom: 1
-  };
-  scheduleViewportSave();
-  renderCanvas();
-  renderHUD();
+  glideCameraTo((minX + maxX) * 0.5, (minY + maxY) * 0.5, 1);
 }
 
 function jumpToRandomArtwork() {
   const strokes = activeStrokes();
   if (!strokes.length) {
-    state.camera = { centerX: 0, centerY: 0, zoom: 1 };
-    scheduleViewportSave();
-    renderCanvas();
-    renderHUD();
+    glideCameraTo(0, 0, 1);
     return;
   }
   const curX = state.camera.centerX;
@@ -513,16 +558,83 @@ function jumpToRandomArtwork() {
     const pool = away.length ? away : strokes;
     chosen = pool[Math.floor(Math.random() * pool.length)];
   }
-  const tx = (chosen.minX + chosen.maxX) * 0.5;
-  const ty = (chosen.minY + chosen.maxY) * 0.5;
-  state.camera = {
-    centerX: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, tx)),
-    centerY: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, ty)),
-    zoom: 1
+  glideCameraTo((chosen.minX + chosen.maxX) * 0.5, (chosen.minY + chosen.maxY) * 0.5, 1);
+}
+
+function buildSpotLink() {
+  const base = `${window.location.origin}${window.location.pathname}`;
+  const x = Math.round(state.camera.centerX);
+  const y = Math.round(state.camera.centerY);
+  const z = state.camera.zoom.toFixed(2);
+  return `${base}?x=${x}&y=${y}&z=${z}`;
+}
+
+async function copySpotLink() {
+  const url = buildSpotLink();
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(url);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = url;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    showNotice("Spot link copied! Share it to jump right here.");
+  } catch {
+    showNotice(`Spot link: ${url}`);
+  }
+}
+
+function ensureFreshPulseLoop() {
+  if (state.freshPulseRaf != null) return;
+  const tick = () => {
+    const now = Date.now();
+    state.freshPulses = state.freshPulses.filter((p) => now - p.createdAtMs < 12000);
+    if (state.showMinimap && state.freshPulses.length > 0) {
+      state.minimapTransform = drawMinimap(minimapCanvas, activeStrokes(), state.camera, viewW, viewH, state.freshPulses);
+    }
+    if (state.freshPulses.length > 0) {
+      state.freshPulseRaf = requestAnimationFrame(tick);
+    } else {
+      state.freshPulseRaf = null;
+    }
   };
-  scheduleViewportSave();
-  renderCanvas();
-  renderHUD();
+  state.freshPulseRaf = requestAnimationFrame(tick);
+}
+
+function ingestCloudStrokes(strokes) {
+  state.cloudStrokes = strokes;
+  const ids = new Set(strokes.map((s) => s.id));
+  if (state.knownCloudIds === null) {
+    state.knownCloudIds = ids;
+    return;
+  }
+  const myId = state.user ? state.user.uid : localStore.deviceId;
+  const newlyArrived = strokes.filter((s) => !state.knownCloudIds.has(s.id) && s.userId !== myId);
+  state.knownCloudIds = ids;
+  if (newlyArrived.length > 0) {
+    const now = Date.now();
+    const added = newlyArrived.map((s) => ({
+      id: s.id,
+      worldX: (s.minX + s.maxX) * 0.5,
+      worldY: (s.minY + s.maxY) * 0.5,
+      authorName: sanitizeCustomArtistName(s.authorName, "Artist"),
+      createdAtMs: now
+    }));
+    state.freshPulses = [...state.freshPulses.filter((p) => now - p.createdAtMs < 12000), ...added].slice(-12);
+    state.latestFreshInk = added[added.length - 1];
+    if (state.freshInkTimer) clearTimeout(state.freshInkTimer);
+    state.freshInkTimer = setTimeout(() => {
+      state.latestFreshInk = null;
+      renderHUD();
+    }, 14000);
+    ensureFreshPulseLoop();
+  }
 }
 
 // --- Stroke Commit & Undo ---
@@ -809,6 +921,7 @@ canvas.addEventListener(
 // Minimap click-to-pan
 minimapCanvas.addEventListener("pointerdown", (e) => {
   if (!state.minimapTransform) return;
+  cancelCameraGlide();
   const rect = minimapCanvas.getBoundingClientRect();
   const mx = e.clientX - rect.left;
   const my = e.clientY - rect.top;
@@ -893,6 +1006,14 @@ function renderHUD() {
     elBanner.classList.toggle("gold", exhausted);
   } else {
     elBanner.classList.add("hidden");
+  }
+
+  // Live "Fresh Ink" jump pill
+  if (state.latestFreshInk) {
+    elFreshInkPill.classList.remove("hidden");
+    elFreshInkPill.innerHTML = `<span class="fresh-ink-dot"></span><span>Fresh ink · ${escapeHtml(state.latestFreshInk.authorName)} →</span>`;
+  } else {
+    elFreshInkPill.classList.add("hidden");
   }
 
   // First-time navigation tip (Draw vs. Pan / Wall Gazer)
@@ -1219,8 +1340,161 @@ function exportCurrentWall4K() {
   }, 40);
 }
 
+function exportViewportPostcard() {
+  try {
+    const cardW = 1600;
+    const cardH = 1200;
+    const pad = 52;
+    const footerH = 112;
+    const artW = cardW - pad * 2;
+    const artH = cardH - pad - footerH;
+
+    const off = document.createElement("canvas");
+    off.width = cardW;
+    off.height = cardH;
+    const octx = off.getContext("2d");
+
+    // Gallery mat
+    octx.fillStyle = "#FBF8F2";
+    octx.fillRect(0, 0, cardW, cardH);
+
+    // Clip & render exact current viewport view
+    octx.save();
+    octx.beginPath();
+    octx.rect(pad, pad, artW, artH);
+    octx.clip();
+    octx.translate(pad, pad);
+
+    const worldSpanW = Math.max(100, viewW / state.camera.zoom);
+    const worldSpanH = Math.max(100, viewH / state.camera.zoom);
+    const postZoom = Math.max(artW / worldSpanW, artH / worldSpanH);
+    const postCamera = {
+      centerX: state.camera.centerX,
+      centerY: state.camera.centerY,
+      zoom: postZoom
+    };
+
+    drawInfiniteWallSurface(octx, artW, artH, postCamera);
+    for (const s of activeStrokes()) {
+      drawStrokeTactile(octx, s, artW, artH, postCamera, 1.8);
+    }
+    octx.restore();
+
+    // Subtle gallery mat border
+    octx.strokeStyle = "#DDD4C3";
+    octx.lineWidth = 3;
+    octx.strokeRect(pad, pad, artW, artH);
+
+    // Bottom museum placard
+    const sx = sectorCoord(state.camera.centerX);
+    const sy = sectorCoord(state.camera.centerY);
+    const baselineY = pad + artH + 66;
+    octx.fillStyle = "#C98E34";
+    octx.beginPath();
+    octx.arc(pad + 10, baselineY - 10, 7, 0, Math.PI * 2);
+    octx.fill();
+
+    octx.fillStyle = "#231D19";
+    octx.font = "700 34px Georgia, serif";
+    octx.fillText("PubWall", pad + 30, baselineY);
+
+    const dateLabel = new Date().toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+    const rightText = `Sector (${sx}, ${sy})  ·  X ${Math.round(state.camera.centerX)}, Y ${Math.round(state.camera.centerY)}  ·  ${dateLabel}`;
+    octx.fillStyle = "#6B6056";
+    octx.font = "500 24px system-ui, -apple-system, sans-serif";
+    const rightW = octx.measureText(rightText).width;
+    octx.fillText(rightText, pad + artW - rightW, baselineY - 2);
+
+    const filename = `pubwall-postcard-S${sx}_${sy}.png`;
+    if (typeof off.toBlob === "function") {
+      off.toBlob(async (blob) => {
+        if (!blob) return;
+        const file = typeof File !== "undefined" ? new File([blob], filename, { type: "image/png" }) : null;
+        if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+          try {
+            await navigator.share({
+              files: [file],
+              title: `PubWall · Sector (${sx}, ${sy})`,
+              text: buildSpotLink()
+            });
+            return;
+          } catch {
+            // Fall through to clean download
+          }
+        }
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        showNotice("Saved PubWall Postcard PNG!");
+      }, "image/png");
+    } else {
+      const a = document.createElement("a");
+      a.href = off.toDataURL("image/png");
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showNotice("Saved PubWall Postcard PNG!");
+    }
+  } catch (err) {
+    showNotice(err?.message || "Unable to export postcard right now.");
+  }
+}
+
+function stopTimelapse() {
+  state.timelapsePlaying = false;
+  if (state.timelapseTimer) {
+    clearInterval(state.timelapseTimer);
+    state.timelapseTimer = null;
+  }
+}
+
+function startTimelapseInterval(frameCount) {
+  if (state.timelapseTimer) {
+    clearInterval(state.timelapseTimer);
+    state.timelapseTimer = null;
+  }
+  if (!state.timelapsePlaying || frameCount <= 1) return;
+  const delays = [1100, 550, 275];
+  const ms = delays[state.timelapseSpeedStep] || 1100;
+  state.timelapseTimer = setInterval(() => {
+    if (state.activeModal !== "archive") {
+      stopTimelapse();
+      return;
+    }
+    state.timelapseIndex = (state.timelapseIndex + 1) % frameCount;
+    updateTimelapseStageDom();
+  }, ms);
+}
+
+function updateTimelapseStageDom() {
+  const snapshots = state.archiveManifest?.snapshots || [];
+  if (!snapshots.length) return;
+  const frames = [...snapshots].reverse();
+  const idx = Math.max(0, Math.min(frames.length - 1, state.timelapseIndex));
+  const frame = frames[idx];
+  const img = document.getElementById("timelapse-img");
+  const cap = document.getElementById("timelapse-caption");
+  const counter = document.getElementById("timelapse-counter");
+  const scrubber = document.getElementById("timelapse-scrubber");
+  const playBtn = document.getElementById("timelapse-play");
+  const speedBtn = document.getElementById("timelapse-speed");
+  if (img) img.src = `./${frame.thumbPath}`;
+  if (cap) cap.textContent = `${formatArchiveTimestamp(frame.capturedAt)} · ${Number(frame.strokeCount || 0)} strokes`;
+  if (counter) counter.textContent = `Frame ${idx + 1} / ${frames.length}`;
+  if (scrubber) scrubber.value = String(idx);
+  if (playBtn) playBtn.textContent = state.timelapsePlaying ? "❚❚" : "▶";
+  if (speedBtn) speedBtn.textContent = ["1×", "2×", "4×"][state.timelapseSpeedStep] || "1×";
+}
+
 // --- Modals ---
 function openModal(name) {
+  stopTimelapse();
   state.activeModal = name;
   renderModal();
   if (name === "archive") {
@@ -1229,6 +1503,7 @@ function openModal(name) {
 }
 
 function closeModal() {
+  stopTimelapse();
   state.activeModal = null;
   modalRoot.innerHTML = "";
 }
@@ -1375,6 +1650,10 @@ function renderModal() {
         <button class="btn" id="atlas-center">Center</button>
         <button class="btn" id="atlas-random">Random</button>
       </div>
+      <div class="btn-row">
+        <button class="btn" id="atlas-share-spot">Copy Spot Link</button>
+        <button class="btn" id="atlas-postcard">Viewport Postcard</button>
+      </div>
       <button class="btn full" id="atlas-archive">Wall Archive · 4K Snapshots (Every 12h)</button>
       ${state.user ? `<button class="btn outline-terracotta full" id="atlas-safety">Report Artwork &amp; Block Artists</button>` : ""}
       <h3 style="margin:4px 0 0;font-size:16px;">Active Sectors</h3>
@@ -1396,6 +1675,12 @@ function renderModal() {
   } else if (state.activeModal === "archive") {
     const manifest = state.archiveManifest;
     const snapshots = manifest?.snapshots || [];
+    const frames = [...snapshots].reverse();
+    if (frames.length > 0 && (state.timelapseIndex >= frames.length || state.timelapseIndex < 0)) {
+      state.timelapseIndex = frames.length - 1;
+    }
+    const activeFrame = frames[state.timelapseIndex] || frames[frames.length - 1] || null;
+    const speedLabel = ["1×", "2×", "4×"][state.timelapseSpeedStep] || "1×";
     inner = `
       <div class="sheet-handle"></div>
       <div class="sheet-header">
@@ -1419,6 +1704,25 @@ function renderModal() {
           <span class="metric-foot">The 12-hour archive automatically saves a 4K (3840×2160) snapshot of the full wall here once the GitHub Action runs. You can also save an instant 4K PNG of your current wall right now using the button above.</span>
         </div>
       ` : `
+        ${activeFrame ? `
+          <div class="timelapse-card">
+            <div class="timelapse-head">
+              <span class="timelapse-title">✦ Wall Time-Lapse</span>
+              <span id="timelapse-counter" class="timelapse-counter">Frame ${state.timelapseIndex + 1} / ${frames.length}</span>
+            </div>
+            <div class="timelapse-stage">
+              <img id="timelapse-img" src="./${escapeHtml(activeFrame.thumbPath)}" alt="Wall time-lapse frame" />
+              <span id="timelapse-caption" class="timelapse-caption">${escapeHtml(formatArchiveTimestamp(activeFrame.capturedAt))} · ${Number(activeFrame.strokeCount || 0)} strokes</span>
+            </div>
+            <div class="timelapse-controls">
+              <button id="timelapse-play" class="timelapse-play-btn" aria-label="Play or pause time-lapse" ${frames.length <= 1 ? "disabled" : ""}>${state.timelapsePlaying ? "❚❚" : "▶"}</button>
+              ${frames.length > 1
+                ? `<input id="timelapse-scrubber" class="timelapse-scrubber" type="range" min="0" max="${frames.length - 1}" step="1" value="${state.timelapseIndex}" aria-label="Time-lapse timeline scrubber" />`
+                : `<span style="flex:1;font-size:12px;opacity:0.75;">Time-lapse activates automatically once 2+ snapshots are archived.</span>`}
+              <button id="timelapse-speed" class="timelapse-speed-btn" ${frames.length <= 1 ? "disabled" : ""}>${speedLabel}</button>
+            </div>
+          </div>
+        ` : ""}
         <div class="archive-grid">
           ${snapshots.map((snap) => `
             <div class="archive-card">
@@ -1613,13 +1917,15 @@ function renderModal() {
     if (delBtn) delBtn.onclick = () => openModal("delete");
   } else if (state.activeModal === "atlas") {
     document.getElementById("atlas-origin").onclick = () => {
-      state.camera = { centerX: 0, centerY: 0, zoom: 1 };
       closeModal();
-      renderCanvas();
-      renderHUD();
+      glideCameraTo(0, 0, 1);
     };
     document.getElementById("atlas-center").onclick = () => { closeModal(); centerOnArtwork(); };
     document.getElementById("atlas-random").onclick = () => { closeModal(); jumpToRandomArtwork(); };
+    const shareSpotBtn = document.getElementById("atlas-share-spot");
+    if (shareSpotBtn) shareSpotBtn.onclick = () => { closeModal(); copySpotLink(); };
+    const postcardBtn = document.getElementById("atlas-postcard");
+    if (postcardBtn) postcardBtn.onclick = () => { closeModal(); exportViewportPostcard(); };
     const archiveBtn = document.getElementById("atlas-archive");
     if (archiveBtn) archiveBtn.onclick = () => openModal("archive");
     const safetyBtn = document.getElementById("atlas-safety");
@@ -1627,10 +1933,8 @@ function renderModal() {
     modalRoot.querySelectorAll("[data-jump-sector]").forEach((el) => {
       el.onclick = () => {
         const [cx, cy] = el.dataset.jumpSector.split(",").map(Number);
-        state.camera = { centerX: (cx + 0.5) * WALL_SECTOR_SIZE, centerY: (cy + 0.5) * WALL_SECTOR_SIZE, zoom: 0.85 };
         closeModal();
-        renderCanvas();
-        renderHUD();
+        glideCameraTo((cx + 0.5) * WALL_SECTOR_SIZE, (cy + 0.5) * WALL_SECTOR_SIZE, 0.85);
       };
     });
   } else if (state.activeModal === "archive") {
@@ -1640,6 +1944,44 @@ function renderModal() {
     if (refBtn) refBtn.onclick = fetchWallArchive;
     const closeBottom = document.getElementById("btn-close-modal-bottom");
     if (closeBottom) closeBottom.onclick = closeModal;
+
+    const snapshots = state.archiveManifest?.snapshots || [];
+    const frameCount = snapshots.length;
+    if (frameCount > 1) {
+      // Preload thumbnails for smooth time-lapse scrubbing
+      for (const snap of snapshots) {
+        const pre = new Image();
+        pre.src = `./${snap.thumbPath}`;
+      }
+      const playBtn = document.getElementById("timelapse-play");
+      const scrubber = document.getElementById("timelapse-scrubber");
+      const speedBtn = document.getElementById("timelapse-speed");
+      if (playBtn) {
+        playBtn.onclick = () => {
+          if (!state.timelapsePlaying && state.timelapseIndex >= frameCount - 1) {
+            state.timelapseIndex = 0;
+          }
+          state.timelapsePlaying = !state.timelapsePlaying;
+          updateTimelapseStageDom();
+          if (state.timelapsePlaying) startTimelapseInterval(frameCount);
+          else stopTimelapse();
+        };
+      }
+      if (scrubber) {
+        scrubber.oninput = (e) => {
+          stopTimelapse();
+          state.timelapseIndex = Number(e.target.value) || 0;
+          updateTimelapseStageDom();
+        };
+      }
+      if (speedBtn) {
+        speedBtn.onclick = () => {
+          state.timelapseSpeedStep = (state.timelapseSpeedStep + 1) % 3;
+          updateTimelapseStageDom();
+          if (state.timelapsePlaying) startTimelapseInterval(frameCount);
+        };
+      }
+    }
   } else if (state.activeModal === "safety") {
     const artists = computeOtherArtists();
     const byId = new Map(artists.map((a) => [a.userId, a]));
@@ -1759,12 +2101,10 @@ function renderModal() {
 function locateArtist(entry) {
   closeModal();
   state.mode = "pan";
-  state.camera = { centerX: entry.focusCenterX, centerY: entry.focusCenterY, zoom: 1.25 };
   state.inspectedIsSelf = false;
   state.inspectedToolName = entry.previewStrokes.length ? toolById(entry.previewStrokes[entry.previewStrokes.length - 1].toolId).displayName : "";
   state.inspectedArtist = entry;
-  renderCanvas();
-  renderHUD();
+  glideCameraTo(entry.focusCenterX, entry.focusCenterY, 1.25);
 }
 
 // --- Optional Cloud Sign-In & Sync ---
@@ -1814,7 +2154,7 @@ function subscribeReadOnlyPublicWall() {
   if (!cloud.configured || !cloud.initialized) return;
   cloud.subscribePublicWall(
     (strokes) => {
-      state.cloudStrokes = strokes;
+      ingestCloudStrokes(strokes);
       renderCanvas();
       renderHUD();
     },
@@ -1848,11 +2188,13 @@ async function initOptionalFirebase() {
             state.selectedTool = toolById(profile.selectedTool);
             state.selectedColor = Number(profile.selectedColor || ATELIER_PIGMENTS[0].argb);
             state.strokeWidth = state.selectedTool.defaultWidth;
-            state.camera = {
-              centerX: Number(profile.lastViewportX || 0),
-              centerY: Number(profile.lastViewportY || 0),
-              zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(profile.lastViewportZoom || 1)))
-            };
+            if (!state.hasUrlSpot) {
+              state.camera = {
+                centerX: Number(profile.lastViewportX || 0),
+                centerY: Number(profile.lastViewportY || 0),
+                zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(profile.lastViewportZoom || 1)))
+              };
+            }
             if (!profile.guidelinesAccepted) {
               openModal("guidelines");
             } else {
@@ -1863,7 +2205,7 @@ async function initOptionalFirebase() {
           renderHUD();
         },
         (strokes) => {
-          state.cloudStrokes = strokes;
+          ingestCloudStrokes(strokes);
           renderCanvas();
           renderHUD();
         },
@@ -1924,9 +2266,14 @@ document.getElementById("btn-exit-gazer").onclick = () => {
 document.getElementById("btn-zoom-in").onclick = () => zoomAround(1.35);
 document.getElementById("btn-zoom-out").onclick = () => zoomAround(0.74);
 elZoomReadout.onclick = () => {
-  state.camera.zoom = 1;
-  scheduleViewportSave();
-  renderCanvas();
+  glideCameraTo(state.camera.centerX, state.camera.centerY, 1);
+};
+elFreshInkPill.onclick = () => {
+  const pulse = state.latestFreshInk;
+  state.latestFreshInk = null;
+  if (pulse) {
+    glideCameraTo(pulse.worldX, pulse.worldY, 1.15);
+  }
   renderHUD();
 };
 elMinimapToggle.onclick = () => {
@@ -1939,10 +2286,7 @@ document.getElementById("minimap-close").onclick = () => {
   renderHUD();
 };
 document.getElementById("minimap-origin").onclick = () => {
-  state.camera = { centerX: 0, centerY: 0, zoom: 1 };
-  scheduleViewportSave();
-  renderCanvas();
-  renderHUD();
+  glideCameraTo(0, 0, 1);
 };
 document.getElementById("minimap-center").onclick = centerOnArtwork;
 document.getElementById("minimap-random").onclick = jumpToRandomArtwork;
@@ -1982,4 +2326,7 @@ setInterval(() => {
 
 resizeCanvas();
 renderHUD();
+if (urlSpot) {
+  showNotice(`Opened shared spot (X ${Math.round(urlSpot.centerX)}, Y ${Math.round(urlSpot.centerY)})`);
+}
 initOptionalFirebase();

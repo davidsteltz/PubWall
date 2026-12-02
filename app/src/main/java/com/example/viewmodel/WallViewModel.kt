@@ -132,6 +132,7 @@ class WallViewModel(
     private var hasHydratedFromCloud = false
     private var viewportSyncJob: Job? = null
     private var noticeClearJob: Job? = null
+    private var cameraGlideJob: Job? = null
 
     init {
         initializeArtistSession(initialDisplayName)
@@ -476,7 +477,13 @@ class WallViewModel(
         }
     }
 
+    fun cancelCameraGlide() {
+        cameraGlideJob?.cancel()
+        cameraGlideJob = null
+    }
+
     fun panCameraByScreenDelta(dxScreen: Float, dyScreen: Float) {
+        cancelCameraGlide()
         _uiState.update { state ->
             val zoom = state.camera.zoom
             val nextX = (state.camera.centerX - dxScreen / zoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
@@ -491,6 +498,7 @@ class WallViewModel(
         focalOffsetFromCenterX: Float,
         focalOffsetFromCenterY: Float
     ) {
+        cancelCameraGlide()
         _uiState.update { state ->
             val oldZoom = state.camera.zoom
             val newZoom = (oldZoom * zoomFactor).coerceIn(MIN_ZOOM, MAX_ZOOM)
@@ -530,13 +538,8 @@ class WallViewModel(
             (viewportHeightPx * 0.85f) / rectH
         ).coerceIn(MIN_ZOOM, MAX_ZOOM)
 
-        _uiState.update {
-            it.copy(
-                camera = CameraState(centerX = centerX, centerY = centerY, zoom = targetZoom),
-                interactionMode = InteractionMode.DRAW
-            )
-        }
-        scheduleViewportAndPreferenceSync()
+        _uiState.update { it.copy(interactionMode = InteractionMode.DRAW) }
+        jumpToWorldPoint(centerX, centerY, targetZoom, animate = true)
     }
 
     fun stepZoom(multiplier: Float) {
@@ -544,11 +547,12 @@ class WallViewModel(
     }
 
     fun resetZoomTo100() {
-        _uiState.update { it.copy(camera = it.camera.copy(zoom = 1f)) }
-        scheduleViewportAndPreferenceSync()
+        val cam = _uiState.value.camera
+        jumpToWorldPoint(cam.centerX, cam.centerY, 1f, animate = true)
     }
 
     fun panCameraToWorldPoint(worldX: Float, worldY: Float) {
+        cancelCameraGlide()
         _uiState.update {
             it.copy(
                 camera = it.camera.copy(
@@ -560,17 +564,49 @@ class WallViewModel(
         scheduleViewportAndPreferenceSync()
     }
 
-    fun jumpToWorldPoint(worldX: Float, worldY: Float, targetZoom: Float = 1f) {
-        _uiState.update {
-            it.copy(
-                camera = CameraState(
-                    centerX = worldX.coerceIn(-WORLD_LIMIT, WORLD_LIMIT),
-                    centerY = worldY.coerceIn(-WORLD_LIMIT, WORLD_LIMIT),
-                    zoom = targetZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
-                )
-            )
+    fun jumpToWorldPoint(
+        worldX: Float,
+        worldY: Float,
+        targetZoom: Float = 1f,
+        animate: Boolean = true
+    ) {
+        val clampedX = worldX.coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+        val clampedY = worldY.coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+        val clampedZ = targetZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        cancelCameraGlide()
+
+        val start = _uiState.value.camera
+        val delta = kotlin.math.hypot(
+            (clampedX - start.centerX).toDouble(),
+            (clampedY - start.centerY).toDouble()
+        )
+        if (!animate || (delta < 2.0 && kotlin.math.abs(clampedZ - start.zoom) < 0.01f)) {
+            _uiState.update {
+                it.copy(camera = CameraState(clampedX, clampedY, clampedZ))
+            }
+            scheduleViewportAndPreferenceSync()
+            return
         }
-        scheduleViewportAndPreferenceSync()
+
+        cameraGlideJob = viewModelScope.launch {
+            val durationMs = 360L
+            val startTime = System.currentTimeMillis()
+            while (true) {
+                val elapsed = System.currentTimeMillis() - startTime
+                val t = (elapsed.toFloat() / durationMs).coerceIn(0f, 1f)
+                val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+                val cx = start.centerX + (clampedX - start.centerX) * eased
+                val cy = start.centerY + (clampedY - start.centerY) * eased
+                val cz = start.zoom + (clampedZ - start.zoom) * eased
+                _uiState.update {
+                    it.copy(camera = CameraState(cx, cy, cz))
+                }
+                if (t >= 1f) break
+                delay(16L)
+            }
+            cameraGlideJob = null
+            scheduleViewportAndPreferenceSync()
+        }
     }
 
     fun jumpToSector(cx: Int, cy: Int) {
@@ -818,40 +854,22 @@ class WallViewModel(
         private const val WORLD_LIMIT = 950_000f
 
         /**
-         * Computes a resilient center point for all artwork on the wall using median stroke
-         * centers so distant outlier strokes never pull the camera into empty limestone.
-         * If the median lands in empty space between disjoint clusters, snaps to the nearest stroke.
+         * Computes the true geometric center of the populated canvas (midpoint of the bounding box
+         * spanning all strokes on the wall, falling back to origin if empty).
          */
         fun computeArtworkCenter(strokes: List<WallStroke>): Pair<Float, Float> {
             if (strokes.isEmpty()) return 0f to 0f
-            val centers = strokes.map { s ->
-                ((s.minX + s.maxX) * 0.5).toFloat() to ((s.minY + s.maxY) * 0.5).toFloat()
+            var minX = Float.POSITIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+            for (s in strokes) {
+                minX = minOf(minX, s.minX.toFloat())
+                minY = minOf(minY, s.minY.toFloat())
+                maxX = maxOf(maxX, s.maxX.toFloat())
+                maxY = maxOf(maxY, s.maxY.toFloat())
             }
-            val sortedX = centers.map { it.first }.sorted()
-            val sortedY = centers.map { it.second }.sorted()
-            val mid = centers.size / 2
-            val medX = if (centers.size % 2 == 1) {
-                sortedX[mid]
-            } else {
-                (sortedX[mid - 1] + sortedX[mid]) * 0.5f
-            }
-            val medY = if (centers.size % 2 == 1) {
-                sortedY[mid]
-            } else {
-                (sortedY[mid - 1] + sortedY[mid]) * 0.5f
-            }
-            var nearest = centers[0]
-            var nearestDistSq = Float.POSITIVE_INFINITY
-            for (pt in centers) {
-                val dx = pt.first - medX
-                val dy = pt.second - medY
-                val dSq = dx * dx + dy * dy
-                if (dSq < nearestDistSq) {
-                    nearestDistSq = dSq
-                    nearest = pt
-                }
-            }
-            return if (nearestDistSq <= 350f * 350f) (medX to medY) else nearest
+            return ((minX + maxX) * 0.5f) to ((minY + maxY) * 0.5f)
         }
 
         /**

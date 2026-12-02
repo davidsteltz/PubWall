@@ -145,5 +145,13 @@
     <string name="archive_open_4k">Open 4K (3840×2160)</string>
     <string name="archive_manifest_url" translatable="false">https://davidsteltz.github.io/PubWall/archive/index.json</string>
     <string name="archive_base_url" translatable="false">https://davidsteltz.github.io/PubWall/</string>
+    <string name="archive_timelapse_title">Wall Time-Lapse</string>
+    <string name="archive_timelapse_play">Play time-lapse</string>
+    <string name="archive_timelapse_pause">Pause time-lapse</string>
+
+    <!-- Share Spot Link, Viewport Postcard & Fresh Ink -->
+    <string name="atlas_share_spot">Share Spot</string>
+    <string name="atlas_postcard">Postcard</string>
+    <string name="fresh_ink_jump">Fresh ink · %1$s →</string>
 </resources>
 

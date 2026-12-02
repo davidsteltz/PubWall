@@ -424,7 +424,7 @@ export function findNearestStroke(strokes, worldX, worldY, toleranceWorld) {
   return best;
 }
 
-export function drawMinimap(canvas, strokes, camera, viewW, viewH) {
+export function drawMinimap(canvas, strokes, camera, viewW, viewH, freshPulses = []) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
   const dpr = window.devicePixelRatio || 1;
@@ -475,6 +475,30 @@ export function drawMinimap(canvas, strokes, camera, viewW, viewH) {
       ctx.lineTo(toMx(s.pointsX[i]), toMy(s.pointsY[i]));
     }
     ctx.stroke();
+  }
+
+  // Live "Fresh Ink" golden pulse ripples for newly arriving strokes
+  if (freshPulses && freshPulses.length) {
+    const now = Date.now();
+    for (const p of freshPulses) {
+      const age = Math.max(0, now - p.createdAtMs);
+      if (age >= 12000) continue;
+      const life = Math.max(0, 1 - age / 12000);
+      const cycle = (age % 1500) / 1500;
+      const px = toMx(p.worldX);
+      const py = toMy(p.worldY);
+      ctx.save();
+      ctx.strokeStyle = `rgba(201, 142, 52, ${((1 - cycle) * 0.78 * life).toFixed(3)})`;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(px, py, 4 + cycle * 14, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = `rgba(201, 142, 52, ${(0.95 * life).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(px, py, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
   // Viewport rectangle

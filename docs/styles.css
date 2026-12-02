@@ -1023,6 +1023,167 @@ html, body {
   margin-top: 2px;
 }
 
+/* Auto-fade floating HUD while actively sketching */
+.hud-top,
+.hud-right,
+.hud-bottom,
+.minimap-card {
+  transition: opacity 0.18s ease;
+}
+
+body.drawing-active .hud-top,
+body.drawing-active .hud-right,
+body.drawing-active .hud-bottom,
+body.drawing-active .minimap-card {
+  opacity: 0.12;
+  pointer-events: none;
+}
+
+/* Live "Fresh Ink" jump pill */
+.fresh-ink-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid rgba(201, 142, 52, 0.85);
+  background: rgba(36, 32, 29, 0.95);
+  color: var(--limestone-paper);
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+}
+
+.fresh-ink-pill:hover {
+  background: rgba(48, 42, 38, 0.98);
+}
+
+.fresh-ink-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ochre);
+  box-shadow: 0 0 0 0 rgba(201, 142, 52, 0.7);
+  animation: freshPulse 1.4s infinite;
+}
+
+@keyframes freshPulse {
+  0% { box-shadow: 0 0 0 0 rgba(201, 142, 52, 0.7); }
+  70% { box-shadow: 0 0 0 7px rgba(201, 142, 52, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(201, 142, 52, 0); }
+}
+
+/* Wall Archive Time-Lapse Theater */
+.timelapse-card {
+  background: var(--charcoal-panel);
+  color: var(--limestone-paper);
+  border: 1px solid rgba(201, 142, 52, 0.55);
+  border-radius: 18px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.timelapse-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.timelapse-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--limestone-paper);
+}
+
+.timelapse-counter {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ochre-soft);
+}
+
+.timelapse-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--limestone-canvas);
+}
+
+.timelapse-stage img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.timelapse-caption {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  background: rgba(29, 24, 21, 0.84);
+  color: #FBF8F2;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.timelapse-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.timelapse-play-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: none;
+  background: var(--ochre);
+  color: var(--espresso);
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.timelapse-play-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.timelapse-scrubber {
+  flex: 1;
+  accent-color: var(--ochre);
+  cursor: pointer;
+}
+
+.timelapse-speed-btn {
+  border: 1px solid rgba(251, 248, 242, 0.22);
+  background: rgba(251, 248, 242, 0.12);
+  color: var(--limestone-paper);
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.timelapse-speed-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .hidden {
   display: none !important;
 }

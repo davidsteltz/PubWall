@@ -2,6 +2,8 @@ package com.example.ui.wall
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -59,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -87,7 +90,9 @@ import com.example.data.QuotaClock
 import com.example.data.StrokeHitTester
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
+import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
+import com.example.ui.canvas.PostcardExporter
 import com.example.ui.canvas.WallMinimap
 import com.example.ui.sheets.ArtistStudioSheet
 import com.example.ui.sheets.CommunityGuidelinesDialog
@@ -112,6 +117,7 @@ import com.example.viewmodel.WallFeedState
 import com.example.viewmodel.WallUiState
 import com.example.viewmodel.WallViewModel
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -192,6 +198,46 @@ fun WallScreen(
         else -> emptyList()
     }
 
+    // Live "Fresh Ink" detection for new strokes arriving from other artists
+    var hasInitializedStrokeIds by remember { mutableStateOf(false) }
+    var knownStrokeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var freshInkPulses by remember { mutableStateOf<List<FreshInkPulse>>(emptyList()) }
+    var latestFreshInk by remember { mutableStateOf<FreshInkPulse?>(null) }
+
+    LaunchedEffect(feedState) {
+        if (feedState !is WallFeedState.Ready) return@LaunchedEffect
+        val currentIds = strokes.map { it.id }.toSet()
+        if (!hasInitializedStrokeIds) {
+            knownStrokeIds = currentIds
+            hasInitializedStrokeIds = true
+            return@LaunchedEffect
+        }
+        val newlyArrived = strokes.filter { it.id !in knownStrokeIds && it.userId != currentUserId }
+        knownStrokeIds = currentIds
+        if (newlyArrived.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            val added = newlyArrived.map { s ->
+                FreshInkPulse(
+                    id = s.id,
+                    worldX = ((s.minX + s.maxX) * 0.5).toFloat(),
+                    worldY = ((s.minY + s.maxY) * 0.5).toFloat(),
+                    authorName = s.authorName.ifBlank { "Artist" },
+                    createdAtMs = now
+                )
+            }
+            freshInkPulses = (freshInkPulses.filter { now - it.createdAtMs < 12_000L } + added).takeLast(12)
+            latestFreshInk = added.last()
+        }
+    }
+
+    LaunchedEffect(latestFreshInk) {
+        val active = latestFreshInk ?: return@LaunchedEffect
+        delay(14_000L)
+        if (latestFreshInk?.id == active.id) {
+            latestFreshInk = null
+        }
+    }
+
     // Clear inspector if the inspected artist gets blocked
     LaunchedEffect(uiState.profile.blockedUserIds, inspectedArtist) {
         val currentInspected = inspectedArtist
@@ -199,6 +245,13 @@ fun WallScreen(
             inspectedArtist = null
         }
     }
+
+    val isActivelyDrawing = !uiState.wallGazerMode && uiState.activeDraftPoints.isNotEmpty()
+    val hudAlpha by animateFloatAsState(
+        targetValue = if (isActivelyDrawing) 0.14f else 1f,
+        animationSpec = tween(durationMillis = if (isActivelyDrawing) 140 else 220),
+        label = "hud_draw_fade"
+    )
 
     val zoomPercent = (uiState.camera.zoom * 100f).roundToInt()
 
@@ -300,7 +353,8 @@ fun WallScreen(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .graphicsLayer { alpha = hudAlpha },
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -557,6 +611,47 @@ fun WallScreen(
                     )
                 }
             }
+
+            // Live "Fresh Ink" jump pill when another artist sketches on the wall
+            AnimatedVisibility(
+                visible = latestFreshInk != null,
+                enter = slideInVertically { -it / 2 } + fadeIn(),
+                exit = slideOutVertically { -it / 2 } + fadeOut()
+            ) {
+                latestFreshInk?.let { pulse ->
+                    Surface(
+                        color = CharcoalPanel.copy(alpha = 0.95f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.85f)),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable {
+                                viewModel.jumpToWorldPoint(pulse.worldX, pulse.worldY, 1.15f)
+                                latestFreshInk = null
+                            }
+                            .testTag("fresh_ink_jump_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(OchreGold)
+                            )
+                            Text(
+                                text = stringResource(R.string.fresh_ink_jump, pulse.authorName),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = LimestonePaperLight
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // Top-Start Interactive Infinite Wall Minimap (toggled from right-edge zoom controls)
@@ -571,10 +666,12 @@ fun WallScreen(
             onCenterArtwork = { viewModel.centerOnArtwork(strokes) },
             onRandomArtwork = { viewModel.jumpToRandomArtwork(strokes) },
             onDismiss = { showMinimap = false },
+            freshInkPulses = freshInkPulses,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
                 .padding(top = 68.dp, start = 12.dp)
+                .graphicsLayer { alpha = hudAlpha }
         )
 
         // Right-Edge Floating Controls: Studio Muse AI + Quick Zoom & Minimap Toggle
@@ -584,6 +681,7 @@ fun WallScreen(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = 12.dp)
+                .graphicsLayer { alpha = hudAlpha }
         ) {
             Surface(
                 color = CharcoalPanel,
@@ -681,7 +779,8 @@ fun WallScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .graphicsLayer { alpha = hudAlpha },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -1161,6 +1260,15 @@ fun WallScreen(
             onCenterArtwork = { viewModel.centerOnArtwork(strokes) },
             onRandomArtwork = { viewModel.jumpToRandomArtwork(strokes) },
             onJumpSector = { cx, cy -> viewModel.jumpToSector(cx, cy) },
+            onShareSpot = { PostcardExporter.copyAndShareSpotLink(context, uiState.camera) },
+            onExportPostcard = {
+                PostcardExporter.shareViewportPostcard(
+                    context = context,
+                    strokes = strokes,
+                    camera = uiState.camera,
+                    viewportSizePx = viewportSize
+                )
+            },
             onOpenArchive = { showArchiveSheet = true },
             onOpenSafety = { showSafetySheet = true }
         )

@@ -32,11 +32,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +77,14 @@ import com.example.viewmodel.CameraState
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+
+data class FreshInkPulse(
+    val id: String,
+    val worldX: Float,
+    val worldY: Float,
+    val authorName: String,
+    val createdAtMs: Long
+)
 
 data class MinimapBounds(
     val minX: Float,
@@ -171,9 +182,21 @@ fun WallMinimap(
     onCenterArtwork: () -> Unit,
     onRandomArtwork: () -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    freshInkPulses: List<FreshInkPulse> = emptyList()
 ) {
     var isExpanded by remember { mutableStateOf(false) }
+    var pulseClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(visible, freshInkPulses) {
+        if (!visible || freshInkPulses.isEmpty()) return@LaunchedEffect
+        while (true) {
+            pulseClockMs = System.currentTimeMillis()
+            val anyAlive = freshInkPulses.any { pulseClockMs - it.createdAtMs < 12_000L }
+            if (!anyAlive) break
+            delay(33L)
+        }
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -407,6 +430,27 @@ fun WallMinimap(
                                         cap = StrokeCap.Round,
                                         join = StrokeJoin.Round
                                     )
+                                )
+                            }
+
+                            // Live "Fresh Ink" golden pulse ripples for recent strokes from other artists
+                            val nowMs = pulseClockMs
+                            for (pulse in freshInkPulses) {
+                                val ageMs = (nowMs - pulse.createdAtMs).coerceAtLeast(0L)
+                                if (ageMs >= 12_000L) continue
+                                val lifeAlpha = (1f - ageMs / 12_000f).coerceIn(0f, 1f)
+                                val cycle = ((ageMs % 1500L) / 1500f)
+                                val pt = b.worldToMini(pulse.worldX, pulse.worldY, size.width, size.height)
+                                drawCircle(
+                                    color = OchreGold.copy(alpha = (1f - cycle) * 0.72f * lifeAlpha),
+                                    radius = 4f + cycle * 15f,
+                                    center = pt,
+                                    style = Stroke(width = 1.8f)
+                                )
+                                drawCircle(
+                                    color = OchreGold.copy(alpha = 0.95f * lifeAlpha),
+                                    radius = 3.2f,
+                                    center = pt
                                 )
                             }
 

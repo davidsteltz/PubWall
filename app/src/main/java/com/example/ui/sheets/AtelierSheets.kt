@@ -604,6 +604,8 @@ fun WallAtlasSheet(
     onCenterArtwork: () -> Unit,
     onRandomArtwork: () -> Unit,
     onJumpSector: (Int, Int) -> Unit,
+    onShareSpot: (() -> Unit)? = null,
+    onExportPostcard: (() -> Unit)? = null,
     onOpenArchive: (() -> Unit)? = null,
     onOpenSafety: (() -> Unit)? = null
 ) {
@@ -723,6 +725,70 @@ fun WallAtlasSheet(
                         Icon(PubWallIcons.Shuffle, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(stringResource(R.string.minimap_random), maxLines = 1)
+                    }
+                }
+            }
+
+            if (onShareSpot != null || onExportPostcard != null) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onShareSpot != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onShareSpot()
+                                },
+                                border = BorderStroke(1.dp, LimestoneBorder),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("atlas_share_spot_button")
+                            ) {
+                                Icon(
+                                    imageVector = PubWallIcons.Share,
+                                    contentDescription = null,
+                                    tint = EspressoInk,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.atlas_share_spot),
+                                    color = EspressoInk,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (onExportPostcard != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onExportPostcard()
+                                },
+                                border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f)),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("atlas_postcard_button")
+                            ) {
+                                Icon(
+                                    imageVector = PubWallIcons.PhotoCamera,
+                                    contentDescription = null,
+                                    tint = EspressoInk,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.atlas_postcard),
+                                    color = EspressoInk,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -30,8 +31,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -39,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,13 +60,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ui.theme.CharcoalPanel
 import com.example.ui.theme.EspressoInk
 import com.example.ui.theme.LimestoneBorder
 import com.example.ui.theme.LimestoneCanvas
 import com.example.ui.theme.LimestonePaperLight
+import com.example.ui.theme.OchreGold
 import com.example.ui.theme.PubWallIcons
 import com.example.ui.theme.TerracottaPrimary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -69,6 +77,7 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.roundToInt
 
 data class WallArchiveSnapshot(
     val id: String,
@@ -235,6 +244,12 @@ fun WallArchiveSheet(
                             }
                         }
                     } else {
+                        item(key = "timelapse_theater") {
+                            ArchiveTimeLapseCard(
+                                snapshotsNewestFirst = current.snapshots,
+                                baseUrl = baseUrl
+                            )
+                        }
                         items(current.snapshots, key = { it.id }) { snap ->
                             ArchiveSnapshotCard(
                                 snapshot = snap,
@@ -255,6 +270,209 @@ fun WallArchiveSheet(
             }
 
             item { Spacer(modifier = Modifier.height(16.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun ArchiveTimeLapseCard(
+    snapshotsNewestFirst: List<WallArchiveSnapshot>,
+    baseUrl: String
+) {
+    // Chronological order (oldest -> newest) so time flows naturally forward
+    val frames = remember(snapshotsNewestFirst) { snapshotsNewestFirst.reversed() }
+    val frameBitmaps = remember { mutableStateMapOf<String, ImageBitmap>() }
+    var currentIndex by remember(frames.size) { mutableIntStateOf((frames.size - 1).coerceAtLeast(0)) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var speedStep by remember { mutableIntStateOf(0) } // 0 -> 1x (1100ms), 1 -> 2x (550ms), 2 -> 4x (275ms)
+    val speedLabel = when (speedStep) {
+        1 -> "2×"
+        2 -> "4×"
+        else -> "1×"
+    }
+    val frameDelayMs = when (speedStep) {
+        1 -> 550L
+        2 -> 275L
+        else -> 1100L
+    }
+
+    // Preload thumbnails for flicker-free time-lapse playback
+    LaunchedEffect(frames, baseUrl) {
+        for (snap in frames) {
+            if (!frameBitmaps.containsKey(snap.id)) {
+                val url = baseUrl.trimEnd('/') + "/" + snap.thumbPath.trimStart('/')
+                val bmp = fetchThumbnailBitmap(url)
+                if (bmp != null) frameBitmaps[snap.id] = bmp
+            }
+        }
+    }
+
+    // Playback loop
+    LaunchedEffect(isPlaying, frameDelayMs, frames.size) {
+        if (!isPlaying || frames.size <= 1) return@LaunchedEffect
+        while (isPlaying) {
+            delay(frameDelayMs)
+            currentIndex = (currentIndex + 1) % frames.size
+        }
+    }
+
+    val activeFrame = frames.getOrNull(currentIndex) ?: return
+
+    Surface(
+        color = CharcoalPanel,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("archive_timelapse_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = PubWallIcons.AutoAwesome,
+                        contentDescription = null,
+                        tint = OchreGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.archive_timelapse_title),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = LimestonePaperLight
+                    )
+                }
+                Text(
+                    text = "Frame ${currentIndex + 1} / ${frames.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OchreGold
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(LimestoneCanvas),
+                contentAlignment = Alignment.Center
+            ) {
+                val bmp = frameBitmaps[activeFrame.id]
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = "Time-lapse frame from ${activeFrame.capturedAt}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        color = TerracottaPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                Surface(
+                    color = EspressoInk.copy(alpha = 0.82f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = "${formatArchiveIsoTimestamp(activeFrame.capturedAt)} · ${activeFrame.strokeCount} strokes",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LimestonePaperLight,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = if (frames.size > 1) OchreGold else LimestoneBorder.copy(alpha = 0.35f),
+                    shape = CircleShape
+                ) {
+                    IconButton(
+                        onClick = {
+                            if (frames.size > 1) {
+                                if (!isPlaying && currentIndex >= frames.lastIndex) {
+                                    currentIndex = 0
+                                }
+                                isPlaying = !isPlaying
+                            }
+                        },
+                        enabled = frames.size > 1,
+                        modifier = Modifier.testTag("timelapse_play_pause_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) PubWallIcons.Pause else PubWallIcons.PlayArrow,
+                            contentDescription = stringResource(
+                                if (isPlaying) R.string.archive_timelapse_pause else R.string.archive_timelapse_play
+                            ),
+                            tint = EspressoInk
+                        )
+                    }
+                }
+
+                if (frames.size > 1) {
+                    Slider(
+                        value = currentIndex.toFloat(),
+                        onValueChange = { value ->
+                            isPlaying = false
+                            currentIndex = value.roundToInt().coerceIn(0, frames.lastIndex)
+                        },
+                        valueRange = 0f..frames.lastIndex.toFloat(),
+                        steps = (frames.size - 2).coerceAtLeast(0),
+                        colors = SliderDefaults.colors(
+                            thumbColor = OchreGold,
+                            activeTrackColor = OchreGold,
+                            inactiveTrackColor = LimestonePaperLight.copy(alpha = 0.25f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("timelapse_scrubber")
+                    )
+                } else {
+                    Text(
+                        text = "Time-lapse activates automatically once 2+ snapshots are archived.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LimestonePaperLight.copy(alpha = 0.72f),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Surface(
+                    color = LimestonePaperLight.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("timelapse_speed_button")
+                ) {
+                    IconButton(
+                        onClick = { speedStep = (speedStep + 1) % 3 },
+                        enabled = frames.size > 1
+                    ) {
+                        Text(
+                            text = speedLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = LimestonePaperLight
+                        )
+                    }
+                }
+            }
         }
     }
 }
