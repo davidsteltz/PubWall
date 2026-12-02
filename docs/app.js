@@ -12,15 +12,16 @@ import {
   drawMinimap,
   drawStrokeTactile,
   findNearestStroke,
-  formatPublicArtistName,
   isToolUnlocked,
   parseSector,
+  sanitizeCustomArtistName,
   sectorCoord,
   toolById,
   toolProgress
 } from "./renderer.js";
 
 const STORAGE_KEY = "pubwall_web_state_v1";
+const NAV_TIP_KEY = "pubwall_nav_tip_dismissed_v1";
 const COOKIE_NAME = "pubwall_device_id";
 const MAX_LOCAL_STROKES = 400;
 const MIN_ZOOM = 0.2;
@@ -84,7 +85,7 @@ function loadLocalStore() {
     writeCookie(COOKIE_NAME, deviceId);
   }
   const rawLocalName = parsed?.profile?.artistName || "Local Artist";
-  const safeLocalName = formatPublicArtistName(rawLocalName, "Local Artist");
+  const safeLocalName = sanitizeCustomArtistName(rawLocalName, "Local Artist");
   const profile = {
     userId: deviceId,
     artistName: safeLocalName,
@@ -106,7 +107,7 @@ function loadLocalStore() {
   const strokes = Array.isArray(parsed?.strokes)
     ? parsed.strokes.map((s) => ({
         ...s,
-        authorName: formatPublicArtistName(s.authorName || safeLocalName, "Local Artist")
+        authorName: sanitizeCustomArtistName(s.authorName || safeLocalName, "Local Artist")
       }))
     : [];
   return {
@@ -188,7 +189,10 @@ const state = {
   viewportSaveTimer: null,
   minimapTransform: null,
   activeModal: null, // "studio" | "atlas" | "safety" | "guidelines" | "report" | "clear" | "delete"
-  reportTarget: null
+  reportTarget: null,
+  showNavTip: (() => {
+    try { return localStorage.getItem(NAV_TIP_KEY) !== "1"; } catch { return true; }
+  })()
 };
 
 if (!isToolUnlocked(state.selectedTool, localStore.profile.totalStrokes, localStore.profile.activeDays)) {
@@ -247,6 +251,7 @@ const elBanner = document.getElementById("status-banner");
 const elUnlockBanner = document.getElementById("unlock-banner");
 const elZoomReadout = document.getElementById("zoom-readout");
 const elMinimapToggle = document.getElementById("btn-minimap-toggle");
+const elNavTipCard = document.getElementById("nav-tip-card");
 const elInspector = document.getElementById("inspector-card");
 const elPigmentDrawer = document.getElementById("pigment-drawer");
 const elSwatchRow = document.getElementById("swatch-row");
@@ -481,7 +486,7 @@ async function finishDraftStroke() {
     const stroke = {
       id: `loc_${Date.now()}_${Math.floor(1000 + Math.random() * 8999)}`,
       userId: localStore.deviceId,
-      authorName: formatPublicArtistName(localStore.profile.artistName),
+      authorName: sanitizeCustomArtistName(localStore.profile.artistName, "Local Artist"),
       visibility: "public",
       chunkId: chunkIdFor(xs[0], ys[0]),
       ...payload
@@ -657,7 +662,7 @@ function handlePointerUp(e) {
         state.inspectedToolName = toolById(hit.toolId).displayName;
         state.inspectedArtist = {
           userId: hit.userId,
-          authorName: formatPublicArtistName(hit.authorName),
+          authorName: sanitizeCustomArtistName(hit.authorName, "Wall Artist"),
           latestStrokeId: hit.id,
           latestChunkId: hit.chunkId,
           strokeCount: artistStrokes.length,
@@ -777,6 +782,15 @@ function renderHUD() {
     elBanner.classList.add("hidden");
   }
 
+  // First-time navigation tip (Draw vs. Pan / Wall Gazer)
+  const shouldShowTip =
+    state.showNavTip &&
+    !state.inspectedArtist &&
+    !state.showPigments &&
+    !state.wallGazer &&
+    state.activeModal !== "guidelines";
+  elNavTipCard.classList.toggle("hidden", !shouldShowTip);
+
   // On-Canvas Stroke Inspector
   if (state.inspectedArtist) {
     const t = state.inspectedArtist;
@@ -894,7 +908,7 @@ async function blockArtist(targetUid, displayName) {
   try {
     await cloud.updateSafety(state.user.uid, { blockedUserIds: next });
     state.inspectedArtist = null;
-    showNotice(`Blocked ${formatPublicArtistName(displayName)} — their drawings are now hidden.`);
+    showNotice(`Blocked ${sanitizeCustomArtistName(displayName, "Wall Artist")} — their drawings are now hidden.`);
     if (state.activeModal === "safety") renderModal();
   } catch (err) {
     showNotice(err?.message || "Unable to block artist.");
@@ -927,7 +941,7 @@ function computeOtherArtists() {
       const latest = list[list.length - 1];
       return {
         userId: uid,
-        authorName: formatPublicArtistName(latest.authorName),
+        authorName: sanitizeCustomArtistName(latest.authorName, "Wall Artist"),
         latestStrokeId: latest.id,
         latestChunkId: latest.chunkId,
         strokeCount: list.length,
@@ -1011,10 +1025,10 @@ function renderModal() {
       </div>
 
       <div class="handle-row">
-        <input class="text-input" id="artist-handle-input" maxlength="40" value="${escapeHtml(formatPublicArtistName(profile.artistName, state.user ? "Wall Artist" : "Local Artist"))}" placeholder="Artist Signature" />
+        <input class="text-input" id="artist-handle-input" maxlength="40" value="${escapeHtml(sanitizeCustomArtistName(profile.artistName, state.user ? "Wall Artist" : "Local Artist"))}" placeholder="Artist Signature" />
         <button class="btn primary" id="btn-save-handle">Save</button>
       </div>
-      <p class="sheet-subtitle" style="margin-top:-6px;font-size:12px;">Last names are automatically shortened to an initial for privacy.</p>
+      <p class="sheet-subtitle" style="margin-top:-6px;font-size:12px;">${state.user ? "Starts as First Name + Last Initial. Customize freely." : "Customize your artist signature freely."}</p>
 
       <div>
         <h3 style="margin:0 0 4px;font-size:17px;">Medium Mastery</h3>
@@ -1230,7 +1244,7 @@ function renderModal() {
     document.getElementById("btn-save-handle").onclick = () => {
       const rawVal = document.getElementById("artist-handle-input").value.trim();
       if (!rawVal) return;
-      const val = formatPublicArtistName(rawVal, state.user ? "Wall Artist" : "Local Artist");
+      const val = sanitizeCustomArtistName(rawVal, state.user ? "Wall Artist" : "Local Artist");
       if (state.user && state.cloudProfile) {
         cloud.syncPreferences(state.user.uid, { artistName: val }).then(() => {
           showNotice(`Artist signature saved as "${val}".`);
@@ -1535,14 +1549,34 @@ elQuotaBtn.onclick = () => openModal("studio");
 elAtlasBtn.onclick = () => openModal("atlas");
 elUndoBtn.onclick = undoLastStroke;
 elSignInBtn.onclick = triggerGoogleSignIn;
+function dismissNavTip() {
+  state.showNavTip = false;
+  try { localStorage.setItem(NAV_TIP_KEY, "1"); } catch { /* ignore */ }
+}
+
+document.getElementById("btn-nav-tip-pan").onclick = () => {
+  dismissNavTip();
+  state.mode = "pan";
+  showNotice("Pan mode — drag to roam, tap any drawing to see the artist.");
+  renderCanvas();
+  renderHUD();
+};
+document.getElementById("btn-nav-tip-dismiss").onclick = () => {
+  dismissNavTip();
+  renderHUD();
+};
+
 elGazerBtn.onclick = () => {
   state.wallGazer = !state.wallGazer;
   if (state.wallGazer) {
+    dismissNavTip();
     state.draftPoints = [];
     state.showPigments = false;
     state.mode = "pan";
+    showNotice("Wall Gazer active — roam freely & tap any drawing to inspect.");
   } else {
     state.mode = "draw";
+    showNotice("Back to Draw mode — sketch on the wall.");
   }
   renderCanvas();
   renderHUD();
@@ -1550,6 +1584,7 @@ elGazerBtn.onclick = () => {
 document.getElementById("btn-exit-gazer").onclick = () => {
   state.wallGazer = false;
   state.mode = "draw";
+  showNotice("Back to Draw mode — sketch on the wall.");
   renderHUD();
 };
 document.getElementById("btn-zoom-in").onclick = () => zoomAround(1.35);
@@ -1586,8 +1621,20 @@ elTipSlider.oninput = (e) => {
 };
 document.querySelectorAll("[data-mode]").forEach((btn) => {
   btn.onclick = () => {
-    state.mode = btn.dataset.mode;
+    const nextMode = btn.dataset.mode;
+    const changed = state.mode !== nextMode;
+    state.mode = nextMode;
     if (state.mode === "draw") state.inspectedArtist = null;
+    if (changed) {
+      if (nextMode === "pan") {
+        dismissNavTip();
+        showNotice("Pan mode — drag to roam, tap any drawing to see the artist.");
+      } else if (nextMode === "zoom") {
+        showNotice("Zoom Box — drag a rectangle to zoom right into a spot.");
+      } else if (nextMode === "draw") {
+        showNotice("Draw mode — sketch on the wall, or scroll / pinch to zoom.");
+      }
+    }
     renderCanvas();
     renderHUD();
   };

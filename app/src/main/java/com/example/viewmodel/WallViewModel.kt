@@ -221,11 +221,19 @@ class WallViewModel(
     }
 
     fun selectMode(mode: InteractionMode) {
+        val prev = _uiState.value.interactionMode
         if (_uiState.value.wallGazerMode && mode == InteractionMode.DRAW) {
             showNotice("Exit Wall Gazer mode to draw on the wall.")
             return
         }
         _uiState.update { it.copy(interactionMode = mode, activeDraftPoints = emptyList()) }
+        if (prev != mode) {
+            when (mode) {
+                InteractionMode.PAN -> showNotice("Pan mode — drag to roam, tap any drawing to see the artist.")
+                InteractionMode.ZOOM_REGION -> showNotice("Zoom Box — drag a rectangle to zoom right into a spot.")
+                InteractionMode.DRAW -> showNotice("Draw mode — sketch on the wall, or pinch with 2 fingers to zoom.")
+            }
+        }
     }
 
     fun setWallGazerMode(enabled: Boolean) {
@@ -237,7 +245,9 @@ class WallViewModel(
             )
         }
         if (enabled) {
-            showNotice("Wall Gazer active — explore freely without making changes.")
+            showNotice("Wall Gazer active — roam freely & tap any drawing to inspect.")
+        } else {
+            showNotice("Back to Draw mode — sketch on the wall.")
         }
     }
 
@@ -633,7 +643,7 @@ class WallViewModel(
                 val focusY = ((latest.minY + latest.maxY) * 0.5).toFloat()
                 ArtistWallEntry(
                     userId = uid,
-                    authorName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(latest.authorName),
+                    authorName = WallRepository.sanitizeArtistName(latest.authorName),
                     latestStrokeId = latest.id,
                     latestChunkId = latest.chunkId,
                     strokeCount = list.size,
@@ -664,7 +674,7 @@ class WallViewModel(
 
     fun blockArtist(targetUserId: String, authorName: String) {
         if (targetUserId == currentUserId) return
-        val displayName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(authorName)
+        val displayName = WallRepository.sanitizeArtistName(authorName)
         val updatedList = (_uiState.value.profile.blockedUserIds + targetUserId).distinct()
         viewModelScope.launch {
             val result = repository.updateBlockedUsers(currentUserId, updatedList)
@@ -695,7 +705,7 @@ class WallViewModel(
         alsoBlock: Boolean
     ) {
         if (_uiState.value.isSubmittingReport) return
-        val displayName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(entry.authorName)
+        val displayName = WallRepository.sanitizeArtistName(entry.authorName)
         _uiState.update { it.copy(isSubmittingReport = true) }
         viewModelScope.launch {
             val reportResult = repository.submitWallReport(

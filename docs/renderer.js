@@ -131,6 +131,21 @@ export function formatPublicArtistName(rawName, fallback = "Wall Artist") {
   return (lastInitial ? `${firstName} ${lastInitial}.` : firstName).slice(0, 40);
 }
 
+export function sanitizeCustomArtistName(rawName, fallback = "Wall Artist") {
+  const cleaned = String(rawName || "").trim().replace(/\s+/g, " ");
+  if (!cleaned) return fallback;
+  return cleaned.slice(0, 40);
+}
+
+export function maskRawGoogleNameIfUnchanged(storedName, rawGoogleName, fallback = "Wall Artist") {
+  const cleanStored = sanitizeCustomArtistName(storedName, fallback);
+  const cleanGoogle = String(rawGoogleName || "").trim().replace(/\s+/g, " ");
+  if (cleanGoogle && cleanStored.toLowerCase() === cleanGoogle.toLowerCase()) {
+    return formatPublicArtistName(cleanGoogle, fallback);
+  }
+  return cleanStored;
+}
+
 export function sectorCoord(worldVal) {
   return Math.floor(worldVal / WALL_SECTOR_SIZE);
 }

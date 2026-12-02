@@ -34,13 +34,9 @@ class LocalDeviceWallStore(context: Context) {
 
     fun loadState(): LocalDeviceState {
         val deviceId = ensureDeviceId()
-        val rawStoredName = prefs.getString(KEY_ARTIST_NAME, DEFAULT_LOCAL_ARTIST_NAME)
+        val artistName = prefs.getString(KEY_ARTIST_NAME, DEFAULT_LOCAL_ARTIST_NAME)
             ?.takeIf { it.isNotBlank() }
             ?: DEFAULT_LOCAL_ARTIST_NAME
-        val artistName = sanitizeLocalArtistName(rawStoredName)
-        if (artistName != rawStoredName) {
-            prefs.edit().putString(KEY_ARTIST_NAME, artistName).apply()
-        }
 
         val profile = UserProfile(
             id = deviceId,
@@ -208,6 +204,14 @@ class LocalDeviceWallStore(context: Context) {
         return loadState()
     }
 
+    fun isNavTipDismissed(): Boolean {
+        return prefs.getBoolean(KEY_NAV_TIP_DISMISSED, false)
+    }
+
+    fun dismissNavTip() {
+        prefs.edit().putBoolean(KEY_NAV_TIP_DISMISSED, true).apply()
+    }
+
     private fun ensureDeviceId(): String {
         val existing = prefs.getString(KEY_DEVICE_ID, null)
         if (!existing.isNullOrBlank()) return existing
@@ -271,12 +275,14 @@ class LocalDeviceWallStore(context: Context) {
         private const val KEY_GUIDELINES_ACCEPTED = "guidelines_accepted"
         private const val KEY_STROKES_JSON = "local_strokes_json"
         private const val KEY_PUBLISHED_IDS = "published_stroke_ids"
+        private const val KEY_NAV_TIP_DISMISSED = "nav_tip_dismissed"
 
         private const val DEFAULT_LOCAL_ARTIST_NAME = "Local Artist"
         private const val MAX_STORED_LOCAL_STROKES = 400
 
         fun sanitizeLocalArtistName(raw: String): String {
-            return ArtistNameFormatter.toFirstNameLastInitial(raw, fallback = DEFAULT_LOCAL_ARTIST_NAME)
+            val trimmed = raw.trim().replace(Regex("\\s+"), " ")
+            return if (trimmed.isEmpty()) DEFAULT_LOCAL_ARTIST_NAME else trimmed.take(40)
         }
 
         internal fun serializeStrokes(strokes: List<PendingTrialStroke>): String {

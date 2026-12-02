@@ -288,7 +288,7 @@ fun LocalArtistStudioSheet(
                             value = handleDraft,
                             onValueChange = { if (it.length <= 40) handleDraft = it },
                             label = { Text(stringResource(R.string.studio_artist_handle)) },
-                            supportingText = { Text("Last names auto-shorten to an initial.") },
+                            supportingText = { Text(stringResource(R.string.studio_handle_hint_local)) },
                             singleLine = true,
                             modifier = Modifier
                                 .weight(1f)

@@ -3,7 +3,9 @@ import {
   ATELIER_PIGMENTS,
   MAX_STROKES_PER_HOUR,
   chunkIdFor,
-  formatPublicArtistName
+  formatPublicArtistName,
+  maskRawGoogleNameIfUnchanged,
+  sanitizeCustomArtistName
 } from "./renderer.js";
 
 const FB_VERSION = "11.1.0";
@@ -98,15 +100,19 @@ export class CloudWallBridge {
       });
     } else {
       const existingData = snap.data() || {};
-      const safeName = formatPublicArtistName(existingData.artistName || user.displayName || "Wall Artist");
-      if (existingData.artistName !== safeName) {
+      const maskedName = maskRawGoogleNameIfUnchanged(
+        existingData.artistName,
+        user.displayName,
+        "Wall Artist"
+      );
+      if (existingData.artistName !== maskedName) {
         try {
           await this.sdk.updateDoc(ref, {
-            artistName: safeName,
+            artistName: maskedName,
             updatedAt: this.sdk.serverTimestamp()
           });
         } catch {
-          // Best-effort migration of legacy profile name
+          // Best-effort migration of legacy raw Google profile name
         }
       }
     }
@@ -114,6 +120,7 @@ export class CloudWallBridge {
 
   subscribe(uid, onProfile, onStrokes, onError) {
     this.detachListeners();
+    const rawGoogleName = this.auth?.currentUser?.displayName || "";
     const userRef = this.sdk.doc(this.db, "users", uid);
     this.unsubProfile = this.sdk.onSnapshot(
       userRef,
@@ -123,7 +130,7 @@ export class CloudWallBridge {
           onProfile({
             id: snap.id,
             ...data,
-            artistName: formatPublicArtistName(data.artistName || "Wall Artist")
+            artistName: maskRawGoogleNameIfUnchanged(data.artistName, rawGoogleName, "Wall Artist")
           });
         }
       },
@@ -142,10 +149,13 @@ export class CloudWallBridge {
         const list = [];
         qs.forEach((docSnap) => {
           const data = docSnap.data() || {};
+          const displayAuthor = data.userId === uid
+            ? maskRawGoogleNameIfUnchanged(data.authorName, rawGoogleName, "Wall Artist")
+            : sanitizeCustomArtistName(data.authorName, "Wall Artist");
           list.push({
             id: docSnap.id,
             ...data,
-            authorName: formatPublicArtistName(data.authorName || "Wall Artist")
+            authorName: displayAuthor
           });
         });
         list.reverse();
@@ -178,7 +188,7 @@ export class CloudWallBridge {
     const batch = this.sdk.writeBatch(this.db);
     batch.set(strokeRef, {
       userId: uid,
-      authorName: formatPublicArtistName(profile.artistName || "Wall Artist").slice(0, 40),
+      authorName: sanitizeCustomArtistName(profile.artistName, "Wall Artist"),
       visibility: "public",
       toolId: strokeData.toolId,
       colorArgb: Number(strokeData.colorArgb),
@@ -231,7 +241,7 @@ export class CloudWallBridge {
     const userRef = this.sdk.doc(this.db, "users", uid);
     const sanitizedPatch = { ...patch };
     if (typeof sanitizedPatch.artistName === "string") {
-      sanitizedPatch.artistName = formatPublicArtistName(sanitizedPatch.artistName);
+      sanitizedPatch.artistName = sanitizeCustomArtistName(sanitizedPatch.artistName, "Wall Artist");
     }
     await this.sdk.updateDoc(userRef, {
       ...sanitizedPatch,
@@ -253,7 +263,7 @@ export class CloudWallBridge {
     await this.sdk.setDoc(reportRef, {
       reporterId: uid,
       reportedUserId: entry.userId,
-      reportedAuthorName: formatPublicArtistName(entry.authorName).slice(0, 40),
+      reportedAuthorName: sanitizeCustomArtistName(entry.authorName, "Wall Artist"),
       strokeId: entry.latestStrokeId,
       chunkId: entry.latestChunkId,
       reason,

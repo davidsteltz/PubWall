@@ -173,6 +173,7 @@ fun GuestWallScreen(
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
     var currentHourBucket by remember { mutableLongStateOf(QuotaClock.currentHourBucket()) }
+    var showNavTip by remember(localStore) { mutableStateOf(!localStore.isNavTipDismissed()) }
     var secondsUntilQuotaReset by remember { mutableIntStateOf(QuotaClock.secondsUntilNextHour()) }
 
     val museViewModel: StudioMuseViewModel = viewModel()
@@ -767,6 +768,80 @@ fun GuestWallScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // First-Time Dismissible Navigation Tip (Draw vs. Pan / Wall Gazer)
+            AnimatedVisibility(
+                visible = showNavTip && !isGazer && !showPigmentDrawer,
+                enter = slideInVertically { it / 2 } + fadeIn(),
+                exit = slideOutVertically { it / 2 } + fadeOut()
+            ) {
+                Surface(
+                    color = CharcoalPanel.copy(alpha = 0.96f),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f)),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 540.dp)
+                        .testTag("guest_navigation_tip_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PanTool,
+                            contentDescription = null,
+                            tint = OchreGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.nav_tip_title),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = LimestonePaperLight
+                            )
+                            Text(
+                                text = stringResource(R.string.nav_tip_body),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LimestonePaperLight.copy(alpha = 0.84f)
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    localStore.dismissNavTip()
+                                    showNavTip = false
+                                    interactionMode = InteractionMode.PAN
+                                    notice = "Pan mode — drag to roam around the wall."
+                                },
+                                modifier = Modifier.testTag("guest_nav_tip_try_pan_button")
+                            ) {
+                                Text(stringResource(R.string.nav_tip_try_pan), color = OchreGold)
+                            }
+                            TextButton(
+                                onClick = {
+                                    localStore.dismissNavTip()
+                                    showNavTip = false
+                                },
+                                modifier = Modifier.testTag("guest_nav_tip_dismiss_button")
+                            ) {
+                                Text(
+                                    stringResource(R.string.nav_tip_got_it),
+                                    color = LimestonePaperLight.copy(alpha = 0.72f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (isGazer) {
                 Surface(
                     color = CharcoalPanel.copy(alpha = 0.96f),

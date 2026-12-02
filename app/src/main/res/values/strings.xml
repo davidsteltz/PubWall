@@ -120,4 +120,12 @@
     <string name="privacy_policy_open_web">View Online Privacy Policy</string>
     <!-- Set this to your publicly hosted https:// URL (e.g., GitHub Pages docs/privacy-policy.html) -->
     <string name="privacy_policy_url" translatable="false"></string>
+
+    <!-- Navigation Tip & Artist Signature Hints -->
+    <string name="nav_tip_title">Draw vs. Explore</string>
+    <string name="nav_tip_body">Switch to Pan or tap the Eye (Wall Gazer) to roam freely and tap drawings to see artists — or pinch with 2 fingers anytime.</string>
+    <string name="nav_tip_try_pan">Try Pan</string>
+    <string name="nav_tip_got_it">Got it</string>
+    <string name="studio_handle_hint_cloud">Starts as First Name + Last Initial. Customize freely.</string>
+    <string name="studio_handle_hint_local">Customize your artist signature freely.</string>
 </resources>

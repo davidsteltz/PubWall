@@ -344,10 +344,65 @@ html, body {
   z-index: 20;
 }
 
-.inspector-card, .pigment-drawer, .atelier-dock, .gazer-bar {
+.nav-tip-card, .inspector-card, .pigment-drawer, .atelier-dock, .gazer-bar {
   pointer-events: auto;
   width: 100%;
   max-width: 580px;
+}
+
+.nav-tip-card {
+  background: rgba(36, 32, 29, 0.96);
+  border: 1px solid rgba(196, 154, 74, 0.72);
+  border-radius: 18px;
+  padding: 11px 14px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--limestone-paper);
+}
+
+.nav-tip-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.nav-tip-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--limestone-paper);
+  margin-bottom: 2px;
+}
+
+.nav-tip-text {
+  font-size: 12px;
+  line-height: 1.4;
+  color: rgba(251, 248, 242, 0.84);
+}
+
+.nav-tip-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.nav-tip-btn {
+  border: none;
+  background: transparent;
+  color: rgba(251, 248, 242, 0.72);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.nav-tip-btn.accent {
+  color: var(--ochre);
+  background: rgba(196, 154, 74, 0.14);
 }
 
 .inspector-card {

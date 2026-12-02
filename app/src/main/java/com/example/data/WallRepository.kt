@@ -49,7 +49,12 @@ class WallRepository(
                             UserProfile::class.java,
                             DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                         )?.let { profile ->
-                            profile.copy(artistName = sanitizeArtistName(profile.artistName))
+                            profile.copy(
+                                artistName = maskRawGoogleNameIfUnchanged(
+                                    storedName = profile.artistName,
+                                    rawGoogleName = auth.currentUser?.displayName
+                                )
+                            )
                         }
                     } else {
                         null
@@ -78,11 +83,17 @@ class WallRepository(
                 .limit(600L)
                 .snapshots()
                 .map { snapshot ->
+                    val rawGoogleName = auth.currentUser?.displayName
                     snapshot.toObjects(
                         WallStroke::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).map { stroke ->
-                        stroke.copy(authorName = sanitizeArtistName(stroke.authorName))
+                        val displayAuthor = if (stroke.userId == uid) {
+                            maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
+                        } else {
+                            sanitizeArtistName(stroke.authorName)
+                        }
+                        stroke.copy(authorName = displayAuthor)
                     }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
                 }
                 .catch { error ->
@@ -112,22 +123,25 @@ class WallRepository(
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 )
                 if (existing != null) {
-                    val safeName = sanitizeArtistName(existing.artistName)
-                    if (existing.artistName != safeName) {
+                    val maskedName = maskRawGoogleNameIfUnchanged(
+                        storedName = existing.artistName,
+                        rawGoogleName = auth.currentUser?.displayName
+                    )
+                    if (existing.artistName != maskedName) {
                         runCatching {
                             docRef.update(
                                 mapOf(
-                                    "artistName" to safeName,
+                                    "artistName" to maskedName,
                                     "updatedAt" to FieldValue.serverTimestamp()
                                 )
                             ).await()
                         }
                     }
-                    return Result.success(existing.copy(artistName = safeName))
+                    return Result.success(existing.copy(artistName = maskedName))
                 }
             }
 
-            val cleanName = sanitizeArtistName(initialDisplayName)
+            val cleanName = formatDefaultGoogleName(initialDisplayName)
             val currentBucket = QuotaClock.currentHourBucket()
             val payload = mapOf(
                 "userId" to userId,
@@ -480,8 +494,26 @@ class WallRepository(
     }
 
     companion object {
-        fun sanitizeArtistName(raw: String?): String {
+        fun formatDefaultGoogleName(raw: String?): String {
             return ArtistNameFormatter.toFirstNameLastInitial(raw, fallback = "Wall Artist")
+        }
+
+        fun sanitizeArtistName(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty().replace(Regex("\\s+"), " ")
+            return when {
+                trimmed.isEmpty() -> "Wall Artist"
+                trimmed.length > 40 -> trimmed.take(40)
+                else -> trimmed
+            }
+        }
+
+        fun maskRawGoogleNameIfUnchanged(storedName: String?, rawGoogleName: String?): String {
+            val cleanStored = sanitizeArtistName(storedName)
+            val cleanGoogle = rawGoogleName?.trim().orEmpty().replace(Regex("\\s+"), " ")
+            if (cleanGoogle.isNotEmpty() && cleanStored.equals(cleanGoogle, ignoreCase = true)) {
+                return formatDefaultGoogleName(cleanGoogle)
+            }
+            return cleanStored
         }
     }
 }

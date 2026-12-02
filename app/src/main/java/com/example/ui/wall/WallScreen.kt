@@ -93,6 +93,7 @@ import com.example.data.ArtistNameFormatter
 import com.example.data.ArtistWallEntry
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
+import com.example.data.LocalDeviceWallStore
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PendingTrialStroke
 import com.example.data.QuotaClock
@@ -194,6 +195,8 @@ fun WallScreen(
     var inspectedStrokeTool by remember { mutableStateOf<DrawingTool?>(null) }
     var inspectedIsSelf by remember { mutableStateOf(false) }
     var directReportTarget by remember { mutableStateOf<ArtistWallEntry?>(null) }
+    val tipStore = remember(context) { LocalDeviceWallStore(context) }
+    var showNavTip by remember(tipStore) { mutableStateOf(!tipStore.isNavTipDismissed()) }
 
     val strokes = when (val state = feedState) {
         is WallFeedState.Ready -> state.strokes
@@ -240,7 +243,7 @@ fun WallScreen(
                     inspectedIsSelf = false
                 } else {
                     val artistStrokes = strokes.filter { it.userId == hit.userId }
-                    val formattedName = ArtistNameFormatter.toFirstNameLastInitial(hit.authorName)
+                    val formattedName = WallRepository.sanitizeArtistName(hit.authorName)
                     val cx = ((hit.minX + hit.maxX) * 0.5).toFloat()
                     val cy = ((hit.minY + hit.maxY) * 0.5).toFloat()
                     inspectedIsSelf = hit.userId == currentUserId
@@ -698,6 +701,79 @@ fun WallScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // First-Time Dismissible Navigation Tip (Draw vs. Pan / Wall Gazer)
+            AnimatedVisibility(
+                visible = showNavTip && inspectedArtist == null && !showPigmentDrawer && !uiState.wallGazerMode && uiState.profile.guidelinesAccepted,
+                enter = slideInVertically { it / 2 } + fadeIn(),
+                exit = slideOutVertically { it / 2 } + fadeOut()
+            ) {
+                Surface(
+                    color = CharcoalPanel.copy(alpha = 0.96f),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f)),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 540.dp)
+                        .testTag("navigation_tip_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PanTool,
+                            contentDescription = null,
+                            tint = OchreGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.nav_tip_title),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = LimestonePaperLight
+                            )
+                            Text(
+                                text = stringResource(R.string.nav_tip_body),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LimestonePaperLight.copy(alpha = 0.84f)
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    tipStore.dismissNavTip()
+                                    showNavTip = false
+                                    viewModel.selectMode(InteractionMode.PAN)
+                                },
+                                modifier = Modifier.testTag("nav_tip_try_pan_button")
+                            ) {
+                                Text(stringResource(R.string.nav_tip_try_pan), color = OchreGold)
+                            }
+                            TextButton(
+                                onClick = {
+                                    tipStore.dismissNavTip()
+                                    showNavTip = false
+                                },
+                                modifier = Modifier.testTag("nav_tip_dismiss_button")
+                            ) {
+                                Text(
+                                    stringResource(R.string.nav_tip_got_it),
+                                    color = LimestonePaperLight.copy(alpha = 0.72f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Floating On-Canvas Stroke / Artist Inspector Card
             AnimatedVisibility(
                 visible = inspectedArtist != null,

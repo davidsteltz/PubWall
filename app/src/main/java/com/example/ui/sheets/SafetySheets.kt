@@ -250,7 +250,7 @@ fun WallSafetySheet(
                 }
             } else {
                 items(artistsOnWall, key = { it.userId }) { entry ->
-                    val displayName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(entry.authorName)
+                    val displayName = entry.authorName.ifBlank { "Wall Artist" }
                     val sectorPair = WallSectorMath.parseSector(entry.latestChunkId)
                     val sectorLabel = if (sectorPair != null) {
                         "Sector (${sectorPair.first}, ${sectorPair.second})"
@@ -523,7 +523,7 @@ internal fun ReportArtworkDialog(
     var selectedReason by remember { mutableStateOf(ReportReason.SPAM_OR_VANDALISM) }
     var details by remember { mutableStateOf("") }
     var alsoBlock by remember { mutableStateOf(true) }
-    val displayName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(entry.authorName)
+    val displayName = entry.authorName.ifBlank { "Wall Artist" }
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
