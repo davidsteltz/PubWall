@@ -17,9 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.PrivacyTip
+import com.example.ui.theme.PubWallIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,7 +71,7 @@ fun PrivacyPolicySheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.PrivacyTip,
+                        imageVector = PubWallIcons.PrivacyTip,
                         contentDescription = null,
                         tint = TerracottaPrimary,
                         modifier = Modifier.size(26.dp)
@@ -159,7 +157,7 @@ fun PrivacyPolicySheet(
                             .testTag("open_privacy_policy_web_button")
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                            imageVector = PubWallIcons.OpenInNew,
                             contentDescription = null,
                             tint = TerracottaPrimary,
                             modifier = Modifier.size(18.dp)

@@ -20,25 +20,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Create
-import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FormatPaint
-import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.outlined.CloudDone
-import androidx.compose.material.icons.outlined.DeleteForever
-import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.FilterCenterFocus
-import androidx.compose.material.icons.outlined.Gavel
-import androidx.compose.material.icons.outlined.LocalFireDepartment
-import androidx.compose.material.icons.outlined.MyLocation
-import androidx.compose.material.icons.outlined.PrivacyTip
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.ZoomOutMap
+import com.example.ui.theme.PubWallIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -90,10 +76,10 @@ import com.example.viewmodel.WallUiState
 fun toolIcon(tool: DrawingTool): ImageVector = when (tool) {
     DrawingTool.STONE_SCRATCH -> Icons.Filled.Create
     DrawingTool.GRAPHITE_PENCIL -> Icons.Filled.Edit
-    DrawingTool.VINE_CHARCOAL -> Icons.Filled.Gesture
-    DrawingTool.FELT_MARKER -> Icons.Filled.Draw
-    DrawingTool.SUMI_BRUSH -> Icons.Filled.Brush
-    DrawingTool.GOUACHE_PAINT -> Icons.Filled.FormatPaint
+    DrawingTool.VINE_CHARCOAL -> PubWallIcons.Gesture
+    DrawingTool.FELT_MARKER -> PubWallIcons.Draw
+    DrawingTool.SUMI_BRUSH -> PubWallIcons.Brush
+    DrawingTool.GOUACHE_PAINT -> PubWallIcons.FormatPaint
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -104,6 +90,7 @@ fun ArtistStudioSheet(
     onSelectTool: (DrawingTool) -> Unit,
     onSaveArtistName: (String) -> Unit,
     onOpenSafety: () -> Unit,
+    onOpenArchive: () -> Unit,
     onOpenGuidelines: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     onRequestDeleteAccount: () -> Unit,
@@ -155,7 +142,7 @@ fun ArtistStudioSheet(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.CloudDone,
+                                imageVector = PubWallIcons.CloudDone,
                                 contentDescription = null,
                                 tint = SageSync,
                                 modifier = Modifier.size(16.dp)
@@ -203,7 +190,7 @@ fun ArtistStudioSheet(
                         value = "${uiState.profile.currentStreak}d",
                         footnote = "Best: ${uiState.profile.longestStreak}d",
                         accent = OchreGold,
-                        leadingIcon = Icons.Outlined.LocalFireDepartment,
+                        leadingIcon = PubWallIcons.LocalFireDepartment,
                         modifier = Modifier.weight(1f)
                     )
                     StudioMetricCard(
@@ -397,6 +384,31 @@ fun ArtistStudioSheet(
                     OutlinedButton(
                         onClick = {
                             onDismiss()
+                            onOpenArchive()
+                        },
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("open_archive_from_studio_button")
+                    ) {
+                        Icon(
+                            imageVector = PubWallIcons.PhotoLibrary,
+                            contentDescription = null,
+                            tint = EspressoInk,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.archive_action),
+                            color = EspressoInk
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
                             onOpenSafety()
                         },
                         border = BorderStroke(1.dp, LimestoneBorder),
@@ -407,7 +419,7 @@ fun ArtistStudioSheet(
                             .testTag("open_safety_from_studio_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Shield,
+                            imageVector = PubWallIcons.Shield,
                             contentDescription = null,
                             tint = TerracottaPrimary,
                             modifier = Modifier.size(18.dp)
@@ -437,7 +449,7 @@ fun ArtistStudioSheet(
                             .testTag("open_guidelines_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Gavel,
+                            imageVector = PubWallIcons.Gavel,
                             contentDescription = null,
                             tint = EspressoInk,
                             modifier = Modifier.size(18.dp)
@@ -462,7 +474,7 @@ fun ArtistStudioSheet(
                             .testTag("open_privacy_policy_from_studio_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.PrivacyTip,
+                            imageVector = PubWallIcons.PrivacyTip,
                             contentDescription = null,
                             tint = EspressoInk,
                             modifier = Modifier.size(18.dp)
@@ -484,7 +496,7 @@ fun ArtistStudioSheet(
                             .testTag("sign_out_button")
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Logout,
+                            imageVector = PubWallIcons.Logout,
                             contentDescription = null,
                             tint = EspressoInk,
                             modifier = Modifier.size(18.dp)
@@ -509,7 +521,7 @@ fun ArtistStudioSheet(
                             .testTag("delete_account_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.DeleteForever,
+                            imageVector = PubWallIcons.DeleteForever,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(18.dp)
@@ -592,6 +604,7 @@ fun WallAtlasSheet(
     onJumpMyLatest: () -> Unit,
     onFitWall: () -> Unit,
     onJumpSector: (Int, Int) -> Unit,
+    onOpenArchive: (() -> Unit)? = null,
     onOpenSafety: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -678,7 +691,7 @@ fun WallAtlasSheet(
                             .weight(1f)
                             .testTag("atlas_jump_origin")
                     ) {
-                        Icon(Icons.Outlined.FilterCenterFocus, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(PubWallIcons.FilterCenterFocus, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Origin")
                     }
@@ -691,7 +704,7 @@ fun WallAtlasSheet(
                             .weight(1f)
                             .testTag("atlas_jump_mine")
                     ) {
-                        Icon(Icons.Outlined.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(PubWallIcons.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Mine")
                     }
@@ -704,9 +717,37 @@ fun WallAtlasSheet(
                             .weight(1f)
                             .testTag("atlas_fit_wall")
                     ) {
-                        Icon(Icons.Outlined.ZoomOutMap, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(PubWallIcons.ZoomOutMap, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Fit All")
+                    }
+                }
+            }
+
+            if (onOpenArchive != null) {
+                item {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenArchive()
+                        },
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("atlas_open_archive_button")
+                    ) {
+                        Icon(
+                            imageVector = PubWallIcons.PhotoLibrary,
+                            contentDescription = null,
+                            tint = EspressoInk,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.archive_action),
+                            color = EspressoInk
+                        )
                     }
                 }
             }
@@ -725,7 +766,7 @@ fun WallAtlasSheet(
                             .testTag("atlas_open_safety_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Shield,
+                            imageVector = PubWallIcons.Shield,
                             contentDescription = null,
                             tint = TerracottaPrimary,
                             modifier = Modifier.size(18.dp)
@@ -761,7 +802,7 @@ fun WallAtlasSheet(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Explore,
+                                imageVector = PubWallIcons.Explore,
                                 contentDescription = null,
                                 tint = TerracottaPrimary
                             )

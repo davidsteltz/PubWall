@@ -188,8 +188,12 @@ const state = {
   noticeTimer: null,
   viewportSaveTimer: null,
   minimapTransform: null,
-  activeModal: null, // "studio" | "atlas" | "safety" | "guidelines" | "report" | "clear" | "delete"
+  activeModal: null, // "studio" | "atlas" | "archive" | "safety" | "guidelines" | "report" | "clear" | "delete"
   reportTarget: null,
+  archiveLoading: false,
+  archiveError: null,
+  archiveManifest: null,
+  exporting4k: false,
   showNavTip: (() => {
     try { return localStorage.getItem(NAV_TIP_KEY) !== "1"; } catch { return true; }
   })()
@@ -954,10 +958,165 @@ function computeOtherArtists() {
     .sort((a, b) => Number(b.isInCurrentSector) - Number(a.isInCurrentSector) || b.strokeCount - a.strokeCount);
 }
 
+// --- Wall Archive (12-Hour 4K Snapshots + Instant 4K Export) ---
+async function fetchWallArchive() {
+  state.archiveLoading = true;
+  state.archiveError = null;
+  if (state.activeModal === "archive") renderModal();
+  try {
+    const res = await fetch(`./archive/index.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    state.archiveManifest = {
+      updatedAt: data?.updatedAt || null,
+      intervalHours: Number(data?.intervalHours || 12),
+      resolution: data?.resolution || "3840x2160",
+      snapshots: Array.isArray(data?.snapshots) ? data.snapshots : []
+    };
+  } catch (err) {
+    state.archiveError = err?.message || "Unable to load archive manifest.";
+  } finally {
+    state.archiveLoading = false;
+    if (state.activeModal === "archive") renderModal();
+  }
+}
+
+function formatArchiveTimestamp(iso) {
+  if (!iso) return "Unknown time";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit"
+  });
+}
+
+function computeArchiveCamera4K(strokes, width, height) {
+  if (!strokes.length) {
+    return { centerX: 0, centerY: 0, zoom: 1.0 };
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const s of strokes) {
+    const pad = Math.max(12, Number(s.strokeWidth || 6) * 2.2);
+    if (Number.isFinite(s.minX)) minX = Math.min(minX, s.minX - pad);
+    if (Number.isFinite(s.minY)) minY = Math.min(minY, s.minY - pad);
+    if (Number.isFinite(s.maxX)) maxX = Math.max(maxX, s.maxX + pad);
+    if (Number.isFinite(s.maxY)) maxY = Math.max(maxY, s.maxY + pad);
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
+    return { centerX: 0, centerY: 0, zoom: 1.0 };
+  }
+  const spanX = Math.max(360, maxX - minX);
+  const spanY = Math.max(202.5, maxY - minY);
+  const margin = 0.06;
+  const usableW = width * (1 - margin * 2);
+  const usableH = height * (1 - margin * 2);
+  const zoom = Math.max(0.04, Math.min(4.0, Math.min(usableW / spanX, usableH / spanY)));
+  return {
+    centerX: (minX + maxX) * 0.5,
+    centerY: (minY + maxY) * 0.5,
+    zoom
+  };
+}
+
+function exportCurrentWall4K() {
+  if (state.exporting4k) return;
+  state.exporting4k = true;
+  if (state.activeModal === "archive") renderModal();
+
+  setTimeout(() => {
+    try {
+      const width = 3840;
+      const height = 2160;
+      const strokes = activeStrokes();
+      const offscreen = document.createElement("canvas");
+      offscreen.width = width;
+      offscreen.height = height;
+      const octx = offscreen.getContext("2d");
+      const camera = computeArchiveCamera4K(strokes, width, height);
+
+      drawInfiniteWallSurface(octx, width, height, camera);
+      for (const stroke of strokes) {
+        drawStrokeTactile(octx, stroke, camera, width, height);
+      }
+
+      // Subtle archival stamp in bottom-right corner
+      const nowIso = new Date().toISOString();
+      const stampText = `PubWall 4K Snapshot · ${nowIso.slice(0, 16).replace("T", " ")} UTC · ${strokes.length} stroke${strokes.length === 1 ? "" : "s"}`;
+      octx.save();
+      octx.font = "600 26px system-ui, -apple-system, sans-serif";
+      const textWidth = octx.measureText(stampText).width;
+      const padX = 24;
+      const pillW = textWidth + padX * 2;
+      const pillH = 54;
+      const pillX = width - pillW - 44;
+      const pillY = height - pillH - 40;
+      octx.fillStyle = "rgba(29, 24, 21, 0.78)";
+      octx.beginPath();
+      if (typeof octx.roundRect === "function") {
+        octx.roundRect(pillX, pillY, pillW, pillH, 27);
+      } else {
+        octx.rect(pillX, pillY, pillW, pillH);
+      }
+      octx.fill();
+      octx.fillStyle = "#FBF8F2";
+      octx.textBaseline = "middle";
+      octx.fillText(stampText, pillX + padX, pillY + pillH * 0.5);
+      octx.restore();
+
+      const fileStamp = nowIso.slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+      const filename = `pubwall-4k-${fileStamp}.png`;
+
+      const finish = () => {
+        state.exporting4k = false;
+        if (state.activeModal === "archive") renderModal();
+        showNotice("Saved 4K (3840×2160) wall snapshot!");
+      };
+
+      if (typeof offscreen.toBlob === "function") {
+        offscreen.toBlob((blob) => {
+          if (blob) {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+          }
+          finish();
+        }, "image/png");
+      } else {
+        const a = document.createElement("a");
+        a.href = offscreen.toDataURL("image/png");
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        finish();
+      }
+    } catch (err) {
+      state.exporting4k = false;
+      if (state.activeModal === "archive") renderModal();
+      showNotice(err?.message || "Unable to export 4K snapshot on this browser.");
+    }
+  }, 40);
+}
+
 // --- Modals ---
 function openModal(name) {
   state.activeModal = name;
   renderModal();
+  if (name === "archive") {
+    fetchWallArchive();
+  }
 }
 
 function closeModal() {
@@ -1059,6 +1218,7 @@ function renderModal() {
 
       <div class="divider"></div>
       <div style="display:flex;flex-direction:column;gap:8px;">
+        <button class="btn full" id="btn-open-archive">Wall Archive · 4K Snapshots</button>
         ${state.user ? `<button class="btn outline-terracotta full" id="btn-open-safety">Report Artwork &amp; Block Artists${(profile.blockedUserIds || []).length ? ` (${profile.blockedUserIds.length} blocked)` : ""}</button>` : ""}
         <a class="btn full" href="./privacy-policy.html" target="_blank" rel="noopener">Privacy Policy</a>
         <a class="btn full" href="./child-safety.html" target="_blank" rel="noopener">Child Safety Standards</a>
@@ -1106,6 +1266,7 @@ function renderModal() {
         <button class="btn" id="atlas-mine">Mine</button>
         <button class="btn" id="atlas-fit">Fit All</button>
       </div>
+      <button class="btn full" id="atlas-archive">Wall Archive · 4K Snapshots (Every 12h)</button>
       ${state.user ? `<button class="btn outline-terracotta full" id="atlas-safety">Report Artwork &amp; Block Artists</button>` : ""}
       <h3 style="margin:4px 0 0;font-size:16px;">Active Sectors</h3>
       ${sectors.length === 0
@@ -1122,6 +1283,55 @@ function renderModal() {
               </div>
             `;
           }).join("")}
+    `;
+  } else if (state.activeModal === "archive") {
+    const manifest = state.archiveManifest;
+    const snapshots = manifest?.snapshots || [];
+    inner = `
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title">Wall Archive · 4K</h2>
+          <p class="sheet-subtitle">Automatic 3840×2160 snapshots of all public artwork captured every 12 hours.</p>
+        </div>
+        <button class="minimap-close" id="btn-close-modal">✕</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn primary" id="btn-export-4k" ${state.exporting4k ? "disabled" : ""}>${state.exporting4k ? "Rendering 4K…" : "Save Current Wall (4K PNG)"}</button>
+        <button class="btn" id="btn-refresh-archive" ${state.archiveLoading ? "disabled" : ""}>${state.archiveLoading ? "Loading…" : "Refresh"}</button>
+      </div>
+      ${state.archiveError ? `
+        <div class="metric-card"><span class="metric-foot">Could not load archive right now (${escapeHtml(state.archiveError)}).</span></div>
+      ` : state.archiveLoading && !manifest ? `
+        <div class="metric-card"><span class="metric-foot">Loading 4K snapshot archive…</span></div>
+      ` : snapshots.length === 0 ? `
+        <div class="metric-card" style="gap:6px;">
+          <span class="medium-name">No scheduled snapshots archived yet</span>
+          <span class="metric-foot">The 12-hour archive automatically saves a 4K (3840×2160) snapshot of the full wall here once the GitHub Action runs. You can also save an instant 4K PNG of your current wall right now using the button above.</span>
+        </div>
+      ` : `
+        <div class="archive-grid">
+          ${snapshots.map((snap) => `
+            <div class="archive-card">
+              <div class="archive-thumb-wrap">
+                <img class="archive-thumb" src="./${escapeHtml(snap.thumbPath)}" alt="PubWall 4K snapshot from ${escapeHtml(snap.capturedAt)}" loading="lazy" />
+                <span class="archive-res-tag">${escapeHtml(snap.width || 3840)}×${escapeHtml(snap.height || 2160)}</span>
+              </div>
+              <div class="archive-body">
+                <div>
+                  <div class="archive-meta-title">${escapeHtml(formatArchiveTimestamp(snap.capturedAt))}</div>
+                  <div class="archive-meta-sub">${Number(snap.strokeCount || 0)} stroke${Number(snap.strokeCount || 0) === 1 ? "" : "s"} · ${Number(snap.artistCount || 0)} artist${Number(snap.artistCount || 0) === 1 ? "" : "s"}</div>
+                </div>
+                <div class="btn-row">
+                  <a class="btn primary" href="./${escapeHtml(snap.imagePath)}" target="_blank" rel="noopener">View 4K</a>
+                  <a class="btn" href="./${escapeHtml(snap.imagePath)}" download="${escapeHtml(snap.id || "pubwall-4k")}.png">Download 4K</a>
+                </div>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      `}
+      <button class="btn full" id="btn-close-modal-bottom">Close</button>
     `;
   } else if (state.activeModal === "safety") {
     const artists = computeOtherArtists();
@@ -1268,6 +1478,9 @@ function renderModal() {
       };
     });
 
+    const archiveBtn = document.getElementById("btn-open-archive");
+    if (archiveBtn) archiveBtn.onclick = () => openModal("archive");
+
     const safetyBtn = document.getElementById("btn-open-safety");
     if (safetyBtn) safetyBtn.onclick = () => openModal("safety");
 
@@ -1309,6 +1522,8 @@ function renderModal() {
       closeModal();
     };
     document.getElementById("atlas-fit").onclick = () => { closeModal(); fitActiveWall(); };
+    const archiveBtn = document.getElementById("atlas-archive");
+    if (archiveBtn) archiveBtn.onclick = () => openModal("archive");
     const safetyBtn = document.getElementById("atlas-safety");
     if (safetyBtn) safetyBtn.onclick = () => openModal("safety");
     modalRoot.querySelectorAll("[data-jump-sector]").forEach((el) => {
@@ -1320,6 +1535,13 @@ function renderModal() {
         renderHUD();
       };
     });
+  } else if (state.activeModal === "archive") {
+    const expBtn = document.getElementById("btn-export-4k");
+    if (expBtn) expBtn.onclick = exportCurrentWall4K;
+    const refBtn = document.getElementById("btn-refresh-archive");
+    if (refBtn) refBtn.onclick = fetchWallArchive;
+    const closeBottom = document.getElementById("btn-close-modal-bottom");
+    if (closeBottom) closeBottom.onclick = closeModal;
   } else if (state.activeModal === "safety") {
     const artists = computeOtherArtists();
     const byId = new Map(artists.map((a) => [a.userId, a]));

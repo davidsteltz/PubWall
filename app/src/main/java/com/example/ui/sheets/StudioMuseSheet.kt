@@ -22,9 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.outlined.ImageSearch
-import androidx.compose.material.icons.outlined.Lightbulb
+import com.example.ui.theme.PubWallIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -110,7 +108,7 @@ fun StudioMuseSheet(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Filled.AutoAwesome,
+                                    imageVector = PubWallIcons.AutoAwesome,
                                     contentDescription = null,
                                     tint = OchreGold,
                                     modifier = Modifier.size(20.dp)
@@ -153,7 +151,7 @@ fun StudioMuseSheet(
                             .testTag("muse_analyze_wall_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.ImageSearch,
+                            imageVector = PubWallIcons.ImageSearch,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -174,7 +172,7 @@ fun StudioMuseSheet(
                             .testTag("muse_generate_ideas_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Lightbulb,
+                            imageVector = PubWallIcons.Lightbulb,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -403,7 +401,7 @@ private fun MuseResponseCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.AutoAwesome,
+                    imageVector = PubWallIcons.AutoAwesome,
                     contentDescription = null,
                     tint = OchreGold,
                     modifier = Modifier.size(16.dp)

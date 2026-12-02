@@ -26,11 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.CloseFullscreen
-import androidx.compose.material.icons.outlined.FilterCenterFocus
-import androidx.compose.material.icons.outlined.Map
-import androidx.compose.material.icons.outlined.OpenInFull
-import androidx.compose.material.icons.outlined.ZoomOutMap
+import com.example.ui.theme.PubWallIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -238,7 +234,7 @@ fun WallMinimap(
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Map,
+                            imageVector = PubWallIcons.MapOutlined,
                             contentDescription = null,
                             tint = OchreGold,
                             modifier = Modifier.size(14.dp)
@@ -252,7 +248,7 @@ fun WallMinimap(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         MiniActionIcon(
-                            icon = if (isExpanded) Icons.Outlined.CloseFullscreen else Icons.Outlined.OpenInFull,
+                            icon = if (isExpanded) PubWallIcons.CloseFullscreen else PubWallIcons.OpenInFull,
                             contentDescription = stringResource(
                                 if (isExpanded) R.string.minimap_collapse else R.string.minimap_expand
                             ),
@@ -484,13 +480,13 @@ fun WallMinimap(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             MiniFooterChip(
-                                icon = Icons.Outlined.FilterCenterFocus,
+                                icon = PubWallIcons.FilterCenterFocus,
                                 contentDescription = stringResource(R.string.explorer_jump_origin),
                                 testTag = "minimap_origin_button",
                                 onClick = onJumpOrigin
                             )
                             MiniFooterChip(
-                                icon = Icons.Outlined.ZoomOutMap,
+                                icon = PubWallIcons.ZoomOutMap,
                                 contentDescription = stringResource(R.string.explorer_fit_wall),
                                 testTag = "minimap_fit_wall_button",
                                 onClick = onFitWall

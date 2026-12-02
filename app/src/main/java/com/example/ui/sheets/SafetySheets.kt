@@ -17,12 +17,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.DeleteForever
-import androidx.compose.material.icons.outlined.Flag
-import androidx.compose.material.icons.outlined.Gavel
-import androidx.compose.material.icons.outlined.Shield
+import com.example.ui.theme.PubWallIcons
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -85,7 +81,7 @@ fun CommunityGuidelinesDialog(
         containerColor = LimestonePaperLight,
         icon = {
             Icon(
-                imageVector = Icons.Outlined.Gavel,
+                imageVector = PubWallIcons.Gavel,
                 contentDescription = null,
                 tint = TerracottaPrimary,
                 modifier = Modifier.size(28.dp)
@@ -204,7 +200,7 @@ fun WallSafetySheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Shield,
+                        imageVector = PubWallIcons.Shield,
                         contentDescription = null,
                         tint = TerracottaPrimary,
                         modifier = Modifier.size(26.dp)
@@ -344,7 +340,7 @@ fun WallSafetySheet(
                                         .testTag("report_artist_${entry.userId}")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Flag,
+                                        imageVector = PubWallIcons.Flag,
                                         contentDescription = null,
                                         tint = TerracottaPrimary,
                                         modifier = Modifier.size(16.dp)
@@ -363,7 +359,7 @@ fun WallSafetySheet(
                                         .testTag("block_artist_${entry.userId}")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Block,
+                                        imageVector = PubWallIcons.Block,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -629,7 +625,7 @@ fun DeleteAccountConfirmDialog(
         containerColor = LimestonePaperLight,
         icon = {
             Icon(
-                imageVector = Icons.Outlined.DeleteForever,
+                imageVector = PubWallIcons.DeleteForever,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(28.dp)

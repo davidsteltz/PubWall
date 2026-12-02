@@ -22,14 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AllInclusive
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Brush
-import androidx.compose.material.icons.outlined.HourglassTop
-import androidx.compose.material.icons.outlined.PrivacyTip
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.Visibility
+import com.example.ui.theme.PubWallIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -133,7 +126,7 @@ fun AuthScreen(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Outlined.AllInclusive,
+                                imageVector = PubWallIcons.AllInclusive,
                                 contentDescription = null,
                                 tint = LimestonePaperLight,
                                 modifier = Modifier.size(20.dp)
@@ -231,22 +224,22 @@ fun AuthScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         StudioFeatureRow(
-                            icon = Icons.Outlined.AllInclusive,
+                            icon = PubWallIcons.AllInclusive,
                             tint = TerracottaPrimary,
                             text = stringResource(R.string.auth_feature_realtime)
                         )
                         StudioFeatureRow(
-                            icon = Icons.Outlined.HourglassTop,
+                            icon = PubWallIcons.HourglassTop,
                             tint = OchreGold,
                             text = stringResource(R.string.auth_feature_quota)
                         )
                         StudioFeatureRow(
-                            icon = Icons.Outlined.AutoAwesome,
+                            icon = PubWallIcons.AutoAwesome,
                             tint = EspressoInk,
                             text = stringResource(R.string.auth_feature_unlocks)
                         )
                         StudioFeatureRow(
-                            icon = Icons.Outlined.Sync,
+                            icon = PubWallIcons.Sync,
                             tint = SageSync,
                             text = "Secure cloud sync across phone, tablet & desktop"
                         )
@@ -336,7 +329,7 @@ fun AuthScreen(
                             .testTag("try_now_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Brush,
+                            imageVector = PubWallIcons.Brush,
                             contentDescription = null,
                             tint = TerracottaPrimary,
                             modifier = Modifier.size(18.dp)
@@ -359,7 +352,7 @@ fun AuthScreen(
                             .testTag("wall_gazer_welcome_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Visibility,
+                            imageVector = PubWallIcons.VisibilityOutlined,
                             contentDescription = null,
                             tint = SageSync,
                             modifier = Modifier.size(18.dp)
@@ -383,7 +376,7 @@ fun AuthScreen(
                         modifier = Modifier.testTag("auth_privacy_policy_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.PrivacyTip,
+                            imageVector = PubWallIcons.PrivacyTip,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp)

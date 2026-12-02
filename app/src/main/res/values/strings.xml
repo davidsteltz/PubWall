@@ -128,4 +128,17 @@
     <string name="nav_tip_got_it">Got it</string>
     <string name="studio_handle_hint_cloud">Starts as First Name + Last Initial. Customize freely.</string>
     <string name="studio_handle_hint_local">Customize your artist signature freely.</string>
+
+    <!-- Wall Archive (12-Hour 4K Snapshots) -->
+    <string name="archive_action">Wall Archive · 4K Snapshots</string>
+    <string name="archive_title">Wall Archive · 4K</string>
+    <string name="archive_subtitle">Automatic 3840×2160 snapshots of all public artwork captured every 12 hours.</string>
+    <string name="archive_empty_title">No scheduled snapshots archived yet</string>
+    <string name="archive_empty_body">A 4K (3840×2160) snapshot of the full shared wall is saved here automatically every 12 hours once the scheduled archive runs.</string>
+    <string name="archive_error_body">Unable to reach the 4K snapshot archive right now. Check your connection and try refreshing.</string>
+    <string name="archive_refresh">Refresh</string>
+    <string name="archive_open_4k">Open 4K (3840×2160)</string>
+    <string name="archive_manifest_url" translatable="false">https://davidsteltz.github.io/PubWall/archive/index.json</string>
+    <string name="archive_base_url" translatable="false">https://davidsteltz.github.io/PubWall/</string>
 </resources>
+

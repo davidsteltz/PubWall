@@ -30,24 +30,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Map
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PanTool
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.ZoomIn
-import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.Flag
-import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Visibility
+import com.example.ui.theme.PubWallIcons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -108,6 +95,7 @@ import com.example.ui.sheets.DeleteAccountConfirmDialog
 import com.example.ui.sheets.PrivacyPolicySheet
 import com.example.ui.sheets.ReportArtworkDialog
 import com.example.ui.sheets.StudioMuseSheet
+import com.example.ui.sheets.WallArchiveSheet
 import com.example.ui.sheets.WallAtlasSheet
 import com.example.ui.sheets.WallSafetySheet
 import com.example.ui.sheets.toolIcon
@@ -183,6 +171,7 @@ fun WallScreen(
 
     var showStudioSheet by remember { mutableStateOf(false) }
     var showAtlasSheet by remember { mutableStateOf(false) }
+    var showArchiveSheet by remember { mutableStateOf(false) }
     var showSafetySheet by remember { mutableStateOf(false) }
     var showMuseSheet by remember { mutableStateOf(false) }
     var showGuidelinesViewer by remember { mutableStateOf(false) }
@@ -352,7 +341,7 @@ fun WallScreen(
                                 )
                         )
                         Icon(
-                            imageVector = Icons.Outlined.Explore,
+                            imageVector = PubWallIcons.Explore,
                             contentDescription = stringResource(R.string.action_open_compass),
                             tint = EspressoInk,
                             modifier = Modifier.size(16.dp)
@@ -388,7 +377,7 @@ fun WallScreen(
                             modifier = Modifier.testTag("wall_gazer_toggle_button")
                         ) {
                             Icon(
-                                imageVector = if (uiState.wallGazerMode) Icons.Filled.Visibility else Icons.Outlined.Visibility,
+                                imageVector = if (uiState.wallGazerMode) PubWallIcons.VisibilityFilled else PubWallIcons.VisibilityOutlined,
                                 contentDescription = stringResource(R.string.gazer_mode_toggle),
                                 tint = if (uiState.wallGazerMode) LimestonePaperLight else EspressoInk
                             )
@@ -452,7 +441,7 @@ fun WallScreen(
                                 modifier = Modifier.testTag("undo_stroke_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Undo,
+                                    imageVector = PubWallIcons.Undo,
                                     contentDescription = stringResource(R.string.action_undo),
                                     tint = if (uiState.canUndo) EspressoInk else EspressoInk.copy(alpha = 0.3f)
                                 )
@@ -516,7 +505,7 @@ fun WallScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
+                                imageVector = PubWallIcons.AutoAwesome,
                                 contentDescription = null,
                                 tint = OchreGold,
                                 modifier = Modifier.size(20.dp)
@@ -612,7 +601,7 @@ fun WallScreen(
                     modifier = Modifier.testTag("open_studio_muse_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
+                        imageVector = PubWallIcons.AutoAwesome,
                         contentDescription = stringResource(R.string.muse_open_action),
                         tint = OchreGold
                     )
@@ -654,7 +643,7 @@ fun WallScreen(
                         modifier = Modifier.testTag("zoom_out_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Remove,
+                            imageVector = PubWallIcons.Remove,
                             contentDescription = stringResource(R.string.action_zoom_out),
                             tint = EspressoInk
                         )
@@ -678,7 +667,7 @@ fun WallScreen(
                                 .background(if (showMinimap) TerracottaPrimary else Color.Transparent)
                         ) {
                             Icon(
-                                imageVector = if (showMinimap) Icons.Filled.Map else Icons.Outlined.Map,
+                                imageVector = if (showMinimap) PubWallIcons.MapFilled else PubWallIcons.MapOutlined,
                                 contentDescription = stringResource(
                                     if (showMinimap) R.string.minimap_toggle_hide else R.string.minimap_toggle_show
                                 ),
@@ -723,7 +712,7 @@ fun WallScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.PanTool,
+                            imageVector = PubWallIcons.PanTool,
                             contentDescription = null,
                             tint = OchreGold,
                             modifier = Modifier.size(18.dp)
@@ -854,7 +843,7 @@ fun WallScreen(
                                             .testTag("inspector_report_button")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.Flag,
+                                            imageVector = PubWallIcons.Flag,
                                             contentDescription = null,
                                             tint = TerracottaPrimary,
                                             modifier = Modifier.size(16.dp)
@@ -876,7 +865,7 @@ fun WallScreen(
                                             .testTag("inspector_block_button")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.Block,
+                                            imageVector = PubWallIcons.Block,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -912,14 +901,14 @@ fun WallScreen(
                         ) {
                             ModeChip(
                                 label = stringResource(R.string.mode_pan),
-                                icon = Icons.Filled.PanTool,
+                                icon = PubWallIcons.PanTool,
                                 selected = uiState.interactionMode == InteractionMode.PAN,
                                 testTag = "gazer_mode_pan_button",
                                 onClick = { viewModel.selectMode(InteractionMode.PAN) }
                             )
                             ModeChip(
                                 label = stringResource(R.string.mode_zoom_box),
-                                icon = Icons.Filled.ZoomIn,
+                                icon = PubWallIcons.ZoomIn,
                                 selected = uiState.interactionMode == InteractionMode.ZOOM_REGION,
                                 testTag = "gazer_mode_zoom_box_button",
                                 onClick = { viewModel.selectMode(InteractionMode.ZOOM_REGION) }
@@ -941,7 +930,7 @@ fun WallScreen(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Brush,
+                                    imageVector = PubWallIcons.Brush,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(15.dp)
@@ -1052,21 +1041,21 @@ fun WallScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             ModeChip(
                                 label = stringResource(R.string.mode_draw),
-                                icon = Icons.Filled.Brush,
+                                icon = PubWallIcons.Brush,
                                 selected = uiState.interactionMode == InteractionMode.DRAW,
                                 testTag = "mode_draw_button",
                                 onClick = { viewModel.selectMode(InteractionMode.DRAW) }
                             )
                             ModeChip(
                                 label = stringResource(R.string.mode_pan),
-                                icon = Icons.Filled.PanTool,
+                                icon = PubWallIcons.PanTool,
                                 selected = uiState.interactionMode == InteractionMode.PAN,
                                 testTag = "mode_pan_button",
                                 onClick = { viewModel.selectMode(InteractionMode.PAN) }
                             )
                             ModeChip(
                                 label = stringResource(R.string.mode_zoom_box),
-                                icon = Icons.Filled.ZoomIn,
+                                icon = PubWallIcons.ZoomIn,
                                 selected = uiState.interactionMode == InteractionMode.ZOOM_REGION,
                                 testTag = "mode_zoom_box_button",
                                 onClick = { viewModel.selectMode(InteractionMode.ZOOM_REGION) }
@@ -1096,7 +1085,7 @@ fun WallScreen(
                                         .border(1.5.dp, LimestonePaperLight, CircleShape)
                                 )
                                 Icon(
-                                    imageVector = Icons.Filled.Palette,
+                                    imageVector = PubWallIcons.Palette,
                                     contentDescription = "Pigment and tip width",
                                     tint = LimestonePaperLight,
                                     modifier = Modifier.size(16.dp)
@@ -1149,6 +1138,7 @@ fun WallScreen(
             onSelectTool = { viewModel.selectTool(it) },
             onSaveArtistName = { viewModel.updateArtistName(it) },
             onOpenSafety = { showSafetySheet = true },
+            onOpenArchive = { showArchiveSheet = true },
             onOpenGuidelines = { showGuidelinesViewer = true },
             onOpenPrivacyPolicy = { showPrivacyPolicySheet = true },
             onRequestDeleteAccount = { showDeleteAccountDialog = true },
@@ -1182,7 +1172,14 @@ fun WallScreen(
                 )
             },
             onJumpSector = { cx, cy -> viewModel.jumpToSector(cx, cy) },
+            onOpenArchive = { showArchiveSheet = true },
             onOpenSafety = { showSafetySheet = true }
+        )
+    }
+
+    if (showArchiveSheet) {
+        WallArchiveSheet(
+            onDismiss = { showArchiveSheet = false }
         )
     }
 

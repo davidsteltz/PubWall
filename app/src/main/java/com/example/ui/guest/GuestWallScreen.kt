@@ -29,21 +29,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Map
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PanTool
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.ZoomIn
-import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Visibility
+import com.example.ui.theme.PubWallIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -101,6 +90,7 @@ import com.example.ui.sheets.CommunityGuidelinesDialog
 import com.example.ui.sheets.LocalArtistStudioSheet
 import com.example.ui.sheets.PrivacyPolicySheet
 import com.example.ui.sheets.StudioMuseSheet
+import com.example.ui.sheets.WallArchiveSheet
 import com.example.ui.sheets.WallAtlasSheet
 import com.example.ui.sheets.toolIcon
 import com.example.ui.theme.CharcoalPanel
@@ -183,6 +173,7 @@ fun GuestWallScreen(
     var showPigmentDrawer by remember { mutableStateOf(false) }
     var showStudioSheet by remember { mutableStateOf(false) }
     var showAtlasSheet by remember { mutableStateOf(false) }
+    var showArchiveSheet by remember { mutableStateOf(false) }
     var showMuseSheet by remember { mutableStateOf(false) }
     var showGuidelinesViewer by remember { mutableStateOf(false) }
     var showPrivacyPolicySheet by remember { mutableStateOf(false) }
@@ -453,7 +444,7 @@ fun GuestWallScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Explore,
+                                imageVector = PubWallIcons.Explore,
                                 contentDescription = stringResource(R.string.action_open_compass),
                                 tint = EspressoInk,
                                 modifier = Modifier.size(16.dp)
@@ -515,7 +506,7 @@ fun GuestWallScreen(
                                 modifier = Modifier.testTag("guest_undo_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Undo,
+                                    imageVector = PubWallIcons.Undo,
                                     contentDescription = stringResource(R.string.action_undo),
                                     tint = if (localState.strokes.isNotEmpty()) EspressoInk else EspressoInk.copy(alpha = 0.3f)
                                 )
@@ -545,7 +536,7 @@ fun GuestWallScreen(
                             modifier = Modifier.testTag("guest_gazer_toggle_button")
                         ) {
                             Icon(
-                                imageVector = if (isGazer) Icons.Filled.Visibility else Icons.Outlined.Visibility,
+                                imageVector = if (isGazer) PubWallIcons.VisibilityFilled else PubWallIcons.VisibilityOutlined,
                                 contentDescription = stringResource(R.string.gazer_mode_toggle),
                                 tint = if (isGazer) LimestonePaperLight else EspressoInk
                             )
@@ -596,7 +587,7 @@ fun GuestWallScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
+                                imageVector = PubWallIcons.AutoAwesome,
                                 contentDescription = null,
                                 tint = OchreGold,
                                 modifier = Modifier.size(18.dp)
@@ -688,7 +679,7 @@ fun GuestWallScreen(
                     modifier = Modifier.testTag("guest_open_studio_muse_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
+                        imageVector = PubWallIcons.AutoAwesome,
                         contentDescription = stringResource(R.string.muse_open_action),
                         tint = OchreGold
                     )
@@ -724,7 +715,7 @@ fun GuestWallScreen(
                         onClick = { zoomAround(0.74f, 0f, 0f) },
                         modifier = Modifier.testTag("guest_zoom_out_button")
                     ) {
-                        Icon(Icons.Filled.Remove, contentDescription = stringResource(R.string.action_zoom_out), tint = EspressoInk)
+                        Icon(PubWallIcons.Remove, contentDescription = stringResource(R.string.action_zoom_out), tint = EspressoInk)
                     }
                     HorizontalDivider(
                         modifier = Modifier
@@ -745,7 +736,7 @@ fun GuestWallScreen(
                                 .background(if (showMinimap) TerracottaPrimary else Color.Transparent)
                         ) {
                             Icon(
-                                imageVector = if (showMinimap) Icons.Filled.Map else Icons.Outlined.Map,
+                                imageVector = if (showMinimap) PubWallIcons.MapFilled else PubWallIcons.MapOutlined,
                                 contentDescription = stringResource(
                                     if (showMinimap) R.string.minimap_toggle_hide else R.string.minimap_toggle_show
                                 ),
@@ -790,7 +781,7 @@ fun GuestWallScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.PanTool,
+                            imageVector = PubWallIcons.PanTool,
                             contentDescription = null,
                             tint = OchreGold,
                             modifier = Modifier.size(18.dp)
@@ -864,14 +855,14 @@ fun GuestWallScreen(
                         ) {
                             GuestModeChip(
                                 label = stringResource(R.string.mode_pan),
-                                icon = Icons.Filled.PanTool,
+                                icon = PubWallIcons.PanTool,
                                 selected = interactionMode == InteractionMode.PAN,
                                 testTag = "guest_gazer_pan",
                                 onClick = { interactionMode = InteractionMode.PAN }
                             )
                             GuestModeChip(
                                 label = stringResource(R.string.mode_zoom_box),
-                                icon = Icons.Filled.ZoomIn,
+                                icon = PubWallIcons.ZoomIn,
                                 selected = interactionMode == InteractionMode.ZOOM_REGION,
                                 testTag = "guest_gazer_zoom_box",
                                 onClick = { interactionMode = InteractionMode.ZOOM_REGION }
@@ -895,7 +886,7 @@ fun GuestWallScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                Icon(Icons.Filled.Brush, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                Icon(PubWallIcons.Brush, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
                                 Text(
                                     text = stringResource(R.string.gazer_mode_exit),
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
@@ -992,21 +983,21 @@ fun GuestWallScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 GuestModeChip(
                                     label = stringResource(R.string.mode_draw),
-                                    icon = Icons.Filled.Brush,
+                                    icon = PubWallIcons.Brush,
                                     selected = interactionMode == InteractionMode.DRAW,
                                     testTag = "guest_mode_draw",
                                     onClick = { interactionMode = InteractionMode.DRAW }
                                 )
                                 GuestModeChip(
                                     label = stringResource(R.string.mode_pan),
-                                    icon = Icons.Filled.PanTool,
+                                    icon = PubWallIcons.PanTool,
                                     selected = interactionMode == InteractionMode.PAN,
                                     testTag = "guest_mode_pan",
                                     onClick = { interactionMode = InteractionMode.PAN }
                                 )
                                 GuestModeChip(
                                     label = stringResource(R.string.mode_zoom_box),
-                                    icon = Icons.Filled.ZoomIn,
+                                    icon = PubWallIcons.ZoomIn,
                                     selected = interactionMode == InteractionMode.ZOOM_REGION,
                                     testTag = "guest_mode_zoom_box",
                                     onClick = { interactionMode = InteractionMode.ZOOM_REGION }
@@ -1033,7 +1024,7 @@ fun GuestWallScreen(
                                             .background(AtelierPalette.colorFromArgb(selectedColorArgb))
                                             .border(1.5.dp, LimestonePaperLight, CircleShape)
                                     )
-                                    Icon(Icons.Filled.Palette, contentDescription = "Pigment", tint = LimestonePaperLight, modifier = Modifier.size(16.dp))
+                                    Icon(PubWallIcons.Palette, contentDescription = "Pigment", tint = LimestonePaperLight, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -1110,6 +1101,7 @@ fun GuestWallScreen(
                 notice = "Artist signature saved as \"${localState.profile.artistName}\"."
             },
             onSignInWithGoogle = { triggerGoogleSignIn() },
+            onOpenArchive = { showArchiveSheet = true },
             onOpenGuidelines = { showGuidelinesViewer = true },
             onOpenPrivacyPolicy = { showPrivacyPolicySheet = true },
             onRequestClearDeviceData = { showClearDataDialog = true }
@@ -1146,7 +1138,14 @@ fun GuestWallScreen(
             onJumpSector = { cx, cy ->
                 val (wx, wy) = WallSectorMath.sectorCenterWorld(cx, cy)
                 camera = CameraState(wx, wy, 0.85f)
-            }
+            },
+            onOpenArchive = { showArchiveSheet = true }
+        )
+    }
+
+    if (showArchiveSheet) {
+        WallArchiveSheet(
+            onDismiss = { showArchiveSheet = false }
         )
     }
 

@@ -21,12 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.outlined.CloudUpload
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Gavel
-import androidx.compose.material.icons.outlined.LocalFireDepartment
-import androidx.compose.material.icons.outlined.PhoneAndroid
-import androidx.compose.material.icons.outlined.PrivacyTip
+import com.example.ui.theme.PubWallIcons
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -86,6 +81,7 @@ fun LocalArtistStudioSheet(
     onSelectTool: (DrawingTool) -> Unit,
     onSaveArtistName: (String) -> Unit,
     onSignInWithGoogle: () -> Unit,
+    onOpenArchive: () -> Unit,
     onOpenGuidelines: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     onRequestClearDeviceData: () -> Unit
@@ -140,7 +136,7 @@ fun LocalArtistStudioSheet(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.PhoneAndroid,
+                                imageVector = PubWallIcons.PhoneAndroid,
                                 contentDescription = null,
                                 tint = OnOchreContainer,
                                 modifier = Modifier.size(15.dp)
@@ -171,7 +167,7 @@ fun LocalArtistStudioSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.CloudUpload,
+                                imageVector = PubWallIcons.CloudUpload,
                                 contentDescription = null,
                                 tint = OchreGold,
                                 modifier = Modifier.size(20.dp)
@@ -257,7 +253,7 @@ fun LocalArtistStudioSheet(
                         value = "${profile.currentStreak}d",
                         footnote = "Best: ${profile.longestStreak}d",
                         accent = OchreGold,
-                        leadingIcon = Icons.Outlined.LocalFireDepartment,
+                        leadingIcon = PubWallIcons.LocalFireDepartment,
                         modifier = Modifier.weight(1f)
                     )
                     LocalMetricCard(
@@ -451,6 +447,31 @@ fun LocalArtistStudioSheet(
                     OutlinedButton(
                         onClick = {
                             onDismiss()
+                            onOpenArchive()
+                        },
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("local_open_archive_button")
+                    ) {
+                        Icon(
+                            imageVector = PubWallIcons.PhotoLibrary,
+                            contentDescription = null,
+                            tint = EspressoInk,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.archive_action),
+                            color = EspressoInk
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
                             onOpenGuidelines()
                         },
                         border = BorderStroke(1.dp, LimestoneBorder),
@@ -461,7 +482,7 @@ fun LocalArtistStudioSheet(
                             .testTag("local_open_guidelines_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Gavel,
+                            imageVector = PubWallIcons.Gavel,
                             contentDescription = null,
                             tint = EspressoInk,
                             modifier = Modifier.size(18.dp)
@@ -486,7 +507,7 @@ fun LocalArtistStudioSheet(
                             .testTag("local_open_privacy_policy_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.PrivacyTip,
+                            imageVector = PubWallIcons.PrivacyTip,
                             contentDescription = null,
                             tint = EspressoInk,
                             modifier = Modifier.size(18.dp)
@@ -511,7 +532,7 @@ fun LocalArtistStudioSheet(
                             .testTag("clear_local_data_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
+                            imageVector = PubWallIcons.DeleteOutline,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(18.dp)
@@ -539,7 +560,7 @@ fun ClearLocalDataConfirmDialog(
         containerColor = LimestonePaperLight,
         icon = {
             Icon(
-                imageVector = Icons.Outlined.DeleteOutline,
+                imageVector = PubWallIcons.DeleteOutline,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(28.dp)

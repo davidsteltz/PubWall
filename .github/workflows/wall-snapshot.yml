@@ -1,0 +1,55 @@
+name: PubWall 12-Hour 4K Snapshot Archive
+
+on:
+  schedule:
+    # Runs automatically every 12 hours (00:00 and 12:00 UTC)
+    - cron: "0 0,12 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Capture snapshot even if the wall has no new strokes"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+permissions:
+  contents: write
+
+jobs:
+  capture-4k-snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install headless 4K canvas renderer
+        run: |
+          mkdir -p /tmp/pubwall-canvas
+          npm install --prefix /tmp/pubwall-canvas @napi-rs/canvas
+
+      - name: Render 4K wall snapshot & thumbnail
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          CANVAS_MODULE_DIR: /tmp/pubwall-canvas
+          FORCE_SNAPSHOT: ${{ github.event_name == 'workflow_dispatch' && inputs.force || 'false' }}
+        run: node scripts/capture-wall-snapshot.mjs
+
+      - name: Commit & publish archive to GitHub Pages
+        run: |
+          git config user.name "PubWall Archivist"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/archive
+          if git diff --cached --quiet; then
+            echo "No archive changes to commit."
+          else
+            git commit -m "Archive: 4K wall snapshot $(date -u +'%Y-%m-%d %H:%M UTC')"
+            git push
+          fi
