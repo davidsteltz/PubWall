@@ -1,4 +1,4 @@
-import { CloudWallBridge } from "./cloud-sync.js?v=8";
+import { CloudWallBridge } from "./cloud-sync.js?v=9";
 import {
   ATELIER_PIGMENTS,
   DRAWING_TOOLS,
@@ -18,7 +18,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=8";
+} from "./renderer.js?v=9";
 
 const APP_VERSION = "11.0";
 const STORAGE_KEY = "pubwall_web_state_v1";
@@ -872,8 +872,8 @@ async function undoLastStroke() {
   renderHUD();
 }
 
-// --- Pointer / Multi-Touch / Wheel Canvas Gestures ---
-const activePointers = new Map();
+// --- Pointer / Pen / Multi-Touch / Wheel Canvas Gestures ---
+const activePointers = new Map(); // pointerId -> { x, y, type }
 let multiTouchActive = false;
 let prevPinchDist = 0;
 let prevPinchCenter = null;
@@ -881,151 +881,409 @@ let singleStartPos = null;
 let singleLastPos = null;
 let singleDragTotal = 0;
 let drawingActive = false;
+let activeStrokePointerId = null;
+let activePenPointerId = null;
 
-canvas.addEventListener("pointerdown", (e) => {
-  canvas.setPointerCapture(e.pointerId);
-  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-  if (activePointers.size >= 2) {
-    multiTouchActive = true;
-    if (drawingActive) {
-      drawingActive = false;
-      state.draftPoints = [];
-    }
-    state.zoomBox = null;
-    const pts = Array.from(activePointers.values());
-    prevPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-    prevPinchCenter = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
-    renderCanvas();
-    return;
+function resetAllCanvasPointers() {
+  if (drawingActive && state.draftPoints.length > 0) {
+    drawingActive = false;
+    finishDraftStroke();
+  } else {
+    drawingActive = false;
+    state.draftPoints = [];
   }
-
-  multiTouchActive = false;
-  singleStartPos = { x: e.clientX, y: e.clientY };
-  singleLastPos = { x: e.clientX, y: e.clientY };
-  singleDragTotal = 0;
-
-  const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
-  if (effectiveMode === "draw") {
-    if (state.user && state.cloudProfile && !state.cloudProfile.guidelinesAccepted) {
-      openModal("guidelines");
-      return;
-    }
-    if (strokesRemaining() <= 0) {
-      showNotice(`Hourly limit reached (${MAX_STROKES_PER_HOUR}/${MAX_STROKES_PER_HOUR}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
-      return;
-    }
-    state.inspectedArtist = null;
-    state.inspectedStroke = null;
-    drawingActive = true;
-    state.draftSeed = Math.floor(1 + Math.random() * 99999999);
-    state.draftPoints = [screenToWorld(e.clientX, e.clientY)];
-    renderCanvas();
-    renderHUD();
-  } else if (effectiveMode === "zoom") {
-    state.zoomBox = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY };
-  }
-});
-
-canvas.addEventListener("pointermove", (e) => {
-  if (!activePointers.has(e.pointerId)) return;
-  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-  if (activePointers.size >= 2) {
-    const pts = Array.from(activePointers.values());
-    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-    const center = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
-    if (prevPinchDist > 5 && dist > 5) {
-      zoomAround(dist / prevPinchDist, center.x - viewW * 0.5, center.y - viewH * 0.5);
-    }
-    if (prevPinchCenter) {
-      panBy(center.x - prevPinchCenter.x, center.y - prevPinchCenter.y);
-    }
-    prevPinchDist = dist;
-    prevPinchCenter = center;
-    return;
-  }
-
-  if (multiTouchActive || !singleLastPos) return;
-  const dx = e.clientX - singleLastPos.x;
-  const dy = e.clientY - singleLastPos.y;
-  singleLastPos = { x: e.clientX, y: e.clientY };
-  singleDragTotal += Math.hypot(dx, dy);
-
-  const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
-  if (effectiveMode === "draw" && drawingActive) {
-    const pt = screenToWorld(e.clientX, e.clientY);
-    const prev = state.draftPoints[state.draftPoints.length - 1];
-    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.2) {
-      state.draftPoints.push(pt);
-      renderCanvas();
-    }
-  } else if (effectiveMode === "pan") {
-    panBy(dx, dy);
-  } else if (effectiveMode === "zoom" && state.zoomBox) {
-    state.zoomBox.x1 = e.clientX;
-    state.zoomBox.y1 = e.clientY;
-    renderCanvas();
-  }
-});
-
-function handlePointerUp(e) {
-  activePointers.delete(e.pointerId);
-  if (activePointers.size > 0) return;
-
-  const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
-  if (!multiTouchActive) {
-    if (effectiveMode === "draw" && drawingActive) {
-      drawingActive = false;
-      finishDraftStroke();
-    } else if (effectiveMode === "zoom" && state.zoomBox) {
-      const box = state.zoomBox;
-      state.zoomBox = null;
-      if (Math.abs(box.x1 - box.x0) < 18 && Math.abs(box.y1 - box.y0) < 18) {
-        zoomAround(1.75, box.x0 - viewW * 0.5, box.y0 - viewH * 0.5);
-      } else {
-        const a = screenToWorld(Math.min(box.x0, box.x1), Math.min(box.y0, box.y1));
-        const b = screenToWorld(Math.max(box.x0, box.x1), Math.max(box.y0, box.y1));
-        zoomToWorldRect(a.x, a.y, b.x, b.y);
-      }
-    } else if (effectiveMode === "pan" && singleDragTotal < 12 && singleStartPos) {
-      // Tap-to-inspect drawing artist
-      const wPt = screenToWorld(singleStartPos.x, singleStartPos.y);
-      const strokes = activeStrokes();
-      const hit = findNearestStroke(strokes, wPt.x, wPt.y, Math.max(8, Math.min(85, 26 / state.camera.zoom)));
-      if (!hit) {
-        state.inspectedArtist = null;
-        state.inspectedStroke = null;
-      } else {
-        const artistStrokes = strokes.filter((s) => s.userId === hit.userId);
-        const myId = state.user ? state.user.uid : localStore.deviceId;
-        state.inspectedIsSelf = hit.userId === myId;
-        state.inspectedToolName = toolById(hit.toolId).displayName;
-        state.inspectedStroke = hit;
-        state.inspectedArtist = {
-          userId: hit.userId,
-          authorName: sanitizeCustomArtistName(hit.authorName, "Wall Artist"),
-          latestStrokeId: hit.id,
-          latestChunkId: hit.chunkId,
-          strokeCount: artistStrokes.length,
-          previewStrokes: artistStrokes.slice(-80),
-          focusCenterX: (hit.minX + hit.maxX) * 0.5,
-          focusCenterY: (hit.minY + hit.maxY) * 0.5
-        };
-      }
-      renderCanvas();
-      renderHUD();
-    }
-  }
+  activePointers.clear();
   multiTouchActive = false;
   prevPinchDist = 0;
   prevPinchCenter = null;
   singleStartPos = null;
   singleLastPos = null;
+  singleDragTotal = 0;
+  activeStrokePointerId = null;
+  activePenPointerId = null;
+  state.zoomBox = null;
 }
 
-canvas.addEventListener("pointerup", handlePointerUp);
-canvas.addEventListener("pointercancel", handlePointerUp);
+function getTouchPointers() {
+  const touches = [];
+  for (const [id, info] of activePointers.entries()) {
+    if (info.type === "touch") touches.push({ id, ...info });
+  }
+  return touches;
+}
+
+function appendDraftSample(clientX, clientY) {
+  const pt = screenToWorld(clientX, clientY);
+  const prev = state.draftPoints[state.draftPoints.length - 1];
+  if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.2) {
+    state.draftPoints.push(pt);
+    return true;
+  }
+  return false;
+}
+
+// Prevent iOS/iPadOS/Android default scroll, pinch-zoom, and Apple Pencil Scribble from hijacking canvas gestures
+for (const evtName of ["touchstart", "touchmove"]) {
+  canvas.addEventListener(
+    evtName,
+    (e) => {
+      e.preventDefault();
+    },
+    { passive: false }
+  );
+  minimapCanvas.addEventListener(
+    evtName,
+    (e) => {
+      e.preventDefault();
+    },
+    { passive: false }
+  );
+}
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+if (window.PointerEvent) {
+  canvas.addEventListener("pointerdown", (e) => {
+    const pType = e.pointerType || "mouse";
+    // Ignore non-primary mouse buttons (right/middle click), while always allowing touch & pen input
+    if (pType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    cancelCameraGlide();
+
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Some touch/stylus browsers throw if pointer capture is unsupported for this pointer
+    }
+
+    // Palm rejection: if a stylus/pen is actively drawing, ignore incidental palm touches
+    if (pType === "touch" && activePenPointerId !== null && drawingActive) {
+      return;
+    }
+
+    // If a pen lands while accidental touch contacts are resting on the screen, give the pen priority
+    if (pType === "pen") {
+      for (const [id, info] of activePointers.entries()) {
+        if (info.type === "touch") activePointers.delete(id);
+      }
+      activePenPointerId = e.pointerId;
+      multiTouchActive = false;
+    }
+
+    // Clean up any stale mouse pointer before tracking a fresh primary pointer
+    if (pType === "mouse") {
+      activePointers.clear();
+    }
+
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: pType });
+
+    const touchPts = getTouchPointers();
+    if (activePenPointerId === null && touchPts.length >= 2) {
+      multiTouchActive = true;
+      if (drawingActive) {
+        drawingActive = false;
+        activeStrokePointerId = null;
+        state.draftPoints = [];
+      }
+      state.zoomBox = null;
+      prevPinchDist = Math.hypot(touchPts[1].x - touchPts[0].x, touchPts[1].y - touchPts[0].y);
+      prevPinchCenter = {
+        x: (touchPts[0].x + touchPts[1].x) * 0.5,
+        y: (touchPts[0].y + touchPts[1].y) * 0.5
+      };
+      renderCanvas();
+      return;
+    }
+
+    multiTouchActive = false;
+    singleStartPos = { x: e.clientX, y: e.clientY };
+    singleLastPos = { x: e.clientX, y: e.clientY };
+    singleDragTotal = 0;
+
+    const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+    if (effectiveMode === "draw") {
+      if (state.user && state.cloudProfile && !state.cloudProfile.guidelinesAccepted) {
+        activePointers.delete(e.pointerId);
+        if (activePenPointerId === e.pointerId) activePenPointerId = null;
+        openModal("guidelines");
+        return;
+      }
+      if (strokesRemaining() <= 0) {
+        activePointers.delete(e.pointerId);
+        if (activePenPointerId === e.pointerId) activePenPointerId = null;
+        showNotice(`Hourly limit reached (${MAX_STROKES_PER_HOUR}/${MAX_STROKES_PER_HOUR}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
+        return;
+      }
+      state.inspectedArtist = null;
+      state.inspectedStroke = null;
+      drawingActive = true;
+      activeStrokePointerId = e.pointerId;
+      state.draftSeed = Math.floor(1 + Math.random() * 99999999);
+      state.draftPoints = [screenToWorld(e.clientX, e.clientY)];
+      renderCanvas();
+      renderHUD();
+    } else if (effectiveMode === "zoom") {
+      activeStrokePointerId = e.pointerId;
+      state.zoomBox = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY };
+    } else {
+      activeStrokePointerId = e.pointerId;
+    }
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (!activePointers.has(e.pointerId)) return;
+    e.preventDefault();
+    const prevInfo = activePointers.get(e.pointerId);
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: prevInfo?.type || e.pointerType || "mouse" });
+
+    const touchPts = getTouchPointers();
+    if (activePenPointerId === null && touchPts.length >= 2) {
+      const dist = Math.hypot(touchPts[1].x - touchPts[0].x, touchPts[1].y - touchPts[0].y);
+      const center = {
+        x: (touchPts[0].x + touchPts[1].x) * 0.5,
+        y: (touchPts[0].y + touchPts[1].y) * 0.5
+      };
+      if (prevPinchDist > 5 && dist > 5) {
+        zoomAround(dist / prevPinchDist, center.x - viewW * 0.5, center.y - viewH * 0.5);
+      }
+      if (prevPinchCenter) {
+        panBy(center.x - prevPinchCenter.x, center.y - prevPinchCenter.y);
+      }
+      prevPinchDist = dist;
+      prevPinchCenter = center;
+      return;
+    }
+
+    if (multiTouchActive || !singleLastPos) return;
+    if (activeStrokePointerId !== null && e.pointerId !== activeStrokePointerId) return;
+
+    const dx = e.clientX - singleLastPos.x;
+    const dy = e.clientY - singleLastPos.y;
+    singleLastPos = { x: e.clientX, y: e.clientY };
+    singleDragTotal += Math.hypot(dx, dy);
+
+    const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+    if (effectiveMode === "draw" && drawingActive) {
+      const events = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : null;
+      let added = false;
+      if (events && events.length > 0) {
+        for (const ce of events) {
+          if (Number.isFinite(ce.clientX) && Number.isFinite(ce.clientY)) {
+            if (appendDraftSample(ce.clientX, ce.clientY)) added = true;
+          }
+        }
+      }
+      if (appendDraftSample(e.clientX, e.clientY)) added = true;
+      if (added) renderCanvas();
+    } else if (effectiveMode === "pan") {
+      panBy(dx, dy);
+    } else if (effectiveMode === "zoom" && state.zoomBox) {
+      state.zoomBox.x1 = e.clientX;
+      state.zoomBox.y1 = e.clientY;
+      renderCanvas();
+    }
+  });
+
+  function handlePointerUp(e) {
+    if (!activePointers.has(e.pointerId)) return;
+    activePointers.delete(e.pointerId);
+    if (canvas.hasPointerCapture?.(e.pointerId)) {
+      try { canvas.releasePointerCapture(e.pointerId); } catch {}
+    }
+
+    const wasStrokePointer = e.pointerId === activeStrokePointerId;
+    if (e.pointerId === activePenPointerId) {
+      activePenPointerId = null;
+    }
+
+    if (activePointers.size > 0 && !wasStrokePointer) {
+      const remainingTouches = getTouchPointers();
+      if (remainingTouches.length === 1) {
+        prevPinchDist = 0;
+        prevPinchCenter = null;
+      }
+      return;
+    }
+
+    const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+    if (!multiTouchActive) {
+      if (effectiveMode === "draw" && drawingActive && wasStrokePointer) {
+        drawingActive = false;
+        activeStrokePointerId = null;
+        finishDraftStroke();
+      } else if (effectiveMode === "zoom" && state.zoomBox && wasStrokePointer) {
+        const box = state.zoomBox;
+        state.zoomBox = null;
+        activeStrokePointerId = null;
+        if (Math.abs(box.x1 - box.x0) < 18 && Math.abs(box.y1 - box.y0) < 18) {
+          zoomAround(1.75, box.x0 - viewW * 0.5, box.y0 - viewH * 0.5);
+        } else {
+          const a = screenToWorld(Math.min(box.x0, box.x1), Math.min(box.y0, box.y1));
+          const b = screenToWorld(Math.max(box.x0, box.x1), Math.max(box.y0, box.y1));
+          zoomToWorldRect(a.x, a.y, b.x, b.y);
+        }
+      } else if (effectiveMode === "pan" && singleDragTotal < 12 && singleStartPos && wasStrokePointer) {
+        // Tap-to-inspect drawing artist
+        const wPt = screenToWorld(singleStartPos.x, singleStartPos.y);
+        const strokes = activeStrokes();
+        const hit = findNearestStroke(strokes, wPt.x, wPt.y, Math.max(8, Math.min(85, 26 / state.camera.zoom)));
+        if (!hit) {
+          state.inspectedArtist = null;
+          state.inspectedStroke = null;
+        } else {
+          const artistStrokes = strokes.filter((s) => s.userId === hit.userId);
+          const myId = state.user ? state.user.uid : localStore.deviceId;
+          state.inspectedIsSelf = hit.userId === myId;
+          state.inspectedToolName = toolById(hit.toolId).displayName;
+          state.inspectedStroke = hit;
+          state.inspectedArtist = {
+            userId: hit.userId,
+            authorName: sanitizeCustomArtistName(hit.authorName, "Wall Artist"),
+            latestStrokeId: hit.id,
+            latestChunkId: hit.chunkId,
+            strokeCount: artistStrokes.length,
+            previewStrokes: artistStrokes.slice(-80),
+            focusCenterX: (hit.minX + hit.maxX) * 0.5,
+            focusCenterY: (hit.minY + hit.maxY) * 0.5
+          };
+        }
+        renderCanvas();
+        renderHUD();
+      }
+    }
+
+    if (activePointers.size === 0) {
+      multiTouchActive = false;
+      prevPinchDist = 0;
+      prevPinchCenter = null;
+      singleStartPos = null;
+      singleLastPos = null;
+      activeStrokePointerId = null;
+    }
+  }
+
+  canvas.addEventListener("pointerup", handlePointerUp);
+  canvas.addEventListener("pointercancel", handlePointerUp);
+  canvas.addEventListener("lostpointercapture", handlePointerUp);
+  window.addEventListener("pointerup", handlePointerUp);
+  window.addEventListener("pointercancel", handlePointerUp);
+  window.addEventListener("blur", resetAllCanvasPointers);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) resetAllCanvasPointers();
+  });
+} else {
+  // Fallback Touch Events for legacy browsers/webviews without PointerEvent support
+  canvas.addEventListener(
+    "touchstart",
+    (e) => {
+      cancelCameraGlide();
+      if (e.touches.length >= 2) {
+        multiTouchActive = true;
+        if (drawingActive) {
+          drawingActive = false;
+          state.draftPoints = [];
+        }
+        state.zoomBox = null;
+        const t0 = e.touches[0], t1 = e.touches[1];
+        prevPinchDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        prevPinchCenter = { x: (t0.clientX + t1.clientX) * 0.5, y: (t0.clientY + t1.clientY) * 0.5 };
+        renderCanvas();
+        return;
+      }
+      const t = e.touches[0];
+      if (!t) return;
+      multiTouchActive = false;
+      singleStartPos = { x: t.clientX, y: t.clientY };
+      singleLastPos = { x: t.clientX, y: t.clientY };
+      singleDragTotal = 0;
+      const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+      if (effectiveMode === "draw") {
+        if (state.user && state.cloudProfile && !state.cloudProfile.guidelinesAccepted) {
+          openModal("guidelines");
+          return;
+        }
+        if (strokesRemaining() <= 0) {
+          showNotice(`Hourly limit reached (${MAX_STROKES_PER_HOUR}/${MAX_STROKES_PER_HOUR}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
+          return;
+        }
+        state.inspectedArtist = null;
+        state.inspectedStroke = null;
+        drawingActive = true;
+        state.draftSeed = Math.floor(1 + Math.random() * 99999999);
+        state.draftPoints = [screenToWorld(t.clientX, t.clientY)];
+        renderCanvas();
+        renderHUD();
+      } else if (effectiveMode === "zoom") {
+        state.zoomBox = { x0: t.clientX, y0: t.clientY, x1: t.clientX, y1: t.clientY };
+      }
+    },
+    { passive: false }
+  );
+
+  canvas.addEventListener(
+    "touchmove",
+    (e) => {
+      if (e.touches.length >= 2) {
+        const t0 = e.touches[0], t1 = e.touches[1];
+        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        const center = { x: (t0.clientX + t1.clientX) * 0.5, y: (t0.clientY + t1.clientY) * 0.5 };
+        if (prevPinchDist > 5 && dist > 5) {
+          zoomAround(dist / prevPinchDist, center.x - viewW * 0.5, center.y - viewH * 0.5);
+        }
+        if (prevPinchCenter) {
+          panBy(center.x - prevPinchCenter.x, center.y - prevPinchCenter.y);
+        }
+        prevPinchDist = dist;
+        prevPinchCenter = center;
+        return;
+      }
+      const t = e.touches[0];
+      if (!t || multiTouchActive || !singleLastPos) return;
+      const dx = t.clientX - singleLastPos.x;
+      const dy = t.clientY - singleLastPos.y;
+      singleLastPos = { x: t.clientX, y: t.clientY };
+      singleDragTotal += Math.hypot(dx, dy);
+      const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+      if (effectiveMode === "draw" && drawingActive) {
+        if (appendDraftSample(t.clientX, t.clientY)) renderCanvas();
+      } else if (effectiveMode === "pan") {
+        panBy(dx, dy);
+      } else if (effectiveMode === "zoom" && state.zoomBox) {
+        state.zoomBox.x1 = t.clientX;
+        state.zoomBox.y1 = t.clientY;
+        renderCanvas();
+      }
+    },
+    { passive: false }
+  );
+
+  const handleTouchEnd = (e) => {
+    if (e.touches.length > 0) return;
+    const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+    if (!multiTouchActive) {
+      if (effectiveMode === "draw" && drawingActive) {
+        drawingActive = false;
+        finishDraftStroke();
+      } else if (effectiveMode === "zoom" && state.zoomBox) {
+        const box = state.zoomBox;
+        state.zoomBox = null;
+        if (Math.abs(box.x1 - box.x0) < 18 && Math.abs(box.y1 - box.y0) < 18) {
+          zoomAround(1.75, box.x0 - viewW * 0.5, box.y0 - viewH * 0.5);
+        } else {
+          const a = screenToWorld(Math.min(box.x0, box.x1), Math.min(box.y0, box.y1));
+          const b = screenToWorld(Math.max(box.x0, box.x1), Math.max(box.y0, box.y1));
+          zoomToWorldRect(a.x, a.y, b.x, b.y);
+        }
+      }
+    }
+    multiTouchActive = false;
+    prevPinchDist = 0;
+    prevPinchCenter = null;
+    singleStartPos = null;
+    singleLastPos = null;
+  };
+  canvas.addEventListener("touchend", handleTouchEnd);
+  canvas.addEventListener("touchcancel", handleTouchEnd);
+}
 
 canvas.addEventListener(
   "wheel",
@@ -1069,7 +1327,7 @@ function endMinimapDrag(e) {
 }
 
 minimapCanvas.addEventListener("pointerdown", (e) => {
-  if (e.button !== undefined && e.button !== 0 && e.pointerType === "mouse") return;
+  if (e.pointerType === "mouse" && e.button !== 0) return;
   if (!state.minimapTransform) return;
   e.preventDefault();
   e.stopPropagation();
@@ -1094,6 +1352,8 @@ minimapCanvas.addEventListener("pointermove", (e) => {
 minimapCanvas.addEventListener("pointerup", endMinimapDrag);
 minimapCanvas.addEventListener("pointercancel", endMinimapDrag);
 minimapCanvas.addEventListener("lostpointercapture", endMinimapDrag);
+window.addEventListener("pointerup", endMinimapDrag);
+window.addEventListener("pointercancel", endMinimapDrag);
 
 // --- UI Rendering ---
 function renderHUD() {
