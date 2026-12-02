@@ -12,12 +12,12 @@
  *      web host (e.g., "<your-username>.github.io").
  */
 export const FIREBASE_WEB_CONFIG = {
-  apiKey: "",
+  apiKey: "AIzaSyDtDS-1MupoUpxqOKQJQ2tSLSAZBuHWRyY",
   authDomain: "gen-lang-client-0384334142.firebaseapp.com",
   projectId: "gen-lang-client-0384334142",
   storageBucket: "gen-lang-client-0384334142.firebasestorage.app",
   messagingSenderId: "187518639724",
-  appId: "",
+  appId: "1:187518639724:web:bc0f76d2605a17d40ec249",
   databaseId: "ai-studio-android-etchwall-7acc4a28-caf0-477b-b0d7-505b6af0ca7b"
 };
 
