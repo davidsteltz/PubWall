@@ -20,6 +20,7 @@ import {
   toolProgress
 } from "./renderer.js";
 
+const APP_VERSION = "11.0";
 const STORAGE_KEY = "pubwall_web_state_v1";
 const NAV_TIP_KEY = "pubwall_nav_tip_dismissed_v1";
 const COOKIE_NAME = "pubwall_device_id";
@@ -1614,6 +1615,7 @@ function renderModal() {
         `}
         <button class="btn primary full" id="btn-close-modal">Close</button>
       </div>
+      <div class="studio-version-footer">PubWall Web · v${APP_VERSION}</div>
     `;
   } else if (state.activeModal === "atlas") {
     const strokes = activeStrokes();

@@ -1184,6 +1184,16 @@ body.drawing-active .minimap-card {
   cursor: not-allowed;
 }
 
+.studio-version-footer {
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+  opacity: 0.78;
+  padding: 4px 0 2px;
+}
+
 .hidden {
   display: none !important;
 }
