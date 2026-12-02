@@ -99,7 +99,7 @@ fun EtchWallApp() {
         key(user.uid) {
             WallScreen(
                 currentUserId = user.uid,
-                initialDisplayName = user.displayName ?: "Wall Artist",
+                initialDisplayName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(user.displayName),
                 initialWallGazerMode = startSignedInGazerMode,
                 pendingTrialStrokes = pendingLocalStrokesToSync,
                 onTrialStrokesConsumed = { publishedIds ->

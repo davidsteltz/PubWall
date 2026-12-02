@@ -173,6 +173,7 @@ fun WallSafetySheet(
     blockedUserIds: List<String>,
     isSubmittingReport: Boolean,
     onDismiss: () -> Unit,
+    onLocateArtist: (ArtistWallEntry) -> Unit,
     onBlockArtist: (userId: String, authorName: String) -> Unit,
     onUnblockArtist: (userId: String) -> Unit,
     onSubmitReport: (
@@ -249,6 +250,7 @@ fun WallSafetySheet(
                 }
             } else {
                 items(artistsOnWall, key = { it.userId }) { entry ->
+                    val displayName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(entry.authorName)
                     val sectorPair = WallSectorMath.parseSector(entry.latestChunkId)
                     val sectorLabel = if (sectorPair != null) {
                         "Sector (${sectorPair.first}, ${sectorPair.second})"
@@ -269,31 +271,62 @@ fun WallSafetySheet(
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = entry.authorName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = EspressoInk
-                                    )
+                                // Live miniature preview of this artist's actual drawings
+                                ArtistArtworkThumbnail(
+                                    strokes = entry.previewStrokes,
+                                    onClick = {
+                                        onDismiss()
+                                        onLocateArtist(entry)
+                                    }
+                                )
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = displayName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = EspressoInk
+                                        )
+                                        if (entry.isInCurrentSector) {
+                                            Surface(
+                                                color = SageContainer,
+                                                shape = RoundedCornerShape(50)
+                                            ) {
+                                                Text(
+                                                    text = "NEARBY",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = EspressoInk,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
                                         text = "${entry.strokeCount} stroke${if (entry.strokeCount == 1) "" else "s"}  •  $sectorLabel",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                }
-                                if (entry.isInCurrentSector) {
-                                    Surface(
-                                        color = SageContainer,
-                                        shape = RoundedCornerShape(50)
+                                    TextButton(
+                                        onClick = {
+                                            onDismiss()
+                                            onLocateArtist(entry)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                                        modifier = Modifier.testTag("locate_artist_${entry.userId}")
                                     ) {
                                         Text(
-                                            text = "NEARBY",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = EspressoInk,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            text = stringResource(R.string.safety_locate_action),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = TerracottaPrimary
                                         )
                                     }
                                 }
@@ -303,7 +336,7 @@ fun WallSafetySheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedButton(
-                                    onClick = { reportTarget = entry },
+                                    onClick = { reportTarget = entry.copy(authorName = displayName) },
                                     border = BorderStroke(1.dp, TerracottaPrimary.copy(alpha = 0.6f)),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
@@ -323,7 +356,7 @@ fun WallSafetySheet(
                                     )
                                 }
                                 FilledTonalButton(
-                                    onClick = { onBlockArtist(entry.userId, entry.authorName) },
+                                    onClick = { onBlockArtist(entry.userId, displayName) },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .weight(1f)
@@ -413,7 +446,75 @@ fun WallSafetySheet(
 }
 
 @Composable
-private fun ReportArtworkDialog(
+private fun ArtistArtworkThumbnail(
+    strokes: List<com.example.data.WallStroke>,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = LimestonePaperLight,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, LimestoneBorder),
+        modifier = Modifier
+            .size(72.dp)
+            .clickable(onClick = onClick)
+    ) {
+        androidx.compose.foundation.Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(72.dp)
+                .padding(6.dp)
+        ) {
+            if (strokes.isEmpty()) return@Canvas
+            var minX = Double.POSITIVE_INFINITY
+            var minY = Double.POSITIVE_INFINITY
+            var maxX = Double.NEGATIVE_INFINITY
+            var maxY = Double.NEGATIVE_INFINITY
+            for (s in strokes) {
+                minX = minOf(minX, s.minX)
+                minY = minOf(minY, s.minY)
+                maxX = maxOf(maxX, s.maxX)
+                maxY = maxOf(maxY, s.maxY)
+            }
+            val spanW = (maxX - minX).coerceAtLeast(24.0)
+            val spanH = (maxY - minY).coerceAtLeast(24.0)
+            val scale = minOf(size.width / spanW.toFloat(), size.height / spanH.toFloat())
+            val offsetX = (size.width - spanW.toFloat() * scale) * 0.5f
+            val offsetY = (size.height - spanH.toFloat() * scale) * 0.5f
+
+            for (s in strokes) {
+                val count = minOf(s.pointsX.size, s.pointsY.size)
+                if (count == 0) continue
+                val strokeColor = com.example.data.AtelierPalette.colorFromArgb(s.colorArgb)
+                    .copy(alpha = s.opacity.toFloat().coerceIn(0.45f, 1f))
+                val widthPx = (s.strokeWidth.toFloat() * scale).coerceIn(1.6f, 6f)
+                if (count == 1) {
+                    val px = offsetX + (s.pointsX[0] - minX).toFloat() * scale
+                    val py = offsetY + (s.pointsY[0] - minY).toFloat() * scale
+                    drawCircle(color = strokeColor, radius = widthPx * 0.6f, center = androidx.compose.ui.geometry.Offset(px, py))
+                } else {
+                    val path = androidx.compose.ui.graphics.Path()
+                    for (i in 0 until count) {
+                        val px = offsetX + (s.pointsX[i] - minX).toFloat() * scale
+                        val py = offsetY + (s.pointsY[i] - minY).toFloat() * scale
+                        if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    }
+                    drawPath(
+                        path = path,
+                        color = strokeColor,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                            width = widthPx,
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                            join = androidx.compose.ui.graphics.StrokeJoin.Round
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ReportArtworkDialog(
     entry: ArtistWallEntry,
     isSubmitting: Boolean,
     onDismiss: () -> Unit,
@@ -422,13 +523,14 @@ private fun ReportArtworkDialog(
     var selectedReason by remember { mutableStateOf(ReportReason.SPAM_OR_VANDALISM) }
     var details by remember { mutableStateOf("") }
     var alsoBlock by remember { mutableStateOf(true) }
+    val displayName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(entry.authorName)
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         containerColor = LimestonePaperLight,
         title = {
             Text(
-                text = "${stringResource(R.string.safety_report_dialog_title)} · ${entry.authorName}",
+                text = "${stringResource(R.string.safety_report_dialog_title)} · $displayName",
                 style = MaterialTheme.typography.titleLarge,
                 color = EspressoInk
             )

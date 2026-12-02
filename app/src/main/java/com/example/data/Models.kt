@@ -138,8 +138,109 @@ data class ArtistWallEntry(
     val latestStrokeId: String,
     val latestChunkId: String,
     val strokeCount: Int,
-    val isInCurrentSector: Boolean
+    val isInCurrentSector: Boolean,
+    val previewStrokes: List<WallStroke> = emptyList(),
+    val focusCenterX: Float = 0f,
+    val focusCenterY: Float = 0f
 )
+
+object ArtistNameFormatter {
+    private val GENERIC_DEFAULTS = setOf("wall artist", "local artist", "artist", "guest sketch")
+
+    /**
+     * Formats an artist's public display name as "First L." (first name + last initial)
+     * to protect full-name privacy while keeping drawings attributable.
+     */
+    fun toFirstNameLastInitial(rawName: String?): String {
+        val cleaned = rawName.orEmpty().trim().replace(Regex("\\s+"), " ")
+        if (cleaned.isEmpty()) return "Wall Artist"
+        if (cleaned.lowercase(Locale.US) in GENERIC_DEFAULTS) return cleaned
+        val parts = cleaned.split(" ").filter { it.isNotBlank() }
+        if (parts.size <= 1) return parts.first()
+        val firstName = parts.first()
+        val lastToken = parts.last().trimEnd('.')
+        val lastInitial = lastToken.firstOrNull()?.uppercaseChar() ?: return firstName
+        return "$firstName $lastInitial."
+    }
+}
+
+object StrokeHitTester {
+    /**
+     * Finds the topmost stroke whose polyline passes within [toleranceWorld] of [worldPoint].
+     */
+    fun findNearestStroke(
+        strokes: List<WallStroke>,
+        worldPoint: StrokePoint,
+        toleranceWorld: Float
+    ): WallStroke? {
+        var bestStroke: WallStroke? = null
+        var bestDistSq = Float.POSITIVE_INFINITY
+
+        for (idx in strokes.lastIndex downTo 0) {
+            val s = strokes[idx]
+            val count = minOf(s.pointsX.size, s.pointsY.size)
+            if (count == 0) continue
+            val pad = toleranceWorld + (s.strokeWidth.toFloat() * 0.55f)
+            if (worldPoint.x < s.minX - pad || worldPoint.x > s.maxX + pad ||
+                worldPoint.y < s.minY - pad || worldPoint.y > s.maxY + pad
+            ) {
+                continue
+            }
+
+            val maxDistSq = pad * pad
+            var strokeMinDistSq = Float.POSITIVE_INFINITY
+            if (count == 1) {
+                val dx = worldPoint.x - s.pointsX[0].toFloat()
+                val dy = worldPoint.y - s.pointsY[0].toFloat()
+                strokeMinDistSq = dx * dx + dy * dy
+            } else {
+                for (i in 0 until count - 1) {
+                    val dSq = distToSegmentSq(
+                        px = worldPoint.x,
+                        py = worldPoint.y,
+                        ax = s.pointsX[i].toFloat(),
+                        ay = s.pointsY[i].toFloat(),
+                        bx = s.pointsX[i + 1].toFloat(),
+                        by = s.pointsY[i + 1].toFloat()
+                    )
+                    if (dSq < strokeMinDistSq) {
+                        strokeMinDistSq = dSq
+                    }
+                }
+            }
+
+            if (strokeMinDistSq <= maxDistSq && strokeMinDistSq < bestDistSq) {
+                bestDistSq = strokeMinDistSq
+                bestStroke = s
+            }
+        }
+        return bestStroke
+    }
+
+    private fun distToSegmentSq(
+        px: Float,
+        py: Float,
+        ax: Float,
+        ay: Float,
+        bx: Float,
+        by: Float
+    ): Float {
+        val abx = bx - ax
+        val aby = by - ay
+        val lenSq = abx * abx + aby * aby
+        if (lenSq < 0.0001f) {
+            val dx = px - ax
+            val dy = py - ay
+            return dx * dx + dy * dy
+        }
+        val t = (((px - ax) * abx + (py - ay) * aby) / lenSq).coerceIn(0f, 1f)
+        val cx = ax + t * abx
+        val cy = ay + t * aby
+        val dx = px - cx
+        val dy = py - cy
+        return dx * dx + dy * dy
+    }
+}
 
 object QuotaClock {
     fun currentHourBucket(nowMillis: Long = System.currentTimeMillis()): Long {

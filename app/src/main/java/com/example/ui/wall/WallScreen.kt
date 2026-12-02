@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Palette
@@ -41,15 +42,19 @@ import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -84,18 +89,23 @@ import com.example.R
 import com.example.ai.StudioMuseViewModel
 import com.example.auth.deleteCurrentAuthAccount
 import com.example.auth.signOutUser
+import com.example.data.ArtistNameFormatter
+import com.example.data.ArtistWallEntry
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PendingTrialStroke
 import com.example.data.QuotaClock
+import com.example.data.StrokeHitTester
 import com.example.data.WallRepository
+import com.example.data.WallSectorMath
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.WallMinimap
 import com.example.ui.sheets.ArtistStudioSheet
 import com.example.ui.sheets.CommunityGuidelinesDialog
 import com.example.ui.sheets.DeleteAccountConfirmDialog
 import com.example.ui.sheets.PrivacyPolicySheet
+import com.example.ui.sheets.ReportArtworkDialog
 import com.example.ui.sheets.StudioMuseSheet
 import com.example.ui.sheets.WallAtlasSheet
 import com.example.ui.sheets.WallSafetySheet
@@ -180,10 +190,22 @@ fun WallScreen(
     var showPigmentDrawer by remember { mutableStateOf(false) }
     var showMinimap by remember { mutableStateOf(false) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var inspectedArtist by remember { mutableStateOf<ArtistWallEntry?>(null) }
+    var inspectedStrokeTool by remember { mutableStateOf<DrawingTool?>(null) }
+    var inspectedIsSelf by remember { mutableStateOf(false) }
+    var directReportTarget by remember { mutableStateOf<ArtistWallEntry?>(null) }
 
     val strokes = when (val state = feedState) {
         is WallFeedState.Ready -> state.strokes
         else -> emptyList()
+    }
+
+    // Clear inspector if the inspected artist gets blocked
+    LaunchedEffect(uiState.profile.blockedUserIds, inspectedArtist) {
+        val currentInspected = inspectedArtist
+        if (currentInspected != null && currentInspected.userId in uiState.profile.blockedUserIds) {
+            inspectedArtist = null
+        }
     }
 
     val zoomPercent = (uiState.camera.zoom * 100f).roundToInt()
@@ -205,8 +227,42 @@ fun WallScreen(
             } else {
                 uiState.interactionMode
             },
+            highlightedUserId = inspectedArtist?.userId,
+            onInspectTap = { worldPoint ->
+                val hit = StrokeHitTester.findNearestStroke(
+                    strokes = strokes,
+                    worldPoint = worldPoint,
+                    toleranceWorld = (26f / uiState.camera.zoom).coerceIn(6f, 90f)
+                )
+                if (hit == null) {
+                    inspectedArtist = null
+                    inspectedStrokeTool = null
+                    inspectedIsSelf = false
+                } else {
+                    val artistStrokes = strokes.filter { it.userId == hit.userId }
+                    val formattedName = ArtistNameFormatter.toFirstNameLastInitial(hit.authorName)
+                    val cx = ((hit.minX + hit.maxX) * 0.5).toFloat()
+                    val cy = ((hit.minY + hit.maxY) * 0.5).toFloat()
+                    inspectedIsSelf = hit.userId == currentUserId
+                    inspectedStrokeTool = hit.tool
+                    inspectedArtist = ArtistWallEntry(
+                        userId = hit.userId,
+                        authorName = formattedName,
+                        latestStrokeId = hit.id,
+                        latestChunkId = hit.chunkId,
+                        strokeCount = artistStrokes.size,
+                        isInCurrentSector = true,
+                        previewStrokes = artistStrokes.takeLast(80),
+                        focusCenterX = cx,
+                        focusCenterY = cy
+                    )
+                }
+            },
             onViewportSizeChanged = { viewportSize = it },
-            onBeginStroke = { viewModel.beginStroke(it) },
+            onBeginStroke = {
+                inspectedArtist = null
+                viewModel.beginStroke(it)
+            },
             onExtendStroke = { viewModel.extendStroke(it) },
             onFinishStroke = { viewModel.finishStroke() },
             onCancelDraft = { viewModel.cancelDraftStroke() },
@@ -642,6 +698,122 @@ fun WallScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Floating On-Canvas Stroke / Artist Inspector Card
+            AnimatedVisibility(
+                visible = inspectedArtist != null,
+                enter = slideInVertically { it / 2 } + fadeIn(),
+                exit = slideOutVertically { it / 2 } + fadeOut()
+            ) {
+                val target = inspectedArtist
+                if (target != null) {
+                    val sectorPair = WallSectorMath.parseSector(target.latestChunkId)
+                    val sectorText = if (sectorPair != null) {
+                        "S(${sectorPair.first},${sectorPair.second})"
+                    } else {
+                        target.latestChunkId
+                    }
+                    val subtitleParts = buildList {
+                        inspectedStrokeTool?.displayName?.let { add(it) }
+                        add("${target.strokeCount} stroke${if (target.strokeCount == 1) "" else "s"}")
+                        add(sectorText)
+                    }.joinToString(" · ")
+
+                    Surface(
+                        color = LimestonePaperLight.copy(alpha = 0.97f),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.5.dp, OchreGold),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 540.dp)
+                            .testTag("stroke_inspector_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (inspectedIsSelf) {
+                                            "Your Drawing (${target.authorName})"
+                                        } else {
+                                            "Artist: ${target.authorName}"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = EspressoInk
+                                    )
+                                    Text(
+                                        text = subtitleParts,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { inspectedArtist = null },
+                                    modifier = Modifier.testTag("close_stroke_inspector_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = stringResource(R.string.inspector_close_desc),
+                                        tint = EspressoInk
+                                    )
+                                }
+                            }
+                            if (!inspectedIsSelf) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { directReportTarget = target },
+                                        border = BorderStroke(1.dp, TerracottaPrimary.copy(alpha = 0.65f)),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("inspector_report_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Flag,
+                                            contentDescription = null,
+                                            tint = TerracottaPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = stringResource(R.string.safety_report_action),
+                                            color = TerracottaPrimary
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            viewModel.blockArtist(target.userId, target.authorName)
+                                            inspectedArtist = null
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("inspector_block_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Block,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(text = stringResource(R.string.safety_block_action))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (uiState.wallGazerMode) {
                 Surface(
                     color = CharcoalPanel.copy(alpha = 0.96f),
@@ -944,10 +1116,32 @@ fun WallScreen(
             blockedUserIds = uiState.profile.blockedUserIds,
             isSubmittingReport = uiState.isSubmittingReport,
             onDismiss = { showSafetySheet = false },
+            onLocateArtist = { entry ->
+                viewModel.selectMode(InteractionMode.PAN)
+                viewModel.jumpToWorldPoint(entry.focusCenterX, entry.focusCenterY, 1.25f)
+                inspectedIsSelf = false
+                inspectedStrokeTool = entry.previewStrokes.lastOrNull()?.tool
+                inspectedArtist = entry
+            },
             onBlockArtist = { uid, name -> viewModel.blockArtist(uid, name) },
             onUnblockArtist = { uid -> viewModel.unblockArtist(uid) },
             onSubmitReport = { entry, reason, details, alsoBlock ->
                 viewModel.reportArtistStroke(entry, reason, details, alsoBlock)
+            }
+        )
+    }
+
+    directReportTarget?.let { target ->
+        ReportArtworkDialog(
+            entry = target,
+            isSubmitting = uiState.isSubmittingReport,
+            onDismiss = { directReportTarget = null },
+            onSubmit = { reason, details, alsoBlock ->
+                viewModel.reportArtistStroke(target, reason, details, alsoBlock)
+                if (alsoBlock) {
+                    inspectedArtist = null
+                }
+                directReportTarget = null
             }
         )
     }

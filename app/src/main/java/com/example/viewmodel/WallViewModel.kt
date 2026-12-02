@@ -629,13 +629,18 @@ class WallViewModel(
             .map { (uid, list) ->
                 val latest = list.last()
                 val inCurrent = list.any { it.chunkId == currentChunkId }
+                val focusX = ((latest.minX + latest.maxX) * 0.5).toFloat()
+                val focusY = ((latest.minY + latest.maxY) * 0.5).toFloat()
                 ArtistWallEntry(
                     userId = uid,
-                    authorName = latest.authorName.ifBlank { "Wall Artist" },
+                    authorName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(latest.authorName),
                     latestStrokeId = latest.id,
                     latestChunkId = latest.chunkId,
                     strokeCount = list.size,
-                    isInCurrentSector = inCurrent
+                    isInCurrentSector = inCurrent,
+                    previewStrokes = list.takeLast(80),
+                    focusCenterX = focusX,
+                    focusCenterY = focusY
                 )
             }
             .sortedWith(
@@ -659,11 +664,12 @@ class WallViewModel(
 
     fun blockArtist(targetUserId: String, authorName: String) {
         if (targetUserId == currentUserId) return
+        val displayName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(authorName)
         val updatedList = (_uiState.value.profile.blockedUserIds + targetUserId).distinct()
         viewModelScope.launch {
             val result = repository.updateBlockedUsers(currentUserId, updatedList)
             result.onSuccess {
-                showNotice("Blocked $authorName — their strokes are now hidden.")
+                showNotice("Blocked $displayName — their strokes are now hidden.")
             }.onFailure { err ->
                 showNotice(err.localizedMessage ?: "Unable to block artist.")
             }
@@ -689,12 +695,13 @@ class WallViewModel(
         alsoBlock: Boolean
     ) {
         if (_uiState.value.isSubmittingReport) return
+        val displayName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(entry.authorName)
         _uiState.update { it.copy(isSubmittingReport = true) }
         viewModelScope.launch {
             val reportResult = repository.submitWallReport(
                 reporterId = currentUserId,
                 reportedUserId = entry.userId,
-                reportedAuthorName = entry.authorName,
+                reportedAuthorName = displayName,
                 strokeId = entry.latestStrokeId,
                 chunkId = entry.latestChunkId,
                 reason = reason,
@@ -708,7 +715,7 @@ class WallViewModel(
             reportResult.onSuccess {
                 showNotice(
                     if (alsoBlock) {
-                        "Report submitted & ${entry.authorName} blocked."
+                        "Report submitted & $displayName blocked."
                     } else {
                         "Report submitted for moderation review. Thank you."
                     }

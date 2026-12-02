@@ -16,7 +16,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -30,10 +33,12 @@ import com.example.data.WallStroke
 import com.example.ui.canvas.TactileStrokeRenderer.drawDraftStroke
 import com.example.ui.canvas.TactileStrokeRenderer.drawInfiniteWallSurface
 import com.example.ui.canvas.TactileStrokeRenderer.drawWallStroke
+import com.example.ui.theme.OchreGold
 import com.example.ui.theme.TerracottaPrimary
 import com.example.viewmodel.CameraState
 import com.example.viewmodel.InteractionMode
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -55,7 +60,9 @@ fun InfiniteWallCanvas(
     onPanDelta: (dxScreen: Float, dyScreen: Float) -> Unit,
     onZoomGesture: (zoomFactor: Float, focalFromCenterX: Float, focalFromCenterY: Float) -> Unit,
     onZoomToWorldRect: (minX: Float, minY: Float, maxX: Float, maxY: Float, vw: Float, vh: Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    highlightedUserId: String? = null,
+    onInspectTap: ((StrokePoint) -> Unit)? = null
 ) {
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var zoomBoxStart by remember { mutableStateOf<Offset?>(null) }
@@ -64,6 +71,7 @@ fun InfiniteWallCanvas(
     val latestCamera by rememberUpdatedState(camera)
     val latestMode by rememberUpdatedState(interactionMode)
     val latestSize by rememberUpdatedState(canvasSize)
+    val latestOnInspectTap by rememberUpdatedState(onInspectTap)
 
     fun screenToWorld(offset: Offset): StrokePoint {
         val halfW = latestSize.width * 0.5f
@@ -110,6 +118,7 @@ fun InfiniteWallCanvas(
                     var inMultiTouch = false
                     var strokeStarted = false
                     var lastSinglePos = firstDown.position
+                    var totalSingleDrag = 0f
 
                     when (modeAtStart) {
                         InteractionMode.DRAW -> {
@@ -156,7 +165,11 @@ fun InfiniteWallCanvas(
                                             }
                                         }
                                     }
-                                    InteractionMode.PAN -> Unit
+                                    InteractionMode.PAN -> {
+                                        if (totalSingleDrag < 14f) {
+                                            latestOnInspectTap?.invoke(screenToWorld(firstDown.position))
+                                        }
+                                    }
                                 }
                             }
                             break
@@ -200,6 +213,7 @@ fun InfiniteWallCanvas(
                                     val dx = pos.x - lastSinglePos.x
                                     val dy = pos.y - lastSinglePos.y
                                     if (dx != 0f || dy != 0f) {
+                                        totalSingleDrag += hypot(dx.toDouble(), dy.toDouble()).toFloat()
                                         onPanDelta(dx, dy)
                                         active.consume()
                                     }
@@ -218,12 +232,49 @@ fun InfiniteWallCanvas(
         // 1. Infinite tactile limestone/cotton wall surface & architectural sector grid
         drawInfiniteWallSurface(camera)
 
-        // 2. Real-time shared strokes from all artists across the infinite wall
+        // 2. Highlight glow underlay for an inspected/located artist's strokes
+        if (!highlightedUserId.isNullOrBlank()) {
+            val halfW = size.width * 0.5f
+            val halfH = size.height * 0.5f
+            for (stroke in strokes) {
+                if (stroke.userId != highlightedUserId) continue
+                val count = min(stroke.pointsX.size, stroke.pointsY.size)
+                if (count == 0) continue
+                val screenW = (stroke.strokeWidth.toFloat() * camera.zoom).coerceAtLeast(3f)
+                if (count == 1) {
+                    val sx = halfW + (stroke.pointsX[0].toFloat() - camera.centerX) * camera.zoom
+                    val sy = halfH + (stroke.pointsY[0].toFloat() - camera.centerY) * camera.zoom
+                    drawCircle(
+                        color = OchreGold.copy(alpha = 0.42f),
+                        radius = screenW + 8f,
+                        center = Offset(sx, sy)
+                    )
+                } else {
+                    val haloPath = Path()
+                    for (i in 0 until count) {
+                        val sx = halfW + (stroke.pointsX[i].toFloat() - camera.centerX) * camera.zoom
+                        val sy = halfH + (stroke.pointsY[i].toFloat() - camera.centerY) * camera.zoom
+                        if (i == 0) haloPath.moveTo(sx, sy) else haloPath.lineTo(sx, sy)
+                    }
+                    drawPath(
+                        path = haloPath,
+                        color = OchreGold.copy(alpha = 0.42f),
+                        style = Stroke(
+                            width = screenW + 12f,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                }
+            }
+        }
+
+        // 3. Real-time shared strokes from all artists across the infinite wall
         for (stroke in strokes) {
             drawWallStroke(stroke, camera)
         }
 
-        // 3. Zero-latency active in-progress stroke
+        // 4. Zero-latency active in-progress stroke
         if (draftPoints.isNotEmpty()) {
             drawDraftStroke(
                 worldPoints = draftPoints,
@@ -236,7 +287,7 @@ fun InfiniteWallCanvas(
             )
         }
 
-        // 4. Zoom-to-Section Loupe Selection Overlay
+        // 5. Zoom-to-Section Loupe Selection Overlay
         val zStart = zoomBoxStart
         val zEnd = zoomBoxCurrent
         if (zStart != null && zEnd != null) {
