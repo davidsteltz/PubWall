@@ -614,6 +614,21 @@ class WallViewModel(
         )
     }
 
+    fun centerOnArtwork(strokes: List<WallStroke>) {
+        val (cx, cy) = computeArtworkCenter(strokes)
+        jumpToWorldPoint(cx, cy, 1f)
+    }
+
+    fun jumpToRandomArtwork(strokes: List<WallStroke>) {
+        if (strokes.isEmpty()) {
+            jumpToWorldPoint(0f, 0f, 1f)
+            return
+        }
+        val cam = _uiState.value.camera
+        val (rx, ry) = pickRandomArtworkPoint(strokes, cam.centerX, cam.centerY)
+        jumpToWorldPoint(rx, ry, 1f)
+    }
+
     fun computeActiveSectors(strokes: List<WallStroke>): List<SectorSummary> {
         return strokes
             .groupBy { it.chunkId }
@@ -801,5 +816,89 @@ class WallViewModel(
         const val MIN_ZOOM = 0.2f
         const val MAX_ZOOM = 6.0f
         private const val WORLD_LIMIT = 950_000f
+
+        /**
+         * Computes a resilient center point for all artwork on the wall using median stroke
+         * centers so distant outlier strokes never pull the camera into empty limestone.
+         * If the median lands in empty space between disjoint clusters, snaps to the nearest stroke.
+         */
+        fun computeArtworkCenter(strokes: List<WallStroke>): Pair<Float, Float> {
+            if (strokes.isEmpty()) return 0f to 0f
+            val centers = strokes.map { s ->
+                ((s.minX + s.maxX) * 0.5).toFloat() to ((s.minY + s.maxY) * 0.5).toFloat()
+            }
+            val sortedX = centers.map { it.first }.sorted()
+            val sortedY = centers.map { it.second }.sorted()
+            val mid = centers.size / 2
+            val medX = if (centers.size % 2 == 1) {
+                sortedX[mid]
+            } else {
+                (sortedX[mid - 1] + sortedX[mid]) * 0.5f
+            }
+            val medY = if (centers.size % 2 == 1) {
+                sortedY[mid]
+            } else {
+                (sortedY[mid - 1] + sortedY[mid]) * 0.5f
+            }
+            var nearest = centers[0]
+            var nearestDistSq = Float.POSITIVE_INFINITY
+            for (pt in centers) {
+                val dx = pt.first - medX
+                val dy = pt.second - medY
+                val dSq = dx * dx + dy * dy
+                if (dSq < nearestDistSq) {
+                    nearestDistSq = dSq
+                    nearest = pt
+                }
+            }
+            return if (nearestDistSq <= 350f * 350f) (medX to medY) else nearest
+        }
+
+        /**
+         * Picks a random piece of artwork on the wall, weighting by active sector so dense
+         * clusters don't dominate, and preferring a region away from the current camera center.
+         */
+        fun pickRandomArtworkPoint(
+            strokes: List<WallStroke>,
+            currentCenterX: Float,
+            currentCenterY: Float
+        ): Pair<Float, Float> {
+            if (strokes.isEmpty()) return 0f to 0f
+            val grouped = strokes.groupBy { stroke ->
+                stroke.chunkId.ifBlank {
+                    val cx = ((stroke.minX + stroke.maxX) * 0.5).toFloat()
+                    val cy = ((stroke.minY + stroke.maxY) * 0.5).toFloat()
+                    WallSectorMath.chunkIdFor(cx, cy)
+                }
+            }
+            val chosenStroke = if (grouped.size > 1) {
+                val currentChunk = WallSectorMath.chunkIdFor(currentCenterX, currentCenterY)
+                val otherGroups = grouped.entries.filter { (chunkId, list) ->
+                    if (chunkId == currentChunk) return@filter false
+                    val avgX = list.map { ((it.minX + it.maxX) * 0.5).toFloat() }.average().toFloat()
+                    val avgY = list.map { ((it.minY + it.maxY) * 0.5).toFloat() }.average().toFloat()
+                    val dx = avgX - currentCenterX
+                    val dy = avgY - currentCenterY
+                    dx * dx + dy * dy > 350f * 350f
+                }
+                val pool = otherGroups.ifEmpty { grouped.entries.filter { it.key != currentChunk } }
+                    .ifEmpty { grouped.entries.toList() }
+                val group = pool[Random.nextInt(pool.size)].value
+                group[Random.nextInt(group.size)]
+            } else {
+                val away = strokes.filter { s ->
+                    val cx = ((s.minX + s.maxX) * 0.5).toFloat()
+                    val cy = ((s.minY + s.maxY) * 0.5).toFloat()
+                    val dx = cx - currentCenterX
+                    val dy = cy - currentCenterY
+                    dx * dx + dy * dy > 180f * 180f
+                }
+                val pool = away.ifEmpty { strokes }
+                pool[Random.nextInt(pool.size)]
+            }
+            val cx = ((chosenStroke.minX + chosenStroke.maxX) * 0.5).toFloat()
+            val cy = ((chosenStroke.minY + chosenStroke.maxY) * 0.5).toFloat()
+            return cx to cy
+        }
     }
 }

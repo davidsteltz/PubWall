@@ -423,6 +423,108 @@ function fitActiveWall() {
   zoomToWorldRect(minX - 80, minY - 80, maxX + 80, maxY + 80);
 }
 
+function centerOnArtwork() {
+  const strokes = activeStrokes();
+  if (!strokes.length) {
+    state.camera = { centerX: 0, centerY: 0, zoom: 1 };
+    scheduleViewportSave();
+    renderCanvas();
+    renderHUD();
+    return;
+  }
+  const centers = strokes.map((s) => ({
+    x: (s.minX + s.maxX) * 0.5,
+    y: (s.minY + s.maxY) * 0.5
+  }));
+  const sortedX = centers.map((c) => c.x).sort((a, b) => a - b);
+  const sortedY = centers.map((c) => c.y).sort((a, b) => a - b);
+  const mid = Math.floor(centers.length / 2);
+  const medX = centers.length % 2 === 1 ? sortedX[mid] : (sortedX[mid - 1] + sortedX[mid]) * 0.5;
+  const medY = centers.length % 2 === 1 ? sortedY[mid] : (sortedY[mid - 1] + sortedY[mid]) * 0.5;
+
+  let nearest = centers[0];
+  let nearestDistSq = Infinity;
+  for (const pt of centers) {
+    const dx = pt.x - medX;
+    const dy = pt.y - medY;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < nearestDistSq) {
+      nearestDistSq = dSq;
+      nearest = pt;
+    }
+  }
+  const target = nearestDistSq <= 350 * 350 ? { x: medX, y: medY } : nearest;
+  state.camera = {
+    centerX: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, target.x)),
+    centerY: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, target.y)),
+    zoom: 1
+  };
+  scheduleViewportSave();
+  renderCanvas();
+  renderHUD();
+}
+
+function jumpToRandomArtwork() {
+  const strokes = activeStrokes();
+  if (!strokes.length) {
+    state.camera = { centerX: 0, centerY: 0, zoom: 1 };
+    scheduleViewportSave();
+    renderCanvas();
+    renderHUD();
+    return;
+  }
+  const curX = state.camera.centerX;
+  const curY = state.camera.centerY;
+  const currentChunk = chunkIdFor(curX, curY);
+  const groups = new Map();
+  for (const s of strokes) {
+    const cx = (s.minX + s.maxX) * 0.5;
+    const cy = (s.minY + s.maxY) * 0.5;
+    const key = s.chunkId || chunkIdFor(cx, cy);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
+  }
+  let chosen;
+  if (groups.size > 1) {
+    const entries = [...groups.entries()];
+    const farGroups = entries.filter(([key, list]) => {
+      if (key === currentChunk) return false;
+      let sx = 0, sy = 0;
+      for (const s of list) {
+        sx += (s.minX + s.maxX) * 0.5;
+        sy += (s.minY + s.maxY) * 0.5;
+      }
+      const dx = sx / list.length - curX;
+      const dy = sy / list.length - curY;
+      return dx * dx + dy * dy > 350 * 350;
+    });
+    const pool = farGroups.length
+      ? farGroups
+      : entries.filter(([key]) => key !== currentChunk);
+    const activePool = pool.length ? pool : entries;
+    const pickedGroup = activePool[Math.floor(Math.random() * activePool.length)][1];
+    chosen = pickedGroup[Math.floor(Math.random() * pickedGroup.length)];
+  } else {
+    const away = strokes.filter((s) => {
+      const dx = (s.minX + s.maxX) * 0.5 - curX;
+      const dy = (s.minY + s.maxY) * 0.5 - curY;
+      return dx * dx + dy * dy > 180 * 180;
+    });
+    const pool = away.length ? away : strokes;
+    chosen = pool[Math.floor(Math.random() * pool.length)];
+  }
+  const tx = (chosen.minX + chosen.maxX) * 0.5;
+  const ty = (chosen.minY + chosen.maxY) * 0.5;
+  state.camera = {
+    centerX: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, tx)),
+    centerY: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, ty)),
+    zoom: 1
+  };
+  scheduleViewportSave();
+  renderCanvas();
+  renderHUD();
+}
+
 // --- Stroke Commit & Undo ---
 async function finishDraftStroke() {
   const raw = state.draftPoints;
@@ -1270,7 +1372,10 @@ function renderModal() {
       </div>
       <div class="btn-row">
         <button class="btn" id="atlas-origin">Origin</button>
-        <button class="btn" id="atlas-mine">Mine</button>
+        <button class="btn" id="atlas-center">Center</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn" id="atlas-random">Random</button>
         <button class="btn" id="atlas-fit">Fit All</button>
       </div>
       <button class="btn full" id="atlas-archive">Wall Archive · 4K Snapshots (Every 12h)</button>
@@ -1516,18 +1621,8 @@ function renderModal() {
       renderCanvas();
       renderHUD();
     };
-    document.getElementById("atlas-mine").onclick = () => {
-      const myId = state.user ? state.user.uid : localStore.deviceId;
-      const latest = [...activeStrokes()].reverse().find((s) => s.userId === myId);
-      if (latest) {
-        state.camera = { centerX: (latest.minX + latest.maxX) * 0.5, centerY: (latest.minY + latest.maxY) * 0.5, zoom: 1.25 };
-        renderCanvas();
-        renderHUD();
-      } else {
-        showNotice("You haven't etched a stroke on the wall yet.");
-      }
-      closeModal();
-    };
+    document.getElementById("atlas-center").onclick = () => { closeModal(); centerOnArtwork(); };
+    document.getElementById("atlas-random").onclick = () => { closeModal(); jumpToRandomArtwork(); };
     document.getElementById("atlas-fit").onclick = () => { closeModal(); fitActiveWall(); };
     const archiveBtn = document.getElementById("atlas-archive");
     if (archiveBtn) archiveBtn.onclick = () => openModal("archive");
@@ -1853,7 +1948,8 @@ document.getElementById("minimap-origin").onclick = () => {
   renderCanvas();
   renderHUD();
 };
-document.getElementById("minimap-fit").onclick = fitActiveWall;
+document.getElementById("minimap-center").onclick = centerOnArtwork;
+document.getElementById("minimap-random").onclick = jumpToRandomArtwork;
 elPigmentToggle.onclick = () => {
   state.showPigments = !state.showPigments;
   renderHUD();

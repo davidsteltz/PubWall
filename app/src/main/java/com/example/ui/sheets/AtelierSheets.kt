@@ -601,7 +601,8 @@ fun WallAtlasSheet(
     sectors: List<SectorSummary>,
     onDismiss: () -> Unit,
     onJumpOrigin: () -> Unit,
-    onJumpMyLatest: () -> Unit,
+    onCenterArtwork: () -> Unit,
+    onRandomArtwork: () -> Unit,
     onFitWall: () -> Unit,
     onJumpSector: (Int, Int) -> Unit,
     onOpenArchive: (() -> Unit)? = null,
@@ -676,50 +677,70 @@ fun WallAtlasSheet(
                 }
             }
 
-            // Quick Navigation Actions
+            // Quick Navigation Actions (2x2 Grid: Origin, Center, Random, Fit All)
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = {
-                            onJumpOrigin()
-                            onDismiss()
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("atlas_jump_origin")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(PubWallIcons.FilterCenterFocus, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Origin")
+                        FilledTonalButton(
+                            onClick = {
+                                onJumpOrigin()
+                                onDismiss()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("atlas_jump_origin")
+                        ) {
+                            Icon(PubWallIcons.FilterCenterFocus, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.minimap_origin))
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                onCenterArtwork()
+                                onDismiss()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("atlas_center_artwork")
+                        ) {
+                            Icon(PubWallIcons.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.minimap_center))
+                        }
                     }
-                    FilledTonalButton(
-                        onClick = {
-                            onJumpMyLatest()
-                            onDismiss()
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("atlas_jump_mine")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(PubWallIcons.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Mine")
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            onFitWall()
-                            onDismiss()
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("atlas_fit_wall")
-                    ) {
-                        Icon(PubWallIcons.ZoomOutMap, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Fit All")
+                        FilledTonalButton(
+                            onClick = {
+                                onRandomArtwork()
+                                onDismiss()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("atlas_random_artwork")
+                        ) {
+                            Icon(PubWallIcons.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.minimap_random))
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                onFitWall()
+                                onDismiss()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("atlas_fit_wall")
+                        ) {
+                            Icon(PubWallIcons.ZoomOutMap, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Fit All")
+                        }
                     }
                 }
             }

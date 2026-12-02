@@ -670,7 +670,26 @@ fun GuestWallScreen(
                 )
             },
             onJumpOrigin = { camera = CameraState(0f, 0f, 1f) },
-            onFitWall = { fitLocalWall() },
+            onCenterArtwork = {
+                val (cx, cy) = WallViewModel.computeArtworkCenter(displayedWallStrokes)
+                camera = CameraState(
+                    centerX = cx.coerceIn(-950_000f, 950_000f),
+                    centerY = cy.coerceIn(-950_000f, 950_000f),
+                    zoom = 1f
+                )
+            },
+            onRandomArtwork = {
+                val (rx, ry) = WallViewModel.pickRandomArtworkPoint(
+                    displayedWallStrokes,
+                    camera.centerX,
+                    camera.centerY
+                )
+                camera = CameraState(
+                    centerX = rx.coerceIn(-950_000f, 950_000f),
+                    centerY = ry.coerceIn(-950_000f, 950_000f),
+                    zoom = 1f
+                )
+            },
             onDismiss = { showMinimap = false },
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1143,15 +1162,25 @@ fun GuestWallScreen(
             sectors = sectors,
             onDismiss = { showAtlasSheet = false },
             onJumpOrigin = { camera = CameraState(0f, 0f, 1f) },
-            onJumpMyLatest = {
-                val latest = localWallStrokes.lastOrNull() ?: displayedWallStrokes.lastOrNull()
-                if (latest != null) {
-                    camera = CameraState(
-                        centerX = ((latest.minX + latest.maxX) * 0.5).toFloat(),
-                        centerY = ((latest.minY + latest.maxY) * 0.5).toFloat(),
-                        zoom = 1.25f
-                    )
-                }
+            onCenterArtwork = {
+                val (cx, cy) = WallViewModel.computeArtworkCenter(displayedWallStrokes)
+                camera = CameraState(
+                    centerX = cx.coerceIn(-950_000f, 950_000f),
+                    centerY = cy.coerceIn(-950_000f, 950_000f),
+                    zoom = 1f
+                )
+            },
+            onRandomArtwork = {
+                val (rx, ry) = WallViewModel.pickRandomArtworkPoint(
+                    displayedWallStrokes,
+                    camera.centerX,
+                    camera.centerY
+                )
+                camera = CameraState(
+                    centerX = rx.coerceIn(-950_000f, 950_000f),
+                    centerY = ry.coerceIn(-950_000f, 950_000f),
+                    zoom = 1f
+                )
             },
             onFitWall = { fitLocalWall() },
             onJumpSector = { cx, cy ->

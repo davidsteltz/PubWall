@@ -53,8 +53,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AtelierPalette
 import com.example.data.WALL_SECTOR_SIZE
@@ -166,7 +168,8 @@ fun WallMinimap(
     isWideScreen: Boolean,
     onNavigateToWorld: (worldX: Float, worldY: Float) -> Unit,
     onJumpOrigin: () -> Unit,
-    onFitWall: () -> Unit,
+    onCenterArtwork: () -> Unit,
+    onRandomArtwork: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -185,10 +188,10 @@ fun WallMinimap(
         modifier = modifier
     ) {
         val cardWidth = when {
-            isExpanded && isWideScreen -> 268.dp
-            isExpanded -> 228.dp
-            isWideScreen -> 184.dp
-            else -> 148.dp
+            isExpanded && isWideScreen -> 276.dp
+            isExpanded -> 238.dp
+            isWideScreen -> 202.dp
+            else -> 178.dp
         }
         val mapHeight = when {
             isExpanded && isWideScreen -> 182.dp
@@ -240,9 +243,15 @@ fun WallMinimap(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "MAP",
+                            text = if (isExpanded) {
+                                "MAP · ${camera.centerX.toInt()}, ${camera.centerY.toInt()}"
+                            } else {
+                                "MAP"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = LimestonePaperLight
+                            color = LimestonePaperLight,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -463,36 +472,37 @@ fun WallMinimap(
                         }
                     }
 
-                    // Compact Footer Controls (Origin + Fit Wall + Coordinates when expanded)
+                    // Compact Footer Controls: Origin, Center (on artwork), and Random
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (isExpanded) {
-                                "${camera.centerX.toInt()}, ${camera.centerY.toInt()}"
-                            } else {
-                                "Tap or drag"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LimestonePaperLight.copy(alpha = 0.72f)
+                        MiniFooterButton(
+                            icon = PubWallIcons.FilterCenterFocus,
+                            label = stringResource(R.string.minimap_origin),
+                            contentDescription = stringResource(R.string.explorer_jump_origin),
+                            testTag = "minimap_origin_button",
+                            onClick = onJumpOrigin,
+                            modifier = Modifier.weight(1f)
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            MiniFooterChip(
-                                icon = PubWallIcons.FilterCenterFocus,
-                                contentDescription = stringResource(R.string.explorer_jump_origin),
-                                testTag = "minimap_origin_button",
-                                onClick = onJumpOrigin
-                            )
-                            MiniFooterChip(
-                                icon = PubWallIcons.ZoomOutMap,
-                                contentDescription = stringResource(R.string.explorer_fit_wall),
-                                testTag = "minimap_fit_wall_button",
-                                onClick = onFitWall
-                            )
+                        MiniFooterButton(
+                            icon = PubWallIcons.MyLocation,
+                            label = stringResource(R.string.minimap_center),
+                            contentDescription = stringResource(R.string.minimap_center_desc),
+                            testTag = "minimap_center_button",
+                            onClick = onCenterArtwork,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MiniFooterButton(
+                            icon = PubWallIcons.Shuffle,
+                            label = stringResource(R.string.minimap_random),
+                            contentDescription = stringResource(R.string.minimap_random_desc),
+                            testTag = "minimap_random_button",
+                            onClick = onRandomArtwork,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                }
             }
         }
     }
@@ -523,27 +533,40 @@ private fun MiniActionIcon(
 }
 
 @Composable
-private fun MiniFooterChip(
+private fun MiniFooterButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
     contentDescription: String,
     testTag: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Surface(
         color = CharcoalPanelElevated,
-        shape = RoundedCornerShape(8.dp),
-        modifier = Modifier
-            .size(32.dp)
-            .clip(RoundedCornerShape(8.dp))
+        shape = RoundedCornerShape(9.dp),
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(9.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 3.dp)
+        ) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = LimestonePaperLight,
-                modifier = Modifier.size(15.dp)
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 11.sp),
+                color = LimestonePaperLight.copy(alpha = 0.92f),
+                maxLines = 1,
+                overflow = TextOverflow.Clip
             )
         }
     }

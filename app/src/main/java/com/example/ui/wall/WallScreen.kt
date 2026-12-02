@@ -568,13 +568,8 @@ fun WallScreen(
             isWideScreen = isWideScreen,
             onNavigateToWorld = { wx, wy -> viewModel.panCameraToWorldPoint(wx, wy) },
             onJumpOrigin = { viewModel.jumpToWorldPoint(0f, 0f, 1f) },
-            onFitWall = {
-                viewModel.fitActiveWall(
-                    strokes = strokes,
-                    viewportWidthPx = viewportSize.width.toFloat(),
-                    viewportHeightPx = viewportSize.height.toFloat()
-                )
-            },
+            onCenterArtwork = { viewModel.centerOnArtwork(strokes) },
+            onRandomArtwork = { viewModel.jumpToRandomArtwork(strokes) },
             onDismiss = { showMinimap = false },
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1163,7 +1158,8 @@ fun WallScreen(
             sectors = viewModel.computeActiveSectors(strokes),
             onDismiss = { showAtlasSheet = false },
             onJumpOrigin = { viewModel.jumpToWorldPoint(0f, 0f, 1f) },
-            onJumpMyLatest = { viewModel.jumpToMyLatestStroke(strokes) },
+            onCenterArtwork = { viewModel.centerOnArtwork(strokes) },
+            onRandomArtwork = { viewModel.jumpToRandomArtwork(strokes) },
             onFitWall = {
                 viewModel.fitActiveWall(
                     strokes = strokes,

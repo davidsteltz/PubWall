@@ -52,6 +52,11 @@
     <string name="minimap_toggle_hide">Hide wall minimap</string>
     <string name="minimap_expand">Expand minimap</string>
     <string name="minimap_collapse">Shrink minimap</string>
+    <string name="minimap_origin">Origin</string>
+    <string name="minimap_center">Center</string>
+    <string name="minimap_random">Random</string>
+    <string name="minimap_center_desc">Center on wall artwork</string>
+    <string name="minimap_random_desc">Jump to random artwork</string>
 
     <!-- Local Device Mode & Wall Gazer -->
     <string name="auth_try_now">Draw on Device · No Sign-In</string>
