@@ -1373,10 +1373,7 @@ function renderModal() {
       <div class="btn-row">
         <button class="btn" id="atlas-origin">Origin</button>
         <button class="btn" id="atlas-center">Center</button>
-      </div>
-      <div class="btn-row">
         <button class="btn" id="atlas-random">Random</button>
-        <button class="btn" id="atlas-fit">Fit All</button>
       </div>
       <button class="btn full" id="atlas-archive">Wall Archive · 4K Snapshots (Every 12h)</button>
       ${state.user ? `<button class="btn outline-terracotta full" id="atlas-safety">Report Artwork &amp; Block Artists</button>` : ""}
@@ -1623,7 +1620,6 @@ function renderModal() {
     };
     document.getElementById("atlas-center").onclick = () => { closeModal(); centerOnArtwork(); };
     document.getElementById("atlas-random").onclick = () => { closeModal(); jumpToRandomArtwork(); };
-    document.getElementById("atlas-fit").onclick = () => { closeModal(); fitActiveWall(); };
     const archiveBtn = document.getElementById("atlas-archive");
     if (archiveBtn) archiveBtn.onclick = () => openModal("archive");
     const safetyBtn = document.getElementById("atlas-safety");

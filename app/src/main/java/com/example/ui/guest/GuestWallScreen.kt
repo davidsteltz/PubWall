@@ -1182,7 +1182,6 @@ fun GuestWallScreen(
                     zoom = 1f
                 )
             },
-            onFitWall = { fitLocalWall() },
             onJumpSector = { cx, cy ->
                 val (wx, wy) = WallSectorMath.sectorCenterWorld(cx, cy)
                 camera = CameraState(wx, wy, 0.85f)

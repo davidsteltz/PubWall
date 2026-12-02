@@ -1160,13 +1160,6 @@ fun WallScreen(
             onJumpOrigin = { viewModel.jumpToWorldPoint(0f, 0f, 1f) },
             onCenterArtwork = { viewModel.centerOnArtwork(strokes) },
             onRandomArtwork = { viewModel.jumpToRandomArtwork(strokes) },
-            onFitWall = {
-                viewModel.fitActiveWall(
-                    strokes = strokes,
-                    viewportWidthPx = viewportSize.width.toFloat(),
-                    viewportHeightPx = viewportSize.height.toFloat()
-                )
-            },
             onJumpSector = { cx, cy -> viewModel.jumpToSector(cx, cy) },
             onOpenArchive = { showArchiveSheet = true },
             onOpenSafety = { showSafetySheet = true }
