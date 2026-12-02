@@ -1024,7 +1024,7 @@ function computeArchiveCamera4K(strokes, width, height) {
   const margin = 0.06;
   const usableW = width * (1 - margin * 2);
   const usableH = height * (1 - margin * 2);
-  const zoom = Math.max(0.04, Math.min(4.0, Math.min(usableW / spanX, usableH / spanY)));
+  const zoom = Math.max(0.0002, Math.min(6.0, Math.min(usableW / spanX, usableH / spanY)));
   return {
     centerX: (minX + maxX) * 0.5,
     centerY: (minY + maxY) * 0.5,
@@ -1050,7 +1050,7 @@ function exportCurrentWall4K() {
 
       drawInfiniteWallSurface(octx, width, height, camera);
       for (const stroke of strokes) {
-        drawStrokeTactile(octx, stroke, width, height, camera);
+        drawStrokeTactile(octx, stroke, width, height, camera, 2.6);
       }
 
       // Subtle archival stamp in bottom-right corner

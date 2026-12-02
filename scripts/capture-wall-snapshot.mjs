@@ -206,12 +206,15 @@ function computeFitCamera(strokes, width, height) {
   }
   const spanX = Math.max(320, maxX - minX);
   const spanY = Math.max(180, maxY - minY);
-  const margin = 0.9;
-  const zoom = Math.max(0.06, Math.min(6.0, Math.min((width * margin) / spanX, (height * margin) / spanY)));
+  const margin = 0.88;
+  // Allow zooming out as far as needed so widely spaced artwork across infinite sectors never gets cut off
+  const zoom = Math.max(0.0002, Math.min(6.0, Math.min((width * margin) / spanX, (height * margin) / spanY)));
   return {
     centerX: (minX + maxX) * 0.5,
     centerY: (minY + maxY) * 0.5,
-    zoom
+    zoom,
+    spanX,
+    spanY
   };
 }
 
@@ -219,10 +222,16 @@ function renderWallCanvas(createCanvas, strokes, width, height, timestampIso, ar
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext("2d");
   const camera = computeFitCamera(strokes, width, height);
+  console.log(
+    `Fit camera: center=(${Math.round(camera.centerX)}, ${Math.round(camera.centerY)}), ` +
+    `span=(${Math.round(camera.spanX || 0)}x${Math.round(camera.spanY || 0)}), zoom=${camera.zoom.toFixed(5)}`
+  );
 
   drawInfiniteWallSurface(ctx, width, height, camera);
+  // Use a 2.6px minimum stroke floor on 4K so distant strokes stay clearly visible in both 4K and thumbnails
+  const minStrokePx = Math.max(1.2, 2.6 * (width / 3840));
   for (const stroke of strokes) {
-    drawStrokeTactile(ctx, stroke, width, height, camera);
+    drawStrokeTactile(ctx, stroke, width, height, camera, minStrokePx);
   }
 
   // Subtle museum archival watermark in bottom-right corner
@@ -282,7 +291,7 @@ async function main() {
   const artistCount = new Set(strokes.map((s) => s.userId).filter(Boolean)).size;
   const fingerprint = crypto
     .createHash("sha256")
-    .update("v2:" + strokes.map((s) => s.id).join(","))
+    .update("v3:" + strokes.map((s) => s.id).join(","))
     .digest("hex")
     .slice(0, 16);
 

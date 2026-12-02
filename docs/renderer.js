@@ -184,33 +184,37 @@ export function drawInfiniteWallSurface(ctx, w, h, camera) {
   const worldTop = camera.centerY - halfH / zoom;
   const worldBottom = camera.centerY + halfH / zoom;
 
-  // Fine architectural dot grid when zoomed in enough
-  const dotStep = zoom >= 0.45 ? 100 : 300;
-  const startDotX = Math.floor(worldLeft / dotStep) * dotStep;
-  const startDotY = Math.floor(worldTop / dotStep) * dotStep;
+  // Fine architectural dot grid when zoomed in enough (adaptive so wide 4K fits stay crisp and fast)
+  const dotStep = zoom >= 0.45 ? 100 : zoom >= 0.12 ? 300 : zoom >= 0.04 ? 1200 : 0;
+  if (dotStep > 0 && dotStep * zoom >= 12) {
+    const startDotX = Math.floor(worldLeft / dotStep) * dotStep;
+    const startDotY = Math.floor(worldTop / dotStep) * dotStep;
 
-  ctx.fillStyle = "rgba(35, 29, 25, 0.11)";
-  for (let wx = startDotX; wx <= worldRight; wx += dotStep) {
-    const sx = halfW + (wx - camera.centerX) * zoom;
-    for (let wy = startDotY; wy <= worldBottom; wy += dotStep) {
-      const sy = halfH + (wy - camera.centerY) * zoom;
-      ctx.fillRect(sx - 1, sy - 1, 2, 2);
+    ctx.fillStyle = "rgba(35, 29, 25, 0.11)";
+    for (let wx = startDotX; wx <= worldRight; wx += dotStep) {
+      const sx = halfW + (wx - camera.centerX) * zoom;
+      for (let wy = startDotY; wy <= worldBottom; wy += dotStep) {
+        const sy = halfH + (wy - camera.centerY) * zoom;
+        ctx.fillRect(sx - 1, sy - 1, 2, 2);
+      }
     }
   }
 
-  // Subtle sector boundary lines
-  const startSecX = Math.floor(worldLeft / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE;
-  const startSecY = Math.floor(worldTop / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE;
+  // Subtle sector boundary lines (stride automatically when zoomed far out so grid never crowds artwork)
+  const sectorStride = Math.max(1, Math.ceil(64 / Math.max(0.0001, WALL_SECTOR_SIZE * zoom)));
+  const gridStep = WALL_SECTOR_SIZE * sectorStride;
+  const startSecX = Math.floor(worldLeft / gridStep) * gridStep;
+  const startSecY = Math.floor(worldTop / gridStep) * gridStep;
 
   ctx.strokeStyle = "rgba(184, 74, 50, 0.12)";
   ctx.lineWidth = 1;
   ctx.beginPath();
-  for (let wx = startSecX; wx <= worldRight; wx += WALL_SECTOR_SIZE) {
+  for (let wx = startSecX; wx <= worldRight; wx += gridStep) {
     const sx = halfW + (wx - camera.centerX) * zoom;
     ctx.moveTo(sx, 0);
     ctx.lineTo(sx, h);
   }
-  for (let wy = startSecY; wy <= worldBottom; wy += WALL_SECTOR_SIZE) {
+  for (let wy = startSecY; wy <= worldBottom; wy += gridStep) {
     const sy = halfH + (wy - camera.centerY) * zoom;
     ctx.moveTo(0, sy);
     ctx.lineTo(w, sy);
@@ -232,7 +236,7 @@ export function drawInfiniteWallSurface(ctx, w, h, camera) {
   }
 }
 
-export function drawStrokeTactile(ctx, stroke, w, h, camera) {
+export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2) {
   const xs = stroke.pointsX;
   const ys = stroke.pointsY;
   const count = Math.min(xs.length, ys.length);
@@ -258,7 +262,7 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera) {
     ];
   }
 
-  const sw = Math.max(1.2, stroke.strokeWidth * zoom);
+  const sw = Math.max(minStrokePx, stroke.strokeWidth * zoom);
   const opacity = Number(stroke.opacity) || 0.85;
   const toolId = stroke.toolId || "graphite_pencil";
   const rand = seededRand(stroke.seed || 7);
