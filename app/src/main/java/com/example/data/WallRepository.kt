@@ -314,8 +314,11 @@ class WallRepository(
             require(stroke.id.isNotBlank()) { "Stroke ID is required." }
             require(stroke.userId != userId) { "Artists cannot admire their own stroke." }
             val ref = db.collection("wall_admires").document(admireId)
-            if (currentlyAdmired) {
+            val existingSnap = ref.get().await()
+            if (existingSnap.exists()) {
                 ref.delete().await()
+                Result.success(false)
+            } else if (currentlyAdmired) {
                 Result.success(false)
             } else {
                 val payload = mapOf(

@@ -1,4 +1,4 @@
-import { CloudWallBridge } from "./cloud-sync.js";
+import { CloudWallBridge } from "./cloud-sync.js?v=8";
 import {
   ATELIER_PIGMENTS,
   DRAWING_TOOLS,
@@ -18,7 +18,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js";
+} from "./renderer.js?v=8";
 
 const APP_VERSION = "11.0";
 const STORAGE_KEY = "pubwall_web_state_v1";
@@ -261,6 +261,13 @@ const state = {
   })()
 };
 
+const minimapDrag = {
+  active: false,
+  pointerId: null,
+  bounds: null,
+  transform: null
+};
+
 function perfSettings() {
   return localStore.perfSettings;
 }
@@ -472,7 +479,8 @@ function renderCanvas() {
 
   if (state.showMinimap) {
     const pulses = perfSettings().animationsEnabled && perfSettings().liveWallStream ? state.freshPulses : [];
-    state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, pulses);
+    const lockedBounds = minimapDrag.active ? minimapDrag.bounds : null;
+    state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, pulses, lockedBounds);
   }
 }
 
@@ -687,7 +695,8 @@ function ensureFreshPulseLoop() {
     const now = Date.now();
     state.freshPulses = state.freshPulses.filter((p) => now - p.createdAtMs < 12000);
     if (state.showMinimap && state.freshPulses.length > 0) {
-      state.minimapTransform = drawMinimap(minimapCanvas, activeStrokes(), state.camera, viewW, viewH, state.freshPulses);
+      const lockedBounds = minimapDrag.active ? minimapDrag.bounds : null;
+      state.minimapTransform = drawMinimap(minimapCanvas, activeStrokes(), state.camera, viewW, viewH, state.freshPulses, lockedBounds);
     }
     if (state.freshPulses.length > 0) {
       state.freshPulseRaf = requestAnimationFrame(tick);
@@ -1028,20 +1037,63 @@ canvas.addEventListener(
   { passive: false }
 );
 
-// Minimap click-to-pan
-minimapCanvas.addEventListener("pointerdown", (e) => {
-  if (!state.minimapTransform) return;
-  cancelCameraGlide();
+// Minimap click-and-drag panning (freezes minimap bounds during drag to prevent jitter)
+function scrubMinimapToPointer(e) {
+  const tf = minimapDrag.transform || state.minimapTransform;
+  if (!tf || !tf.scale) return;
   const rect = minimapCanvas.getBoundingClientRect();
-  const mx = e.clientX - rect.left;
-  const my = e.clientY - rect.top;
-  const { minX, minY, scale, offX, offY } = state.minimapTransform;
+  const mx = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+  const my = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+  const { minX, minY, scale, offX, offY } = tf;
   state.camera.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minX + (mx - offX) / scale));
   state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minY + (my - offY) / scale));
+  renderCanvas();
+  renderHUD();
+}
+
+function endMinimapDrag(e) {
+  if (!minimapDrag.active) return;
+  if (e && minimapDrag.pointerId !== null && e.pointerId !== minimapDrag.pointerId) return;
+  const capturedId = minimapDrag.pointerId;
+  minimapDrag.active = false;
+  minimapDrag.pointerId = null;
+  minimapDrag.bounds = null;
+  minimapDrag.transform = null;
+  minimapCanvas.classList.remove("dragging");
+  if (capturedId !== null && minimapCanvas.hasPointerCapture?.(capturedId)) {
+    try { minimapCanvas.releasePointerCapture(capturedId); } catch {}
+  }
   scheduleViewportSave();
   renderCanvas();
   renderHUD();
+}
+
+minimapCanvas.addEventListener("pointerdown", (e) => {
+  if (e.button !== undefined && e.button !== 0 && e.pointerType === "mouse") return;
+  if (!state.minimapTransform) return;
+  e.preventDefault();
+  e.stopPropagation();
+  cancelCameraGlide();
+  const tf = state.minimapTransform;
+  minimapDrag.active = true;
+  minimapDrag.pointerId = e.pointerId;
+  minimapDrag.bounds = { minX: tf.minX, maxX: tf.maxX, minY: tf.minY, maxY: tf.maxY };
+  minimapDrag.transform = tf;
+  minimapCanvas.classList.add("dragging");
+  try { minimapCanvas.setPointerCapture(e.pointerId); } catch {}
+  scrubMinimapToPointer(e);
 });
+
+minimapCanvas.addEventListener("pointermove", (e) => {
+  if (!minimapDrag.active || e.pointerId !== minimapDrag.pointerId) return;
+  e.preventDefault();
+  e.stopPropagation();
+  scrubMinimapToPointer(e);
+});
+
+minimapCanvas.addEventListener("pointerup", endMinimapDrag);
+minimapCanvas.addEventListener("pointercancel", endMinimapDrag);
+minimapCanvas.addEventListener("lostpointercapture", endMinimapDrag);
 
 // --- UI Rendering ---
 function renderHUD() {

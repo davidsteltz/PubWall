@@ -188,7 +188,6 @@ export class CloudWallBridge {
     const clampedZ = Math.max(0.15, Math.min(8, Number(zoom) || 1));
     const ref = this.sdk.doc(this.db, "users", uid, "bookmarks", id);
     await this.sdk.setDoc(ref, {
-      userId: uid,
       label: cleanLabel,
       x: clampedX,
       y: clampedY,
@@ -267,6 +266,7 @@ export class CloudWallBridge {
     this.detachAdmiresListener();
     const admiresQuery = this.sdk.query(
       this.sdk.collection(this.db, "wall_admires"),
+      this.sdk.where("visibility", "==", "public"),
       this.sdk.limit(1000)
     );
     this.unsubAdmires = this.sdk.onSnapshot(
@@ -294,14 +294,18 @@ export class CloudWallBridge {
     }
     const admireId = `${stroke.id}__${uid}`;
     const ref = this.sdk.doc(this.db, "wall_admires", admireId);
-    if (currentlyAdmired) {
+    const existingSnap = await this.sdk.getDoc(ref);
+    if (existingSnap.exists()) {
       await this.sdk.deleteDoc(ref);
+      return false;
+    } else if (currentlyAdmired) {
       return false;
     } else {
       await this.sdk.setDoc(ref, {
+        userId: uid,
         strokeId: stroke.id,
         strokeAuthorId: stroke.userId,
-        userId: uid,
+        visibility: "public",
         createdAt: this.sdk.serverTimestamp()
       });
       return true;

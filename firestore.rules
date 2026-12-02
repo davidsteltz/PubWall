@@ -308,7 +308,9 @@ service cloud.firestore {
     // Quiet appreciation reactions on public strokes. Deterministic ID {strokeId}__{userId} enforces 1 admire per user per stroke.
     match /wall_admires/{admireId} {
       allow get: if isValidId(admireId) &&
-        (existing().visibility == 'public' || (isSignedIn() && existing().userId == request.auth.uid));
+        ((resource == null && isSignedIn()) ||
+         existing().visibility == 'public' ||
+         (isSignedIn() && existing().userId == request.auth.uid));
 
       allow list: if existing().visibility == 'public' ||
         (isSignedIn() && existing().userId == request.auth.uid);

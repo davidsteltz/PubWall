@@ -496,6 +496,14 @@ test("Users can admire other artists' strokes once, read public counts, and un-a
     createdAt: new Date(Date.now() - 1000),
   };
 
+  // Signed-in existence check on not-yet-admired stroke succeeds; unauthenticated probe fails
+  await assertSucceeds(
+    aliceDb.collection("wall_admires").doc(admireId).get()
+  );
+  await assertFails(
+    unauthDb.collection("wall_admires").doc(admireId).get()
+  );
+
   // Alice admires Bob's stroke with deterministic ID
   await assertSucceeds(
     aliceDb.collection("wall_admires").doc(admireId).set(validAdmire)

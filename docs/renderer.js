@@ -435,7 +435,7 @@ export function findNearestStroke(strokes, worldX, worldY, toleranceWorld) {
   return best;
 }
 
-export function drawMinimap(canvas, strokes, camera, viewW, viewH, freshPulses = []) {
+export function drawMinimap(canvas, strokes, camera, viewW, viewH, freshPulses = [], lockedBounds = null) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
   const dpr = window.devicePixelRatio || 1;
@@ -452,22 +452,30 @@ export function drawMinimap(canvas, strokes, camera, viewW, viewH, freshPulses =
 
   const halfVw = (viewW * 0.5) / camera.zoom;
   const halfVh = (viewH * 0.5) / camera.zoom;
-  let minX = Math.min(-600, camera.centerX - halfVw);
-  let maxX = Math.max(600, camera.centerX + halfVw);
-  let minY = Math.min(-600, camera.centerY - halfVh);
-  let maxY = Math.max(600, camera.centerY + halfVh);
+  let minX, maxX, minY, maxY;
+  if (lockedBounds) {
+    minX = lockedBounds.minX;
+    maxX = lockedBounds.maxX;
+    minY = lockedBounds.minY;
+    maxY = lockedBounds.maxY;
+  } else {
+    minX = Math.min(-600, camera.centerX - halfVw);
+    maxX = Math.max(600, camera.centerX + halfVw);
+    minY = Math.min(-600, camera.centerY - halfVh);
+    maxY = Math.max(600, camera.centerY + halfVh);
 
-  for (const s of strokes) {
-    if (s.minX < minX) minX = s.minX;
-    if (s.maxX > maxX) maxX = s.maxX;
-    if (s.minY < minY) minY = s.minY;
-    if (s.maxY > maxY) maxY = s.maxY;
+    for (const s of strokes) {
+      if (s.minX < minX) minX = s.minX;
+      if (s.maxX > maxX) maxX = s.maxX;
+      if (s.minY < minY) minY = s.minY;
+      if (s.maxY > maxY) maxY = s.maxY;
+    }
+    const padX = (maxX - minX) * 0.12 + 120;
+    const padY = (maxY - minY) * 0.12 + 120;
+    minX -= padX; maxX += padX; minY -= padY; maxY += padY;
   }
-  const padX = (maxX - minX) * 0.12 + 120;
-  const padY = (maxY - minY) * 0.12 + 120;
-  minX -= padX; maxX += padX; minY -= padY; maxY += padY;
 
-  const scale = Math.min(w / (maxX - minX), h / (maxY - minY));
+  const scale = Math.min(w / Math.max(1, maxX - minX), h / Math.max(1, maxY - minY));
   const offX = (w - (maxX - minX) * scale) * 0.5;
   const offY = (h - (maxY - minY) * scale) * 0.5;
   const toMx = (wx) => offX + (wx - minX) * scale;
@@ -512,18 +520,29 @@ export function drawMinimap(canvas, strokes, camera, viewW, viewH, freshPulses =
     }
   }
 
-  // Viewport rectangle
-  const vx = toMx(camera.centerX - halfVw);
-  const vy = toMy(camera.centerY - halfVh);
+  // Viewport rectangle + center reticle dot
+  const cx = toMx(camera.centerX);
+  const cy = toMy(camera.centerY);
   const vw = Math.max(10, (halfVw * 2) * scale);
   const vh = Math.max(10, (halfVh * 2) * scale);
-  ctx.fillStyle = "rgba(184, 74, 50, 0.12)";
+  const vx = cx - vw * 0.5;
+  const vy = cy - vh * 0.5;
+  ctx.fillStyle = "rgba(184, 74, 50, 0.14)";
   ctx.strokeStyle = "#B84A32";
   ctx.lineWidth = 1.6;
   ctx.fillRect(vx, vy, vw, vh);
   ctx.strokeRect(vx, vy, vw, vh);
 
-  return { minX, minY, scale, offX, offY };
+  ctx.fillStyle = "#231D19";
+  ctx.beginPath();
+  ctx.arc(cx, cy, 2.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#FFFFFF";
+  ctx.beginPath();
+  ctx.arc(cx, cy, 1.0, 0, Math.PI * 2);
+  ctx.fill();
+
+  return { minX, maxX, minY, maxY, scale, offX, offY };
 }
 
 export function drawArtistThumbnail(canvas, strokes) {

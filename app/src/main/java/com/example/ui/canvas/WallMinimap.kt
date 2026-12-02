@@ -308,34 +308,34 @@ fun WallMinimap(
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     frozenBounds = latestBounds
                                     isDragging = true
-
-                                    fun scrubTo(pos: Offset) {
-                                        val w = miniCanvasSize.width.toFloat()
-                                        val h = miniCanvasSize.height.toFloat()
-                                        if (w <= 0f || h <= 0f) return
-                                        val bounds = frozenBounds ?: latestBounds
-                                        val (wx, wy) = bounds.miniToWorld(
-                                            miniX = pos.x.coerceIn(0f, w),
-                                            miniY = pos.y.coerceIn(0f, h),
-                                            canvasWidth = w,
-                                            canvasHeight = h
-                                        )
-                                        latestOnNavigate(wx, wy)
-                                    }
-
-                                    scrubTo(down.position)
-                                    down.consume()
-
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val active = event.changes.firstOrNull { it.pressed }
-                                        if (active == null) {
-                                            isDragging = false
-                                            frozenBounds = null
-                                            break
+                                    try {
+                                        fun scrubTo(pos: Offset) {
+                                            val w = miniCanvasSize.width.toFloat()
+                                            val h = miniCanvasSize.height.toFloat()
+                                            if (w <= 0f || h <= 0f) return
+                                            val bounds = frozenBounds ?: latestBounds
+                                            val (wx, wy) = bounds.miniToWorld(
+                                                miniX = pos.x.coerceIn(0f, w),
+                                                miniY = pos.y.coerceIn(0f, h),
+                                                canvasWidth = w,
+                                                canvasHeight = h
+                                            )
+                                            latestOnNavigate(wx, wy)
                                         }
-                                        scrubTo(active.position)
-                                        active.consume()
+
+                                        scrubTo(down.position)
+                                        down.consume()
+
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val active = event.changes.firstOrNull { it.pressed }
+                                                ?: break
+                                            scrubTo(active.position)
+                                            active.consume()
+                                        }
+                                    } finally {
+                                        isDragging = false
+                                        frozenBounds = null
                                     }
                                 }
                             }
@@ -510,7 +510,10 @@ fun WallMinimap(
                             Surface(
                                 color = Color.Transparent,
                                 shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, LimestoneBorder.copy(alpha = 0.9f)),
+                                border = BorderStroke(
+                                    width = if (isDragging) 1.5.dp else 1.dp,
+                                    color = if (isDragging) TerracottaPrimary else LimestoneBorder.copy(alpha = 0.9f)
+                                ),
                                 modifier = Modifier.fillMaxSize()
                             ) {}
                         }
