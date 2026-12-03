@@ -594,90 +594,7 @@ fun GuestWallScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left: Local Artist Studio + Atlas Coordinate Pill
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Surface(
-                        color = LimestonePaperLight.copy(alpha = 0.94f),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shadowElevation = 4.dp
-                    ) {
-                        IconButton(
-                            onClick = { showStudioSheet = true },
-                            modifier = Modifier.testTag("local_open_studio_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Person,
-                                contentDescription = stringResource(R.string.action_open_studio),
-                                tint = EspressoInk
-                            )
-                        }
-                    }
-
-                    Surface(
-                        color = LimestonePaperLight.copy(alpha = 0.94f),
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shadowElevation = 4.dp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { showAtlasSheet = true }
-                            .minimumInteractiveComponentSize()
-                            .testTag("guest_atlas_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = PubWallIcons.Explore,
-                                contentDescription = stringResource(R.string.action_open_compass),
-                                tint = EspressoInk,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "S(${currentSector.first},${currentSector.second}) · $zoomPercent%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = EspressoInk
-                            )
-                        }
-                    }
-
-                    if (!liveWallOn) {
-                        Surface(
-                            color = LimestonePaperLight.copy(alpha = 0.94f),
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f)),
-                            shadowElevation = 4.dp
-                        ) {
-                            IconButton(
-                                onClick = { manualRefreshPublicWall() },
-                                enabled = !isRefreshingWall,
-                                modifier = Modifier.testTag("guest_manual_refresh_wall_button")
-                            ) {
-                                if (isRefreshingWall) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        color = EspressoInk,
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = PubWallIcons.Sync,
-                                        contentDescription = stringResource(R.string.action_manual_refresh_wall),
-                                        tint = EspressoInk
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Right: 30/hr Quota Pill + Undo + Wall Gazer Toggle + Optional Sign In CTA
+                // Left: 30/hr Quota Pill + Undo + Wall Gazer Toggle + Optional Sign In CTA
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -783,6 +700,89 @@ fun GuestWallScreen(
                             Text(
                                 text = stringResource(R.string.action_sign_in_short),
                                 style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+                }
+
+                // Right: Manual Refresh (when paused) + Atlas Coordinate Pill + Local Artist Studio (above Minimap & Map controls)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (!liveWallOn) {
+                        Surface(
+                            color = LimestonePaperLight.copy(alpha = 0.94f),
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f)),
+                            shadowElevation = 4.dp
+                        ) {
+                            IconButton(
+                                onClick = { manualRefreshPublicWall() },
+                                enabled = !isRefreshingWall,
+                                modifier = Modifier.testTag("guest_manual_refresh_wall_button")
+                            ) {
+                                if (isRefreshingWall) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = EspressoInk,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = PubWallIcons.Sync,
+                                        contentDescription = stringResource(R.string.action_manual_refresh_wall),
+                                        tint = EspressoInk
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = LimestonePaperLight.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showAtlasSheet = true }
+                            .minimumInteractiveComponentSize()
+                            .testTag("guest_atlas_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = PubWallIcons.Explore,
+                                contentDescription = stringResource(R.string.action_open_compass),
+                                tint = EspressoInk,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "S(${currentSector.first},${currentSector.second}) · $zoomPercent%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = EspressoInk
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = LimestonePaperLight.copy(alpha = 0.94f),
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        shadowElevation = 4.dp
+                    ) {
+                        IconButton(
+                            onClick = { showStudioSheet = true },
+                            modifier = Modifier.testTag("local_open_studio_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Person,
+                                contentDescription = stringResource(R.string.action_open_studio),
+                                tint = EspressoInk
                             )
                         }
                     }

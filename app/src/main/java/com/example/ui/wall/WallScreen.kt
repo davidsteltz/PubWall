@@ -406,115 +406,11 @@ fun WallScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left: Live Atlas / Sector Coordinate Pill (+ manual Refresh when Live Wall Sync is paused)
+                // Left: Quota Pill + Undo + Wall Gazer Toggle
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        color = LimestonePaperLight.copy(alpha = 0.94f),
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shadowElevation = 4.dp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { showAtlasSheet = true }
-                            .minimumInteractiveComponentSize()
-                            .testTag("wall_atlas_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            !liveWallOn -> OchreGold
-                                            feedState is WallFeedState.Error -> MaterialTheme.colorScheme.error
-                                            feedState is WallFeedState.Loading -> OchreGold
-                                            else -> SageSync
-                                        }
-                                    )
-                            )
-                            Icon(
-                                imageVector = PubWallIcons.Explore,
-                                contentDescription = stringResource(R.string.action_open_compass),
-                                tint = EspressoInk,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "S(${uiState.currentSector.first},${uiState.currentSector.second}) · $zoomPercent%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = EspressoInk
-                            )
-                        }
-                    }
-
-                    if (!liveWallOn) {
-                        Surface(
-                            color = LimestonePaperLight.copy(alpha = 0.94f),
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f)),
-                            shadowElevation = 4.dp
-                        ) {
-                            IconButton(
-                                onClick = { viewModel.manualRefreshWall() },
-                                enabled = !uiState.isRefreshingWall,
-                                modifier = Modifier.testTag("manual_refresh_wall_button")
-                            ) {
-                                if (uiState.isRefreshingWall) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = TerracottaPrimary
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = PubWallIcons.Sync,
-                                        contentDescription = stringResource(R.string.action_manual_refresh_wall),
-                                        tint = EspressoInk,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Right: Wall Gazer Toggle + Quota Pill + Undo + Artist Studio Button
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // Wall Gazer Read-Only Mode Toggle
-                    Surface(
-                        color = if (uiState.wallGazerMode) SageSync else LimestonePaperLight.copy(alpha = 0.94f),
-                        shape = CircleShape,
-                        border = BorderStroke(
-                            1.dp,
-                            if (uiState.wallGazerMode) SageSync else LimestoneBorder
-                        ),
-                        shadowElevation = 4.dp
-                    ) {
-                        IconButton(
-                            onClick = {
-                                showPigmentDrawer = false
-                                viewModel.toggleWallGazerMode()
-                            },
-                            modifier = Modifier.testTag("wall_gazer_toggle_button")
-                        ) {
-                            Icon(
-                                imageVector = if (uiState.wallGazerMode) PubWallIcons.VisibilityFilled else PubWallIcons.VisibilityOutlined,
-                                contentDescription = stringResource(R.string.gazer_mode_toggle),
-                                tint = if (uiState.wallGazerMode) LimestonePaperLight else EspressoInk
-                            )
-                        }
-                    }
-
                     if (!uiState.wallGazerMode) {
                         // Hourly Quota Ring Pill
                         Surface(
@@ -577,6 +473,110 @@ fun WallScreen(
                                     tint = if (uiState.canUndo) EspressoInk else EspressoInk.copy(alpha = 0.3f)
                                 )
                             }
+                        }
+                    }
+
+                    // Wall Gazer Read-Only Mode Toggle
+                    Surface(
+                        color = if (uiState.wallGazerMode) SageSync else LimestonePaperLight.copy(alpha = 0.94f),
+                        shape = CircleShape,
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.wallGazerMode) SageSync else LimestoneBorder
+                        ),
+                        shadowElevation = 4.dp
+                    ) {
+                        IconButton(
+                            onClick = {
+                                showPigmentDrawer = false
+                                viewModel.toggleWallGazerMode()
+                            },
+                            modifier = Modifier.testTag("wall_gazer_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.wallGazerMode) PubWallIcons.VisibilityFilled else PubWallIcons.VisibilityOutlined,
+                                contentDescription = stringResource(R.string.gazer_mode_toggle),
+                                tint = if (uiState.wallGazerMode) LimestonePaperLight else EspressoInk
+                            )
+                        }
+                    }
+                }
+
+                // Right: Manual Refresh (when paused) + Live Atlas Pill + Artist Studio Button (above Minimap & Map controls)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (!liveWallOn) {
+                        Surface(
+                            color = LimestonePaperLight.copy(alpha = 0.94f),
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f)),
+                            shadowElevation = 4.dp
+                        ) {
+                            IconButton(
+                                onClick = { viewModel.manualRefreshWall() },
+                                enabled = !uiState.isRefreshingWall,
+                                modifier = Modifier.testTag("manual_refresh_wall_button")
+                            ) {
+                                if (uiState.isRefreshingWall) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = TerracottaPrimary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = PubWallIcons.Sync,
+                                        contentDescription = stringResource(R.string.action_manual_refresh_wall),
+                                        tint = EspressoInk,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = LimestonePaperLight.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showAtlasSheet = true }
+                            .minimumInteractiveComponentSize()
+                            .testTag("wall_atlas_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            !liveWallOn -> OchreGold
+                                            feedState is WallFeedState.Error -> MaterialTheme.colorScheme.error
+                                            feedState is WallFeedState.Loading -> OchreGold
+                                            else -> SageSync
+                                        }
+                                    )
+                            )
+                            Icon(
+                                imageVector = PubWallIcons.Explore,
+                                contentDescription = stringResource(R.string.action_open_compass),
+                                tint = EspressoInk,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "S(${uiState.currentSector.first},${uiState.currentSector.second}) · $zoomPercent%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = EspressoInk
+                            )
                         }
                     }
 
