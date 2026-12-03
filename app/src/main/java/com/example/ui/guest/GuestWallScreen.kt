@@ -90,6 +90,8 @@ import com.example.data.PerformanceSettings
 import com.example.data.QuotaClock
 import com.example.data.SavedCorner
 import com.example.data.SectorSummary
+import com.example.data.SpatialStrokeIndex
+import com.example.data.StrokeBlendMode
 import com.example.data.StrokeHitTester
 import com.example.data.StrokePoint
 import com.example.data.StrokeSimplifier
@@ -99,6 +101,7 @@ import com.example.data.WallSectorMath
 import com.example.data.WallStroke
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
+import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
 import com.example.ui.canvas.WallMinimap
 import com.example.ui.sheets.ClearLocalDataConfirmDialog
@@ -175,6 +178,8 @@ fun GuestWallScreen(
     var selectedTool by remember { mutableStateOf(initialTool) }
     var selectedColorArgb by remember { mutableLongStateOf(localState.profile.selectedColor) }
     var strokeWidth by remember { mutableFloatStateOf(initialTool.defaultWidth) }
+    var strokeOpacity by remember { mutableFloatStateOf(initialTool.defaultOpacity) }
+    var selectedBlendMode by remember { mutableStateOf(StrokeBlendMode.NORMAL) }
     var camera by remember {
         mutableStateOf(
             CameraState(
@@ -344,6 +349,7 @@ fun GuestWallScreen(
             publicWallStrokes + localWallStrokes
         }
     }
+    val spatialIndex = remember(displayedWallStrokes) { SpatialStrokeIndex.build(displayedWallStrokes) }
     val currentSector = WallSectorMath.sectorCoord(camera.centerX) to WallSectorMath.sectorCoord(camera.centerY)
     val zoomPercent = (camera.zoom * 100f).roundToInt()
     val isActivelyDrawing = !isGazer && draftPoints.isNotEmpty()
@@ -382,11 +388,18 @@ fun GuestWallScreen(
         }
         selectedTool = tool
         strokeWidth = tool.defaultWidth
+        strokeOpacity = tool.defaultOpacity
         interactionMode = InteractionMode.DRAW
         localState = localStore.updatePreferences(selectedTool = tool)
     }
 
     fun selectAndPersistColor(argb: Long) {
+        if (AtelierPalette.isMasterPigment(argb) &&
+            !AtelierPalette.isMasterPaletteUnlocked(profile.totalStrokes, profile.activeDays)
+        ) {
+            notice = "Master Pigments unlock once all 6 mediums are mastered (85 strokes or 7 active days)."
+            return
+        }
         selectedColorArgb = argb
         interactionMode = InteractionMode.DRAW
         localState = localStore.updatePreferences(selectedColor = argb)
@@ -510,6 +523,9 @@ fun GuestWallScreen(
             selectedTool = selectedTool,
             selectedColorArgb = selectedColorArgb,
             strokeWidth = strokeWidth,
+            strokeOpacity = strokeOpacity,
+            strokeBlendMode = selectedBlendMode,
+            spatialIndex = spatialIndex,
             camera = camera,
             interactionMode = if (isGazer && interactionMode == InteractionMode.DRAW) {
                 InteractionMode.PAN
@@ -522,7 +538,8 @@ fun GuestWallScreen(
                 inspectedStroke = StrokeHitTester.findNearestStroke(
                     strokes = displayedWallStrokes,
                     worldPoint = worldPoint,
-                    toleranceWorld = (26f / camera.zoom).coerceIn(6f, 90f)
+                    toleranceWorld = (26f / camera.zoom).coerceIn(6f, 90f),
+                    spatialIndex = spatialIndex
                 )
             },
             onViewportSizeChanged = { viewportSize = it },
@@ -557,9 +574,10 @@ fun GuestWallScreen(
                         tool = selectedTool,
                         colorArgb = selectedColorArgb,
                         strokeWidth = strokeWidth,
-                        opacity = selectedTool.defaultOpacity,
+                        opacity = strokeOpacity,
                         points = prepared,
-                        seed = draftSeed
+                        seed = draftSeed,
+                        blendMode = selectedBlendMode
                     )
                     val (updated, unlocked) = localStore.recordStroke(created)
                     localState = updated
@@ -1048,7 +1066,7 @@ fun GuestWallScreen(
                     val admireCount = admireCountByStroke[stroke.id] ?: 0
                     val sectorText = WallSectorMath.parseSector(stroke.chunkId)?.let { "S(${it.first},${it.second})" }
                         ?: stroke.chunkId
-                    val sampledPigment = AtelierPalette.pigments.firstOrNull { it.argb == stroke.colorArgb }
+                    val sampledPigment = AtelierPalette.allPigments.firstOrNull { it.argb == stroke.colorArgb }
                     Surface(
                         color = LimestonePaperLight.copy(alpha = 0.97f),
                         shape = RoundedCornerShape(20.dp),
@@ -1317,64 +1335,30 @@ fun GuestWallScreen(
                     enter = slideInVertically { it / 2 } + fadeIn(),
                     exit = slideOutVertically { it / 2 } + fadeOut()
                 ) {
-                    Surface(
-                        color = CharcoalPanel.copy(alpha = 0.96f),
-                        shape = RoundedCornerShape(22.dp),
-                        border = BorderStroke(1.dp, CharcoalPanelElevated),
-                        shadowElevation = 10.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 460.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                AtelierPalette.pigments.forEach { pigment ->
-                                    val selected = selectedColorArgb == pigment.argb
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(pigment.color)
-                                            .border(
-                                                width = if (selected) 3.dp else 1.5.dp,
-                                                color = if (selected) OchreGold else Color.White.copy(alpha = 0.3f),
-                                                shape = CircleShape
-                                            )
-                                            .clickable { selectAndPersistColor(pigment.argb) }
-                                    )
-                                }
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Text(
-                                    text = "TIP ${strokeWidth.roundToInt()}pt",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LimestonePaperLight.copy(alpha = 0.85f)
-                                )
-                                Slider(
-                                    value = strokeWidth,
-                                    onValueChange = { strokeWidth = it },
-                                    valueRange = selectedTool.minWidth..selectedTool.maxWidth,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = OchreGold,
-                                        activeTrackColor = TerracottaPrimary,
-                                        inactiveTrackColor = CharcoalPanelElevated
-                                    ),
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
+                    val masterPigmentsUnlocked = AtelierPalette.isMasterPaletteUnlocked(
+                        profile.totalStrokes,
+                        profile.activeDays
+                    )
+                    PigmentCraftDrawer(
+                        selectedTool = selectedTool,
+                        selectedColorArgb = selectedColorArgb,
+                        strokeWidth = strokeWidth,
+                        strokeOpacity = strokeOpacity,
+                        selectedBlendMode = selectedBlendMode,
+                        masterPigmentsUnlocked = masterPigmentsUnlocked,
+                        isWideScreen = isWideScreen,
+                        onSelectColor = { selectAndPersistColor(it) },
+                        onLockedMasterPigmentTap = {
+                            notice = "Master Pigments unlock once all 6 mediums are mastered (85 strokes or 7 active days)."
+                            showStudioSheet = true
+                        },
+                        onStrokeWidthChange = { strokeWidth = it },
+                        onStrokeOpacityChange = { strokeOpacity = it.coerceIn(0.15f, 1.0f) },
+                        onSelectBlendMode = {
+                            selectedBlendMode = it
+                            interactionMode = InteractionMode.DRAW
                         }
-                    }
+                    )
                 }
 
                 Surface(
@@ -1436,7 +1420,10 @@ fun GuestWallScreen(
                                         modifier = Modifier
                                             .size(18.dp)
                                             .clip(CircleShape)
-                                            .background(AtelierPalette.colorFromArgb(selectedColorArgb))
+                                            .background(
+                                                AtelierPalette.colorFromArgb(selectedColorArgb)
+                                                    .copy(alpha = strokeOpacity.coerceIn(0.28f, 1f))
+                                            )
                                             .border(1.5.dp, LimestonePaperLight, CircleShape)
                                     )
                                     Icon(PubWallIcons.Palette, contentDescription = "Pigment", tint = LimestonePaperLight, modifier = Modifier.size(16.dp))

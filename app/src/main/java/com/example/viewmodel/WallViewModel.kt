@@ -13,6 +13,7 @@ import com.example.data.QuotaClock
 import com.example.data.ReportReason
 import com.example.data.SavedCorner
 import com.example.data.SectorSummary
+import com.example.data.StrokeBlendMode
 import com.example.data.StrokePoint
 import com.example.data.UserProfile
 import com.example.data.WallAdmire
@@ -64,6 +65,8 @@ data class WallUiState(
     val selectedTool: DrawingTool = DrawingTool.GRAPHITE_PENCIL,
     val selectedColorArgb: Long = AtelierPalette.defaultColorArgb,
     val strokeWidth: Float = DrawingTool.GRAPHITE_PENCIL.defaultWidth,
+    val strokeOpacity: Float = DrawingTool.GRAPHITE_PENCIL.defaultOpacity,
+    val selectedBlendMode: StrokeBlendMode = StrokeBlendMode.NORMAL,
     val interactionMode: InteractionMode = InteractionMode.DRAW,
     val wallGazerMode: Boolean = false,
     val camera: CameraState = CameraState(),
@@ -216,6 +219,7 @@ class WallViewModel(
                                 profileLoaded = true,
                                 selectedTool = safeTool,
                                 strokeWidth = safeTool.defaultWidth,
+                                strokeOpacity = safeTool.defaultOpacity,
                                 selectedColorArgb = profile.selectedColor,
                                 camera = if (hasExternalDeepLinkCamera) {
                                     state.camera
@@ -477,7 +481,8 @@ class WallViewModel(
                     strokeWidth = trial.strokeWidth,
                     opacity = trial.opacity,
                     rawPoints = trial.points,
-                    seed = trial.seed
+                    seed = trial.seed,
+                    blendMode = trial.blendMode
                 )
                 if (res.isSuccess) {
                     publishedIds.add(trial.localId)
@@ -519,6 +524,7 @@ class WallViewModel(
             it.copy(
                 selectedTool = tool,
                 strokeWidth = tool.defaultWidth,
+                strokeOpacity = tool.defaultOpacity,
                 interactionMode = InteractionMode.DRAW
             )
         }
@@ -526,6 +532,13 @@ class WallViewModel(
     }
 
     fun selectColor(colorArgb: Long) {
+        val profile = _uiState.value.profile
+        if (AtelierPalette.isMasterPigment(colorArgb) &&
+            !AtelierPalette.isMasterPaletteUnlocked(profile.totalStrokes, profile.activeDays)
+        ) {
+            showNotice("Master Pigments unlock once all 6 mediums are mastered (85 strokes or 7 active days).")
+            return
+        }
         _uiState.update {
             it.copy(
                 selectedColorArgb = colorArgb,
@@ -539,6 +552,21 @@ class WallViewModel(
         val tool = _uiState.value.selectedTool
         _uiState.update {
             it.copy(strokeWidth = width.coerceIn(tool.minWidth, tool.maxWidth))
+        }
+    }
+
+    fun setStrokeOpacity(opacity: Float) {
+        _uiState.update {
+            it.copy(strokeOpacity = opacity.coerceIn(0.15f, 1.0f))
+        }
+    }
+
+    fun selectBlendMode(mode: StrokeBlendMode) {
+        _uiState.update {
+            it.copy(
+                selectedBlendMode = mode,
+                interactionMode = InteractionMode.DRAW
+            )
         }
     }
 
@@ -622,9 +650,10 @@ class WallViewModel(
                 tool = state.selectedTool,
                 colorArgb = state.selectedColorArgb,
                 strokeWidth = state.strokeWidth,
-                opacity = state.selectedTool.defaultOpacity,
+                opacity = state.strokeOpacity,
                 rawPoints = draft,
-                seed = seed
+                seed = seed,
+                blendMode = state.selectedBlendMode
             )
             _uiState.update { it.copy(isSyncingStroke = false) }
             result.onSuccess {

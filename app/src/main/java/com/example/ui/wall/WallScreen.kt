@@ -93,11 +93,13 @@ import com.example.data.LocalDeviceWallStore
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PendingTrialStroke
 import com.example.data.QuotaClock
+import com.example.data.SpatialStrokeIndex
 import com.example.data.StrokeHitTester
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
+import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
 import com.example.ui.canvas.WallMinimap
 import com.example.ui.sheets.ArtistStudioSheet
@@ -223,6 +225,7 @@ fun WallScreen(
         is WallFeedState.Ready -> state.strokes
         else -> emptyList()
     }
+    val spatialIndex = remember(strokes) { SpatialStrokeIndex.build(strokes) }
 
     val animationsOn = uiState.performanceSettings.animationsEnabled
     val liveWallOn = uiState.performanceSettings.liveWallStream
@@ -303,6 +306,9 @@ fun WallScreen(
             selectedTool = uiState.selectedTool,
             selectedColorArgb = uiState.selectedColorArgb,
             strokeWidth = uiState.strokeWidth,
+            strokeOpacity = uiState.strokeOpacity,
+            strokeBlendMode = uiState.selectedBlendMode,
+            spatialIndex = spatialIndex,
             camera = uiState.camera,
             interactionMode = if (uiState.wallGazerMode && uiState.interactionMode == InteractionMode.DRAW) {
                 InteractionMode.PAN
@@ -315,7 +321,8 @@ fun WallScreen(
                 val hit = StrokeHitTester.findNearestStroke(
                     strokes = strokes,
                     worldPoint = worldPoint,
-                    toleranceWorld = (26f / uiState.camera.zoom).coerceIn(6f, 90f)
+                    toleranceWorld = (26f / uiState.camera.zoom).coerceIn(6f, 90f),
+                    spatialIndex = spatialIndex
                 )
                 if (hit == null) {
                     inspectedArtist = null
@@ -1199,77 +1206,33 @@ fun WallScreen(
                     }
                 }
             } else {
-            // Pigment & Stroke Size Popover
+            // Pigment, Opacity & Blending Craft Popover
             AnimatedVisibility(
                 visible = showPigmentDrawer,
                 enter = slideInVertically { it / 2 } + fadeIn(),
                 exit = slideOutVertically { it / 2 } + fadeOut()
             ) {
-                Surface(
-                    color = CharcoalPanel.copy(alpha = 0.96f),
-                    shape = RoundedCornerShape(22.dp),
-                    border = BorderStroke(1.dp, CharcoalPanelElevated),
-                    shadowElevation = 10.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = if (isWideScreen) 560.dp else 460.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        // Curated Pigment Swatches
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AtelierPalette.pigments.forEach { pigment ->
-                                val selected = uiState.selectedColorArgb == pigment.argb
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(pigment.color)
-                                        .border(
-                                            width = if (selected) 3.dp else 1.5.dp,
-                                            color = if (selected) OchreGold else Color.White.copy(alpha = 0.3f),
-                                            shape = CircleShape
-                                        )
-                                        .clickable { viewModel.selectColor(pigment.argb) }
-                                        .testTag("pigment_${pigment.name.lowercase().replace(" ", "_")}")
-                                )
-                            }
-                        }
-
-                        // Tool Width Slider
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = "TIP ${uiState.strokeWidth.roundToInt()}pt",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LimestonePaperLight.copy(alpha = 0.85f)
-                            )
-                            Slider(
-                                value = uiState.strokeWidth,
-                                onValueChange = { viewModel.setStrokeWidth(it) },
-                                valueRange = uiState.selectedTool.minWidth..uiState.selectedTool.maxWidth,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = OchreGold,
-                                    activeTrackColor = TerracottaPrimary,
-                                    inactiveTrackColor = CharcoalPanelElevated
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("stroke_width_slider")
-                            )
-                        }
-                    }
-                }
+                val masterPigmentsUnlocked = AtelierPalette.isMasterPaletteUnlocked(
+                    uiState.profile.totalStrokes,
+                    uiState.profile.activeDays
+                )
+                PigmentCraftDrawer(
+                    selectedTool = uiState.selectedTool,
+                    selectedColorArgb = uiState.selectedColorArgb,
+                    strokeWidth = uiState.strokeWidth,
+                    strokeOpacity = uiState.strokeOpacity,
+                    selectedBlendMode = uiState.selectedBlendMode,
+                    masterPigmentsUnlocked = masterPigmentsUnlocked,
+                    isWideScreen = isWideScreen,
+                    onSelectColor = { viewModel.selectColor(it) },
+                    onLockedMasterPigmentTap = {
+                        viewModel.selectColor(AtelierPalette.masterPigments.first().argb)
+                        showStudioSheet = true
+                    },
+                    onStrokeWidthChange = { viewModel.setStrokeWidth(it) },
+                    onStrokeOpacityChange = { viewModel.setStrokeOpacity(it) },
+                    onSelectBlendMode = { viewModel.selectBlendMode(it) }
+                )
             }
 
             // Main Atelier Dock Bar
@@ -1335,7 +1298,10 @@ fun WallScreen(
                                     modifier = Modifier
                                         .size(18.dp)
                                         .clip(CircleShape)
-                                        .background(AtelierPalette.colorFromArgb(uiState.selectedColorArgb))
+                                        .background(
+                                            AtelierPalette.colorFromArgb(uiState.selectedColorArgb)
+                                                .copy(alpha = uiState.strokeOpacity.coerceIn(0.28f, 1f))
+                                        )
                                         .border(1.5.dp, LimestonePaperLight, CircleShape)
                                 )
                                 Icon(

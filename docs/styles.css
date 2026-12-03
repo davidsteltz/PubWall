@@ -492,7 +492,44 @@ html, body {
   box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+}
+
+.pigment-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pigment-section-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: rgba(251, 248, 242, 0.72);
+}
+
+.pigment-section-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ochre);
+  background: rgba(201, 142, 52, 0.16);
+  border: 1px solid rgba(201, 142, 52, 0.34);
+  border-radius: var(--radius-pill);
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.pigment-section-badge.unlocked {
+  color: #E7C88B;
+  background: rgba(201, 142, 52, 0.24);
+  border-color: rgba(231, 200, 139, 0.45);
+}
+
+.pigment-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.12);
+  margin: 2px 0;
 }
 
 .swatch-row {
@@ -507,13 +544,17 @@ html, body {
 .swatch-row::-webkit-scrollbar { display: none; }
 
 .swatch-btn {
+  position: relative;
   width: 36px;
   height: 36px;
   border-radius: 50%;
   border: 2px solid rgba(255, 255, 255, 0.3);
   flex-shrink: 0;
   cursor: pointer;
-  transition: transform 0.12s ease, border-color 0.12s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
 }
 
 .swatch-btn.selected {
@@ -521,12 +562,32 @@ html, body {
   transform: scale(1.08);
 }
 
+.swatch-btn.locked {
+  opacity: 0.56;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.swatch-btn.locked::after {
+  content: "🔒";
+  font-size: 12px;
+  line-height: 1;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+
 .slider-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  color: rgba(251, 248, 242, 0.88);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.slider-label {
+  min-width: 82px;
   color: rgba(251, 248, 242, 0.85);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.04em;
 }
@@ -535,6 +596,75 @@ html, body {
   flex: 1;
   accent-color: var(--terracotta);
   cursor: pointer;
+}
+
+.blend-section {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.blend-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+
+.blend-chip {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--charcoal-elevated);
+  color: rgba(251, 248, 242, 0.88);
+  border-radius: var(--radius-pill);
+  padding: 6px 11px;
+  min-height: 32px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.blend-chip.selected {
+  background: var(--terracotta);
+  border-color: var(--terracotta);
+  color: #FFFFFF;
+}
+
+.master-pigments-card {
+  border: 1px solid rgba(201, 142, 52, 0.35);
+  background: linear-gradient(135deg, rgba(201, 142, 52, 0.09), rgba(184, 74, 50, 0.05));
+  border-radius: 16px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.master-pigments-card.unlocked {
+  border-color: rgba(66, 104, 89, 0.45);
+  background: linear-gradient(135deg, rgba(66, 104, 89, 0.1), rgba(201, 142, 52, 0.09));
+}
+
+.master-swatch-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.master-swatch-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(35, 29, 25, 0.2);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.master-pigments-card:not(.unlocked) .master-swatch-dot {
+  opacity: 0.62;
 }
 
 .atelier-dock, .gazer-bar {

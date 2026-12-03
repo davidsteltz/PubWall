@@ -87,6 +87,35 @@ export const ATELIER_PIGMENTS = [
   { name: "Chalk White", hex: "#FAF6EE", argb: 0xFFFAF6EE }
 ];
 
+export const MASTER_PIGMENTS = [
+  { name: "Lapis Lazuli", hex: "#1F4E8C", argb: 0xFF1F4E8C },
+  { name: "Vermilion", hex: "#D63E2A", argb: 0xFFD63E2A },
+  { name: "Malachite", hex: "#1E7A56", argb: 0xFF1E7A56 },
+  { name: "Gold Leaf", hex: "#D9A436", argb: 0xFFD9A436 },
+  { name: "Imperial Violet", hex: "#5E3578", argb: 0xFF5E3578 },
+  { name: "Cobalt Teal", hex: "#1D747E", argb: 0xFF1D747E },
+  { name: "Raw Sienna", hex: "#A65E2E", argb: 0xFFA65E2E },
+  { name: "Rose Madder", hex: "#B54263", argb: 0xFFB54263 }
+];
+
+export const ALL_PIGMENTS = [...ATELIER_PIGMENTS, ...MASTER_PIGMENTS];
+
+export const BLEND_MODES = [
+  { id: "normal", displayName: "Normal", compositeOp: "source-over" },
+  { id: "multiply", displayName: "Multiply", compositeOp: "multiply" },
+  { id: "screen", displayName: "Screen", compositeOp: "screen" },
+  { id: "overlay", displayName: "Overlay", compositeOp: "overlay" }
+];
+
+export function blendModeCompositeOp(raw) {
+  switch (String(raw || "normal").toLowerCase()) {
+    case "multiply": return "multiply";
+    case "screen": return "screen";
+    case "overlay": return "overlay";
+    default: return "source-over";
+  }
+}
+
 export function toolById(id) {
   return DRAWING_TOOLS.find((t) => t.id === id) || DRAWING_TOOLS[1];
 }
@@ -101,6 +130,24 @@ export function toolProgress(tool, totalStrokes, activeDays) {
   const sp = tool.requiredStrokes > 0 ? Math.min(1, totalStrokes / tool.requiredStrokes) : 0;
   const dp = tool.requiredDays > 0 ? Math.min(1, activeDays / tool.requiredDays) : 0;
   return Math.max(sp, dp);
+}
+
+export function isMasterPaletteUnlocked(totalStrokes, activeDays) {
+  return DRAWING_TOOLS.every((t) => isToolUnlocked(t, totalStrokes, activeDays));
+}
+
+export function masterPaletteProgress(totalStrokes, activeDays) {
+  if (isMasterPaletteUnlocked(totalStrokes, activeDays)) return 1;
+  const maxStrokes = Math.max(...DRAWING_TOOLS.map((t) => t.requiredStrokes));
+  const maxDays = Math.max(...DRAWING_TOOLS.map((t) => t.requiredDays));
+  const sp = maxStrokes > 0 ? Math.min(1, totalStrokes / maxStrokes) : 0;
+  const dp = maxDays > 0 ? Math.min(1, activeDays / maxDays) : 0;
+  return Math.max(sp, dp);
+}
+
+export function isMasterPigment(argb) {
+  const target = Number(argb);
+  return MASTER_PIGMENTS.some((p) => p.argb === target);
 }
 
 export function argbToRgba(argb, alphaOverride = null) {
@@ -160,6 +207,97 @@ export function parseSector(chunkId) {
   const cx = Number.parseInt(parts[1], 10);
   const cy = Number.parseInt(parts[2], 10);
   return Number.isFinite(cx) && Number.isFinite(cy) ? [cx, cy] : null;
+}
+
+const SMALL_WALL_THRESHOLD = 48;
+const MAX_STROKE_SECTOR_SPAN = 16;
+const MAX_QUERY_SECTORS = 96;
+
+export class SpatialStrokeIndex {
+  constructor(strokes = []) {
+    this.strokes = strokes;
+    this.sectors = new Map();
+    this.oversized = [];
+
+    if (strokes.length <= SMALL_WALL_THRESHOLD) return;
+
+    for (let i = 0; i < strokes.length; i++) {
+      const s = strokes[i];
+      const pad = Math.max(24, Number(s.strokeWidth || 6) * 2);
+      const minSx = sectorCoord((Number(s.minX) || 0) - pad);
+      const maxSx = sectorCoord((Number(s.maxX) || 0) + pad);
+      const minSy = sectorCoord((Number(s.minY) || 0) - pad);
+      const maxSy = sectorCoord((Number(s.maxY) || 0) + pad);
+      const span = (maxSx - minSx + 1) * (maxSy - minSy + 1);
+
+      if (span > MAX_STROKE_SECTOR_SPAN || span <= 0) {
+        this.oversized.push(i);
+      } else {
+        for (let sx = minSx; sx <= maxSx; sx++) {
+          for (let sy = minSy; sy <= maxSy; sy++) {
+            const key = `${sx}_${sy}`;
+            let bucket = this.sectors.get(key);
+            if (!bucket) {
+              bucket = [];
+              this.sectors.set(key, bucket);
+            }
+            bucket.push(i);
+          }
+        }
+      }
+    }
+  }
+
+  queryVisible(worldLeft, worldTop, worldRight, worldBottom) {
+    const total = this.strokes.length;
+    if (total <= SMALL_WALL_THRESHOLD) return this.strokes;
+
+    const minSx = sectorCoord(worldLeft);
+    const maxSx = sectorCoord(worldRight);
+    const minSy = sectorCoord(worldTop);
+    const maxSy = sectorCoord(worldBottom);
+    const sectorCount = (maxSx - minSx + 1) * (maxSy - minSy + 1);
+    if (sectorCount > MAX_QUERY_SECTORS || sectorCount <= 0) {
+      return this.strokes;
+    }
+
+    const visited = new Uint8Array(total);
+    const matchedIndices = [];
+
+    for (let i = 0; i < this.oversized.length; i++) {
+      const idx = this.oversized[i];
+      if (!visited[idx]) {
+        visited[idx] = 1;
+        matchedIndices.push(idx);
+      }
+    }
+
+    for (let sx = minSx; sx <= maxSx; sx++) {
+      for (let sy = minSy; sy <= maxSy; sy++) {
+        const bucket = this.sectors.get(`${sx}_${sy}`);
+        if (!bucket) continue;
+        for (let b = 0; b < bucket.length; b++) {
+          const idx = bucket[b];
+          if (!visited[idx]) {
+            visited[idx] = 1;
+            matchedIndices.push(idx);
+          }
+        }
+      }
+    }
+
+    if (matchedIndices.length === 0) return [];
+    matchedIndices.sort((a, b) => a - b);
+    const out = new Array(matchedIndices.length);
+    for (let i = 0; i < matchedIndices.length; i++) {
+      out[i] = this.strokes[matchedIndices[i]];
+    }
+    return out;
+  }
+
+  queryPoint(wx, wy, pad) {
+    return this.queryVisible(wx - pad, wy - pad, wx + pad, wy + pad);
+  }
 }
 
 function seededRand(seed) {
@@ -254,33 +392,51 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
   const pad = Math.max(24, stroke.strokeWidth * zoom * 1.5);
   if (maxSx < -pad || minSx > w + pad || maxSy < -pad || minSy > h + pad) return;
 
-  const pts = new Array(count);
+  // Zoom-adaptive LOD decimation in screen space while preserving endpoints
+  const lodMinDistSq = zoom < 0.35 ? 2.8 * 2.8 : zoom < 0.65 ? 1.6 * 1.6 : 0;
+  const pts = [];
+  let lastX = 0;
+  let lastY = 0;
   for (let i = 0; i < count; i++) {
-    pts[i] = [
-      halfW + (xs[i] - camera.centerX) * zoom,
-      halfH + (ys[i] - camera.centerY) * zoom
-    ];
+    const sx = halfW + (xs[i] - camera.centerX) * zoom;
+    const sy = halfH + (ys[i] - camera.centerY) * zoom;
+    if (i === 0 || i === count - 1 || lodMinDistSq === 0) {
+      pts.push([sx, sy]);
+      lastX = sx;
+      lastY = sy;
+    } else {
+      const dx = sx - lastX;
+      const dy = sy - lastY;
+      if (dx * dx + dy * dy >= lodMinDistSq) {
+        pts.push([sx, sy]);
+        lastX = sx;
+        lastY = sy;
+      }
+    }
   }
+  const ptCount = pts.length;
+  if (ptCount === 0) return;
 
   const sw = Math.max(minStrokePx, stroke.strokeWidth * zoom);
-  const opacity = Number(stroke.opacity) || 0.85;
+  const opacity = Math.max(0.1, Math.min(1, Number(stroke.opacity) || 0.85));
   const toolId = stroke.toolId || "graphite_pencil";
   const rand = seededRand(stroke.seed || 7);
 
   ctx.save();
+  ctx.globalCompositeOperation = blendModeCompositeOp(stroke.blendMode);
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
   const tracePath = (dx = 0, dy = 0) => {
     ctx.beginPath();
     ctx.moveTo(pts[0][0] + dx, pts[0][1] + dy);
-    for (let i = 1; i < count; i++) {
+    for (let i = 1; i < ptCount; i++) {
       ctx.lineTo(pts[i][0] + dx, pts[i][1] + dy);
     }
   };
 
-  if (!richSurfaceGrain) {
-    // Lightweight single-pass rendering when Paper & Brush Grain is off
+  if (!richSurfaceGrain || zoom < 0.32) {
+    // Lightweight single-pass rendering when Paper & Brush Grain is off or zoomed far out
     if (toolId === "felt_marker") ctx.lineCap = "square";
     tracePath(0, 0);
     ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
@@ -324,8 +480,8 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
 
     // Powdery stipple dust along path
     ctx.fillStyle = argbToRgba(stroke.colorArgb, opacity * 0.45);
-    const step = Math.max(1, Math.floor(count / 45));
-    for (let i = 0; i < count; i += step) {
+    const step = Math.max(1, Math.floor(ptCount / 45));
+    for (let i = 0; i < ptCount; i += step) {
       for (let d = 0; d < 3; d++) {
         const rx = pts[i][0] + (rand() - 0.5) * sw * 1.35;
         const ry = pts[i][1] + (rand() - 0.5) * sw * 1.35;
@@ -344,11 +500,11 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
   } else if (toolId === "sumi_brush") {
     // Velocity-tapered ink segments
     ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
-    for (let i = 0; i < count - 1; i++) {
+    for (let i = 0; i < ptCount - 1; i++) {
       const dx = pts[i + 1][0] - pts[i][0];
       const dy = pts[i + 1][1] - pts[i][1];
       const dist = Math.hypot(dx, dy);
-      const t = i / Math.max(1, count - 1);
+      const t = i / Math.max(1, ptCount - 1);
       const endTaper = Math.sin(Math.min(1, t * 4) * Math.PI * 0.5) * Math.sin(Math.min(1, (1 - t) * 4) * Math.PI * 0.5);
       const speedFactor = Math.max(0.35, 1.15 - dist / (sw * 3.5 + 14));
       ctx.lineWidth = Math.max(1.2, sw * speedFactor * (0.35 + 0.75 * endTaper));
@@ -399,12 +555,13 @@ export function drawHighlightHalo(ctx, strokes, highlightedUserId, w, h, camera)
   ctx.restore();
 }
 
-export function findNearestStroke(strokes, worldX, worldY, toleranceWorld) {
+export function findNearestStroke(strokes, worldX, worldY, toleranceWorld, spatialIndex = null) {
+  const candidates = spatialIndex ? spatialIndex.queryPoint(worldX, worldY, toleranceWorld + 32) : strokes;
   let best = null;
   let bestDistSq = Infinity;
 
-  for (let idx = strokes.length - 1; idx >= 0; idx--) {
-    const s = strokes[idx];
+  for (let idx = candidates.length - 1; idx >= 0; idx--) {
+    const s = candidates[idx];
     const count = Math.min(s.pointsX.length, s.pointsY.length);
     if (count === 0) continue;
     const pad = toleranceWorld + (s.strokeWidth || 4) * 0.55;

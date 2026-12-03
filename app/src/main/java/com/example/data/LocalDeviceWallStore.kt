@@ -388,6 +388,7 @@ class LocalDeviceWallStore(context: Context) {
                 obj.put("color", s.colorArgb)
                 obj.put("width", s.strokeWidth.toDouble())
                 obj.put("opacity", s.opacity.toDouble())
+                obj.put("blend", s.blendMode.id)
                 obj.put("seed", s.seed)
                 val xs = JSONArray()
                 val ys = JSONArray()
@@ -414,6 +415,7 @@ class LocalDeviceWallStore(context: Context) {
                     val color = obj.optLong("color", AtelierPalette.defaultColorArgb)
                     val width = obj.optDouble("width", tool.defaultWidth.toDouble()).toFloat()
                     val opacity = obj.optDouble("opacity", tool.defaultOpacity.toDouble()).toFloat()
+                    val blendMode = StrokeBlendMode.fromId(obj.optString("blend", StrokeBlendMode.NORMAL.id))
                     val seed = obj.optLong("seed", 0L)
                     val xs = obj.optJSONArray("xs") ?: continue
                     val ys = obj.optJSONArray("ys") ?: continue
@@ -431,7 +433,8 @@ class LocalDeviceWallStore(context: Context) {
                             strokeWidth = width,
                             opacity = opacity,
                             points = points,
-                            seed = seed
+                            seed = seed,
+                            blendMode = blendMode
                         )
                     )
                 }

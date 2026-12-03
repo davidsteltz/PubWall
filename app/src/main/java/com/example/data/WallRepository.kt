@@ -80,7 +80,7 @@ class WallRepository(
         emitAll(
             db.collection("wall_strokes")
                 .whereEqualTo("visibility", "public")
-                .limit(600L)
+                .limit(1200L)
                 .snapshots()
                 .map { snapshot ->
                     val rawGoogleName = auth.currentUser?.displayName
@@ -117,7 +117,7 @@ class WallRepository(
     fun observePublicWallStrokesReadOnly(): Flow<List<WallStroke>> =
         db.collection("wall_strokes")
             .whereEqualTo("visibility", "public")
-            .limit(600L)
+            .limit(1200L)
             .snapshots()
             .map { snapshot ->
                 snapshot.toObjects(
@@ -141,7 +141,7 @@ class WallRepository(
      */
     suspend fun fetchPublicWallStrokesOnce(
         forUserId: String? = null,
-        limitCount: Long = 350L
+        limitCount: Long = 450L
     ): Result<List<WallStroke>> {
         val path = "wall_strokes"
         return try {
@@ -417,7 +417,8 @@ class WallRepository(
         strokeWidth: Float,
         opacity: Float,
         rawPoints: List<StrokePoint>,
-        seed: Long
+        seed: Long,
+        blendMode: StrokeBlendMode = StrokeBlendMode.NORMAL
     ): Result<String> {
         var logPath = "wall_strokes"
         return try {
@@ -477,6 +478,7 @@ class WallRepository(
                 "colorArgb" to colorArgb,
                 "strokeWidth" to strokeWidth.toDouble().coerceIn(1.0, 28.0),
                 "opacity" to opacity.toDouble().coerceIn(0.1, 1.0),
+                "blendMode" to blendMode.id,
                 "seed" to seed,
                 "chunkId" to chunkId,
                 "pointsX" to pointsX,

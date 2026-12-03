@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./favicon.png?v=2" />
   <link rel="shortcut icon" type="image/png" href="./favicon.png?v=2" />
   <link rel="apple-touch-icon" href="./icon-512.png" />
-  <link rel="stylesheet" href="./styles.css?v=12" />
+  <link rel="stylesheet" href="./styles.css?v=13" />
 </head>
 <body>
   <canvas id="wall-canvas" aria-label="PubWall infinite drawing canvas"></canvas>
@@ -106,10 +106,27 @@
     <div id="inspector-card" class="inspector-card hidden"></div>
 
     <div id="pigment-drawer" class="pigment-drawer hidden">
+      <div class="pigment-section-header">
+        <span class="pigment-section-label">STUDIO PIGMENTS</span>
+      </div>
       <div id="swatch-row" class="swatch-row"></div>
+      <div class="pigment-section-header">
+        <span class="pigment-section-label">MASTER PIGMENTS</span>
+        <span id="master-pigment-meta" class="pigment-section-badge">Unlock all 6 tools</span>
+      </div>
+      <div id="master-swatch-row" class="swatch-row"></div>
+      <div class="pigment-divider"></div>
       <div class="slider-row">
-        <span id="tip-label">TIP 4pt</span>
+        <span id="tip-label" class="slider-label">TIP 4pt</span>
         <input id="tip-slider" type="range" min="1.8" max="10" step="0.2" value="4.2" aria-label="Brush tip size" />
+      </div>
+      <div class="slider-row">
+        <span id="opacity-label" class="slider-label">OPACITY 78%</span>
+        <input id="opacity-slider" type="range" min="0.15" max="1" step="0.01" value="0.78" aria-label="Stroke opacity" />
+      </div>
+      <div class="blend-section">
+        <span class="slider-label">BLEND</span>
+        <div id="blend-row" class="blend-row" role="radiogroup" aria-label="Stroke blend mode"></div>
       </div>
     </div>
 
@@ -139,6 +156,6 @@
 
   <div id="modal-root"></div>
 
-  <script type="module" src="./app.js?v=12"></script>
+  <script type="module" src="./app.js?v=13"></script>
 </body>
 </html>

@@ -1,9 +1,13 @@
-import { CloudWallBridge } from "./cloud-sync.js?v=12";
-import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=12";
+import { CloudWallBridge } from "./cloud-sync.js?v=13";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=13";
 import {
+  ALL_PIGMENTS,
   ATELIER_PIGMENTS,
+  BLEND_MODES,
   DRAWING_TOOLS,
+  MASTER_PIGMENTS,
   MAX_STROKES_PER_HOUR,
+  SpatialStrokeIndex,
   WALL_SECTOR_SIZE,
   argbToRgba,
   chunkIdFor,
@@ -13,13 +17,16 @@ import {
   drawMinimap,
   drawStrokeTactile,
   findNearestStroke,
+  isMasterPaletteUnlocked,
+  isMasterPigment,
   isToolUnlocked,
+  masterPaletteProgress,
   parseSector,
   sanitizeCustomArtistName,
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=12";
+} from "./renderer.js?v=13";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -229,6 +236,8 @@ const state = {
   selectedTool: toolById(localStore.profile.selectedTool),
   selectedColor: localStore.profile.selectedColor,
   strokeWidth: toolById(localStore.profile.selectedTool).defaultWidth,
+  strokeOpacity: toolById(localStore.profile.selectedTool).defaultOpacity,
+  selectedBlendMode: "normal",
   camera: urlSpot ? { ...urlSpot } : {
     centerX: localStore.profile.lastViewportX,
     centerY: localStore.profile.lastViewportY,
@@ -336,6 +345,10 @@ function applyPerformanceSettings(next) {
 if (!isToolUnlocked(state.selectedTool, localStore.profile.totalStrokes, localStore.profile.activeDays)) {
   state.selectedTool = toolById("graphite_pencil");
   state.strokeWidth = state.selectedTool.defaultWidth;
+  state.strokeOpacity = state.selectedTool.defaultOpacity;
+}
+if (isMasterPigment(state.selectedColor) && !isMasterPaletteUnlocked(localStore.profile.totalStrokes, localStore.profile.activeDays)) {
+  state.selectedColor = ATELIER_PIGMENTS[0].argb;
 }
 
 function activeProfile() {
@@ -353,6 +366,26 @@ function activeStrokes() {
   const publishedSet = new Set(localStore.publishedIds || []);
   const pendingLocal = localStore.strokes.filter((s) => !publishedSet.has(s.id));
   return state.cloudStrokes.length ? [...state.cloudStrokes, ...pendingLocal] : localStore.strokes;
+}
+
+let spatialIndexCache = { len: -1, firstId: "", lastId: "", midId: "", index: null };
+function getSpatialIndex(strokes) {
+  const len = strokes.length;
+  const firstId = len > 0 ? strokes[0].id : "";
+  const lastId = len > 0 ? strokes[len - 1].id : "";
+  const midId = len > 2 ? strokes[len >> 1].id : "";
+  if (
+    spatialIndexCache.index &&
+    spatialIndexCache.len === len &&
+    spatialIndexCache.firstId === firstId &&
+    spatialIndexCache.lastId === lastId &&
+    spatialIndexCache.midId === midId
+  ) {
+    return spatialIndexCache.index;
+  }
+  const idx = new SpatialStrokeIndex(strokes);
+  spatialIndexCache = { len, firstId, lastId, midId, index: idx };
+  return idx;
 }
 
 function effectiveStrokesThisHour() {
@@ -401,8 +434,13 @@ const elNavTipCard = document.getElementById("nav-tip-card");
 const elInspector = document.getElementById("inspector-card");
 const elPigmentDrawer = document.getElementById("pigment-drawer");
 const elSwatchRow = document.getElementById("swatch-row");
+const elMasterSwatchRow = document.getElementById("master-swatch-row");
+const elMasterPigmentMeta = document.getElementById("master-pigment-meta");
 const elTipSlider = document.getElementById("tip-slider");
 const elTipLabel = document.getElementById("tip-label");
+const elOpacitySlider = document.getElementById("opacity-slider");
+const elOpacityLabel = document.getElementById("opacity-label");
+const elBlendRow = document.getElementById("blend-row");
 const elDock = document.getElementById("atelier-dock");
 const elGazerBar = document.getElementById("gazer-bar");
 const elToolRow = document.getElementById("tool-row");
@@ -433,12 +471,23 @@ function renderCanvas() {
   const richGrain = perfSettings().richSurfaceGrain;
   drawInfiniteWallSurface(ctx, viewW, viewH, state.camera, richGrain);
   const strokes = activeStrokes();
+  const spatialIndex = getSpatialIndex(strokes);
+
+  const halfWorldW = (viewW * 0.5) / state.camera.zoom;
+  const halfWorldH = (viewH * 0.5) / state.camera.zoom;
+  const worldPad = Math.max(48, 36 / state.camera.zoom);
+  const visibleStrokes = spatialIndex.queryVisible(
+    state.camera.centerX - halfWorldW - worldPad,
+    state.camera.centerY - halfWorldH - worldPad,
+    state.camera.centerX + halfWorldW + worldPad,
+    state.camera.centerY + halfWorldH + worldPad
+  );
 
   if (state.inspectedArtist) {
-    drawHighlightHalo(ctx, strokes, state.inspectedArtist.userId, viewW, viewH, state.camera);
+    drawHighlightHalo(ctx, visibleStrokes, state.inspectedArtist.userId, viewW, viewH, state.camera);
   }
 
-  for (const s of strokes) {
+  for (const s of visibleStrokes) {
     drawStrokeTactile(ctx, s, viewW, viewH, state.camera, 1.2, richGrain);
   }
 
@@ -451,7 +500,8 @@ function renderCanvas() {
         toolId: state.selectedTool.id,
         colorArgb: state.selectedColor,
         strokeWidth: state.strokeWidth,
-        opacity: state.selectedTool.defaultOpacity,
+        opacity: state.strokeOpacity,
+        blendMode: state.selectedBlendMode,
         seed: state.draftSeed,
         pointsX: xs,
         pointsY: ys,
@@ -773,7 +823,8 @@ async function finishDraftStroke() {
     toolId: state.selectedTool.id,
     colorArgb: state.selectedColor,
     strokeWidth: state.strokeWidth,
-    opacity: state.selectedTool.defaultOpacity,
+    opacity: Math.max(0.15, Math.min(1, Number(state.strokeOpacity) || state.selectedTool.defaultOpacity)),
+    blendMode: state.selectedBlendMode || "normal",
     seed,
     pointsX: xs,
     pointsY: ys,
@@ -1136,7 +1187,13 @@ if (window.PointerEvent) {
         // Tap-to-inspect drawing artist
         const wPt = screenToWorld(singleStartPos.x, singleStartPos.y);
         const strokes = activeStrokes();
-        const hit = findNearestStroke(strokes, wPt.x, wPt.y, Math.max(8, Math.min(85, 26 / state.camera.zoom)));
+        const hit = findNearestStroke(
+          strokes,
+          wPt.x,
+          wPt.y,
+          Math.max(8, Math.min(85, 26 / state.camera.zoom)),
+          getSpatialIndex(strokes)
+        );
         if (!hit) {
           state.inspectedArtist = null;
           state.inspectedStroke = null;
@@ -1655,10 +1712,10 @@ function renderHUD() {
     if (pickBtn && hitStroke) {
       pickBtn.onclick = () => {
         const argb = Number(hitStroke.colorArgb);
-        selectColor(argb);
+        if (!selectColor(argb)) return;
         state.inspectedArtist = null;
         state.inspectedStroke = null;
-        const matched = ATELIER_PIGMENTS.find((p) => p.argb === argb);
+        const matched = ALL_PIGMENTS.find((p) => p.argb === argb);
         showNotice(matched ? `Picked ${matched.name} pigment` : "Picked color from wall");
         renderCanvas();
       };
@@ -1682,27 +1739,58 @@ function renderHUD() {
   elDock.classList.toggle("hidden", state.wallGazer);
   elPigmentDrawer.classList.toggle("hidden", state.wallGazer || !state.showPigments);
   elPigmentToggle.classList.toggle("open", state.showPigments);
-  elPigmentDot.style.background = argbToRgba(state.selectedColor, 1);
+  elPigmentDot.style.background = argbToRgba(state.selectedColor, state.strokeOpacity);
 
   // Mode buttons
   document.querySelectorAll("[data-mode]").forEach((btn) => {
     btn.classList.toggle("selected", btn.dataset.mode === state.mode);
   });
 
-  // Tip slider bounds
+  // Tip & Opacity slider bounds
   elTipSlider.min = String(state.selectedTool.minWidth);
   elTipSlider.max = String(state.selectedTool.maxWidth);
   elTipSlider.step = "0.2";
   elTipSlider.value = String(state.strokeWidth);
   elTipLabel.textContent = `TIP ${Math.round(state.strokeWidth)}pt`;
 
-  // Pigment swatches
+  if (elOpacitySlider && elOpacityLabel) {
+    elOpacitySlider.value = String(state.strokeOpacity);
+    elOpacityLabel.textContent = `OPACITY ${Math.round(state.strokeOpacity * 100)}%`;
+  }
+
+  // Studio Pigment swatches
   elSwatchRow.innerHTML = ATELIER_PIGMENTS.map(
     (p) => `<button class="swatch-btn ${p.argb === state.selectedColor ? "selected" : ""}" style="background:${p.hex}" data-color="${p.argb}" title="${p.name}" aria-label="${p.name}"></button>`
   ).join("");
   elSwatchRow.querySelectorAll(".swatch-btn").forEach((btn) => {
     btn.onclick = () => selectColor(Number(btn.dataset.color));
   });
+
+  // Master Pigment swatches (unlocked once all 6 drawing tools are unlocked)
+  const masterUnlocked = isMasterPaletteUnlocked(profile.totalStrokes, profile.activeDays);
+  const masterProgPct = Math.round(masterPaletteProgress(profile.totalStrokes, profile.activeDays) * 100);
+  if (elMasterPigmentMeta) {
+    elMasterPigmentMeta.textContent = masterUnlocked ? "Unlocked" : `${masterProgPct}% · Unlock all 6 tools`;
+    elMasterPigmentMeta.classList.toggle("unlocked", masterUnlocked);
+  }
+  if (elMasterSwatchRow) {
+    elMasterSwatchRow.innerHTML = MASTER_PIGMENTS.map(
+      (p) => `<button class="swatch-btn ${p.argb === state.selectedColor ? "selected" : ""} ${masterUnlocked ? "" : "locked"}" style="background:${p.hex}" data-color="${p.argb}" title="${masterUnlocked ? p.name : `${p.name} (Locked — unlock all 6 tools)`}" aria-label="${masterUnlocked ? p.name : `${p.name} locked`}"></button>`
+    ).join("");
+    elMasterSwatchRow.querySelectorAll(".swatch-btn").forEach((btn) => {
+      btn.onclick = () => selectColor(Number(btn.dataset.color));
+    });
+  }
+
+  // Blend mode chips
+  if (elBlendRow) {
+    elBlendRow.innerHTML = BLEND_MODES.map(
+      (m) => `<button class="blend-chip ${state.selectedBlendMode === m.id ? "selected" : ""}" data-blend="${m.id}" role="radio" aria-checked="${state.selectedBlendMode === m.id ? "true" : "false"}">${m.displayName}</button>`
+    ).join("");
+    elBlendRow.querySelectorAll(".blend-chip").forEach((btn) => {
+      btn.onclick = () => selectBlendMode(btn.dataset.blend);
+    });
+  }
 
   // Tool chips
   elToolRow.innerHTML = DRAWING_TOOLS.map((tool) => {
@@ -1725,6 +1813,7 @@ function selectTool(tool) {
   }
   state.selectedTool = tool;
   state.strokeWidth = tool.defaultWidth;
+  state.strokeOpacity = tool.defaultOpacity;
   state.mode = "draw";
   if (state.user && state.cloudProfile) {
     cloud.syncPreferences(state.user.uid, { selectedTool: tool.id }).catch(() => {});
@@ -1736,6 +1825,11 @@ function selectTool(tool) {
 }
 
 function selectColor(argb) {
+  const p = activeProfile();
+  if (isMasterPigment(argb) && !isMasterPaletteUnlocked(p.totalStrokes, p.activeDays)) {
+    showNotice("Unlock all 6 drawing tools (85 strokes or 7 active days) to use Master Pigments.");
+    return false;
+  }
   state.selectedColor = argb;
   state.mode = "draw";
   if (state.user && state.cloudProfile) {
@@ -1744,6 +1838,14 @@ function selectColor(argb) {
     localStore.profile.selectedColor = argb;
     saveLocalStore(localStore);
   }
+  renderHUD();
+  return true;
+}
+
+function selectBlendMode(modeId) {
+  const valid = BLEND_MODES.some((m) => m.id === modeId) ? modeId : "normal";
+  state.selectedBlendMode = valid;
+  state.mode = "draw";
   renderHUD();
 }
 
@@ -2361,6 +2463,26 @@ function renderModal() {
         </div>
       </div>
 
+      ${(() => {
+        const masterUnlocked = isMasterPaletteUnlocked(profile.totalStrokes, profile.activeDays);
+        const masterProg = Math.round(masterPaletteProgress(profile.totalStrokes, profile.activeDays) * 100);
+        return `
+          <div class="master-pigments-card ${masterUnlocked ? "unlocked" : ""}">
+            <div class="medium-top">
+              <div>
+                <div class="medium-name">${masterUnlocked ? "✨ " : "🔒 "}Master Pigments ${masterUnlocked ? '<span class="badge ochre" style="margin-left:4px;">UNLOCKED</span>' : ""}</div>
+                <div class="medium-desc">${masterUnlocked ? "8 rare mineral pigments are now ready in your palette drawer." : "Unlock all 6 drawing tools (85 strokes or 7 active days) to claim 8 rare mineral pigments."}</div>
+              </div>
+              <span style="font-size:13px;font-weight:700;color:${masterUnlocked ? "var(--sage)" : "var(--muted)"}">${masterUnlocked ? "✓" : `${masterProg}%`}</span>
+            </div>
+            <div class="master-swatch-strip">
+              ${MASTER_PIGMENTS.map((p) => `<span class="master-swatch-dot" style="background:${p.hex}" title="${escapeHtml(p.name)}"></span>`).join("")}
+            </div>
+            ${!masterUnlocked ? `<div class="progress-track"><div class="progress-fill" style="width:${masterProg}%"></div></div>` : ""}
+          </div>
+        `;
+      })()}
+
       <div class="divider"></div>
       <div style="display:flex;flex-direction:column;gap:8px;">
         <button class="btn full" id="btn-open-archive">Wall Archive · 4K Snapshots</button>
@@ -2962,6 +3084,8 @@ function renderModal() {
       state.selectedTool = toolById("graphite_pencil");
       state.selectedColor = ATELIER_PIGMENTS[0].argb;
       state.strokeWidth = state.selectedTool.defaultWidth;
+      state.strokeOpacity = state.selectedTool.defaultOpacity;
+      state.selectedBlendMode = "normal";
       state.camera = { centerX: 0, centerY: 0, zoom: 1 };
       state.inspectedArtist = null;
       state.inspectedStroke = null;
@@ -3118,8 +3242,14 @@ async function initOptionalFirebase() {
           if (!hydrated) {
             hydrated = true;
             state.selectedTool = toolById(profile.selectedTool);
-            state.selectedColor = Number(profile.selectedColor || ATELIER_PIGMENTS[0].argb);
+            const hydratedColor = Number(profile.selectedColor || ATELIER_PIGMENTS[0].argb);
+            state.selectedColor =
+              isMasterPigment(hydratedColor) && !isMasterPaletteUnlocked(Number(profile.totalStrokes || 0), Number(profile.activeDays || 0))
+                ? ATELIER_PIGMENTS[0].argb
+                : hydratedColor;
             state.strokeWidth = state.selectedTool.defaultWidth;
+            state.strokeOpacity = state.selectedTool.defaultOpacity;
+            state.selectedBlendMode = "normal";
             if (!state.hasUrlSpot) {
               state.camera = {
                 centerX: Number(profile.lastViewportX || 0),
@@ -3240,6 +3370,13 @@ elTipSlider.oninput = (e) => {
   state.strokeWidth = Number(e.target.value);
   elTipLabel.textContent = `TIP ${Math.round(state.strokeWidth)}pt`;
 };
+if (elOpacitySlider && elOpacityLabel) {
+  elOpacitySlider.oninput = (e) => {
+    state.strokeOpacity = Math.max(0.15, Math.min(1, Number(e.target.value)));
+    elOpacityLabel.textContent = `OPACITY ${Math.round(state.strokeOpacity * 100)}%`;
+    elPigmentDot.style.background = argbToRgba(state.selectedColor, state.strokeOpacity);
+  };
+}
 document.querySelectorAll("[data-mode]").forEach((btn) => {
   btn.onclick = () => {
     const nextMode = btn.dataset.mode;

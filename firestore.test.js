@@ -574,4 +574,75 @@ test("Users can admire other artists' strokes once, read public counts, and un-a
   );
 });
 
+// 8. Blend Modes, Opacity Bounds, Master Pigments & Scalable Public Wall Limit
+test("Wall strokes accept optional valid blendMode and opacity bounds, reject invalid blendMode, and support scaled wall fetch limit", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(validProfilePayload(ALICE_UID))
+  );
+
+  // Valid blendMode + Master Pigment ARGB + custom opacity succeed
+  const validModes = ["normal", "multiply", "screen", "overlay"];
+  for (let i = 0; i < validModes.length; i++) {
+    const mode = validModes[i];
+    const batch = aliceDb.batch();
+    batch.set(
+      aliceDb.collection("wall_strokes").doc(`blend_stroke_${mode}`),
+      validStrokePayload(ALICE_UID, {
+        colorArgb: 4280241804, // Lapis Lazuli Master Pigment
+        opacity: 0.35 + i * 0.2,
+        blendMode: mode,
+      })
+    );
+    batch.update(aliceDb.collection("users").doc(ALICE_UID), {
+      totalStrokes: i + 1,
+      activeDays: 1,
+      currentStreak: 1,
+      longestStreak: 1,
+      lastActiveDay: "2026-12-03",
+      hourBucket: 498000,
+      strokesThisHour: i + 1,
+      updatedAt: new Date(Date.now() - 300),
+    });
+    await assertSucceeds(batch.commit());
+  }
+
+  // Invalid blendMode MUST FAIL
+  const badBlendBatch = aliceDb.batch();
+  badBlendBatch.set(
+    aliceDb.collection("wall_strokes").doc("blend_stroke_invalid"),
+    validStrokePayload(ALICE_UID, { blendMode: "xor" })
+  );
+  badBlendBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    totalStrokes: 5,
+    strokesThisHour: 5,
+    updatedAt: new Date(Date.now() - 200),
+  });
+  await assertFails(badBlendBatch.commit());
+
+  // Out-of-range opacity MUST FAIL
+  const badOpacityBatch = aliceDb.batch();
+  badOpacityBatch.set(
+    aliceDb.collection("wall_strokes").doc("opacity_too_low"),
+    validStrokePayload(ALICE_UID, { opacity: 0.05, blendMode: "multiply" })
+  );
+  badOpacityBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    totalStrokes: 5,
+    strokesThisHour: 5,
+    updatedAt: new Date(Date.now() - 200),
+  });
+  await assertFails(badOpacityBatch.commit());
+
+  // Scaled live wall stream limit (1200) succeeds for both authenticated and Wall Gazer users
+  await assertSucceeds(
+    aliceDb.collection("wall_strokes").where("visibility", "==", "public").limit(1200).get()
+  );
+  await assertSucceeds(
+    unauthDb.collection("wall_strokes").where("visibility", "==", "public").limit(1200).get()
+  );
+});
+
+
 

@@ -59,6 +59,7 @@ data class WallStroke(
     val colorArgb: Long = AtelierPalette.defaultColorArgb,
     val strokeWidth: Double = 4.0,
     val opacity: Double = 0.8,
+    val blendMode: String = StrokeBlendMode.NORMAL.id,
     val seed: Long = 0L,
     val chunkId: String = "c_0_0",
     val pointsX: List<Double> = emptyList(),
@@ -70,6 +71,7 @@ data class WallStroke(
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
     val tool: DrawingTool get() = DrawingTool.fromId(toolId)
+    val strokeBlendMode: StrokeBlendMode get() = StrokeBlendMode.fromId(blendMode)
 }
 
 const val MAX_TRIAL_STROKES = 15
@@ -86,7 +88,8 @@ data class PendingTrialStroke(
     val strokeWidth: Float,
     val opacity: Float,
     val points: List<StrokePoint>,
-    val seed: Long
+    val seed: Long,
+    val blendMode: StrokeBlendMode = StrokeBlendMode.NORMAL
 ) {
     fun toLocalWallStroke(): WallStroke {
         val xs = points.map { it.x.toDouble() }
@@ -105,6 +108,7 @@ data class PendingTrialStroke(
             colorArgb = colorArgb,
             strokeWidth = strokeWidth.toDouble(),
             opacity = opacity.toDouble(),
+            blendMode = blendMode.id,
             seed = seed,
             chunkId = WallSectorMath.chunkIdFor(first.x, first.y),
             pointsX = xs,
@@ -222,20 +226,131 @@ object ArtistNameFormatter {
     }
 }
 
+/**
+ * Spatial sector hash grid partitioning wall strokes by 1200-unit sectors so rendering and
+ * hit-testing stay O(visible sectors) as the infinite wall fills up to thousands of strokes.
+ */
+class SpatialStrokeIndex private constructor(
+    private val strokes: List<WallStroke>,
+    private val buckets: Map<Long, List<Int>>,
+    private val oversizedIndices: List<Int>
+) {
+    val totalStrokeCount: Int get() = strokes.size
+    val activeSectorCount: Int get() = buckets.size
+
+    fun queryVisible(
+        worldLeft: Float,
+        worldTop: Float,
+        worldRight: Float,
+        worldBottom: Float
+    ): List<WallStroke> {
+        if (strokes.isEmpty()) return emptyList()
+        if (strokes.size <= SMALL_WALL_THRESHOLD) return strokes
+
+        val minCx = WallSectorMath.sectorCoord(worldLeft)
+        val maxCx = WallSectorMath.sectorCoord(worldRight)
+        val minCy = WallSectorMath.sectorCoord(worldTop)
+        val maxCy = WallSectorMath.sectorCoord(worldBottom)
+
+        // If zoomed extremely far out across dozens of sectors, iterating strokes directly is faster
+        val spanCount = (maxCx.toLong() - minCx.toLong() + 1L) * (maxCy.toLong() - minCy.toLong() + 1L)
+        if (spanCount > MAX_QUERY_SECTORS || spanCount <= 0L) {
+            return strokes
+        }
+
+        val collected = ArrayList<Int>(128)
+        val seen = HashSet<Int>(128)
+        for (idx in oversizedIndices) {
+            if (seen.add(idx)) collected.add(idx)
+        }
+        for (cx in minCx..maxCx) {
+            for (cy in minCy..maxCy) {
+                val bucket = buckets[packSectorKey(cx, cy)] ?: continue
+                for (idx in bucket) {
+                    if (seen.add(idx)) collected.add(idx)
+                }
+            }
+        }
+        if (collected.isEmpty()) return emptyList()
+        collected.sort()
+        val result = ArrayList<WallStroke>(collected.size)
+        for (idx in collected) {
+            result.add(strokes[idx])
+        }
+        return result
+    }
+
+    fun queryPoint(worldX: Float, worldY: Float, padWorld: Float): List<WallStroke> {
+        return queryVisible(
+            worldLeft = worldX - padWorld,
+            worldTop = worldY - padWorld,
+            worldRight = worldX + padWorld,
+            worldBottom = worldY + padWorld
+        )
+    }
+
+    companion object {
+        private const val SMALL_WALL_THRESHOLD = 48
+        private const val MAX_STROKE_SECTOR_SPAN = 16
+        private const val MAX_QUERY_SECTORS = 96L
+
+        private fun packSectorKey(cx: Int, cy: Int): Long {
+            return (cx.toLong() shl 32) or (cy.toLong() and 0xFFFFFFFFL)
+        }
+
+        fun build(strokes: List<WallStroke>): SpatialStrokeIndex {
+            if (strokes.size <= SMALL_WALL_THRESHOLD) {
+                return SpatialStrokeIndex(strokes, emptyMap(), emptyList())
+            }
+            val map = HashMap<Long, MutableList<Int>>(64)
+            val oversized = ArrayList<Int>()
+            for (idx in strokes.indices) {
+                val s = strokes[idx]
+                val pad = (s.strokeWidth.toFloat() * 2f) + 24f
+                val minCx = WallSectorMath.sectorCoord(s.minX.toFloat() - pad)
+                val maxCx = WallSectorMath.sectorCoord(s.maxX.toFloat() + pad)
+                val minCy = WallSectorMath.sectorCoord(s.minY.toFloat() - pad)
+                val maxCy = WallSectorMath.sectorCoord(s.maxY.toFloat() + pad)
+                val spanX = maxCx - minCx + 1
+                val spanY = maxCy - minCy + 1
+                if (spanX <= 0 || spanY <= 0 || spanX > MAX_STROKE_SECTOR_SPAN || spanY > MAX_STROKE_SECTOR_SPAN) {
+                    oversized.add(idx)
+                    continue
+                }
+                for (cx in minCx..maxCx) {
+                    for (cy in minCy..maxCy) {
+                        val key = packSectorKey(cx, cy)
+                        val list = map[key] ?: ArrayList<Int>(16).also { map[key] = it }
+                        list.add(idx)
+                    }
+                }
+            }
+            return SpatialStrokeIndex(strokes, map, oversized)
+        }
+    }
+}
+
 object StrokeHitTester {
     /**
      * Finds the topmost stroke whose polyline passes within [toleranceWorld] of [worldPoint].
+     * Uses [spatialIndex] when available to check only strokes in overlapping sectors.
      */
     fun findNearestStroke(
         strokes: List<WallStroke>,
         worldPoint: StrokePoint,
-        toleranceWorld: Float
+        toleranceWorld: Float,
+        spatialIndex: SpatialStrokeIndex? = null
     ): WallStroke? {
+        val candidates = spatialIndex?.queryPoint(
+            worldX = worldPoint.x,
+            worldY = worldPoint.y,
+            padWorld = toleranceWorld + 32f
+        ) ?: strokes
         var bestStroke: WallStroke? = null
         var bestDistSq = Float.POSITIVE_INFINITY
 
-        for (idx in strokes.lastIndex downTo 0) {
-            val s = strokes[idx]
+        for (idx in candidates.lastIndex downTo 0) {
+            val s = candidates[idx]
             val count = minOf(s.pointsX.size, s.pointsY.size)
             if (count == 0) continue
             val pad = toleranceWorld + (s.strokeWidth.toFloat() * 0.55f)

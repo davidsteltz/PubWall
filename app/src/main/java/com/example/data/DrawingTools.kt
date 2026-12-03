@@ -1,5 +1,6 @@
 package com.example.data
 
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import kotlin.math.floor
@@ -116,6 +117,28 @@ enum class DrawingTool(
         fun fromId(raw: String?): DrawingTool {
             return entries.firstOrNull { it.id == raw } ?: GRAPHITE_PENCIL
         }
+
+        fun allToolsUnlocked(totalStrokes: Long, activeDays: Long): Boolean {
+            return entries.all { it.isUnlocked(totalStrokes, activeDays) }
+        }
+    }
+}
+
+enum class StrokeBlendMode(
+    val id: String,
+    val displayName: String,
+    val artistHint: String,
+    val composeBlendMode: BlendMode
+) {
+    NORMAL("normal", "Normal", "Standard", BlendMode.SrcOver),
+    MULTIPLY("multiply", "Multiply", "Glaze", BlendMode.Multiply),
+    SCREEN("screen", "Screen", "Lighten", BlendMode.Screen),
+    OVERLAY("overlay", "Overlay", "Burnish", BlendMode.Overlay);
+
+    companion object {
+        fun fromId(raw: String?): StrokeBlendMode {
+            return entries.firstOrNull { it.id == raw } ?: NORMAL
+        }
     }
 }
 
@@ -138,7 +161,35 @@ object AtelierPalette {
         AtelierPigment("Chalk White", Color(0xFFFAF6EE))
     )
 
+    /**
+     * Curated rare mineral pigments unlocked once all 6 drawing tools have been mastered.
+     */
+    val masterPigments: List<AtelierPigment> = listOf(
+        AtelierPigment("Lapis Lazuli", Color(0xFF1F4E8C)),
+        AtelierPigment("Vermilion", Color(0xFFD63E2A)),
+        AtelierPigment("Malachite", Color(0xFF1E7A56)),
+        AtelierPigment("Gold Leaf", Color(0xFFD9A436)),
+        AtelierPigment("Imperial Violet", Color(0xFF5E3578)),
+        AtelierPigment("Cobalt Teal", Color(0xFF1D747E)),
+        AtelierPigment("Raw Sienna", Color(0xFFA65E2E)),
+        AtelierPigment("Rose Madder", Color(0xFFB54263))
+    )
+
+    val allPigments: List<AtelierPigment> = pigments + masterPigments
+
     val defaultColorArgb: Long = pigments.first().argb
+
+    fun isMasterPaletteUnlocked(totalStrokes: Long, activeDays: Long): Boolean {
+        return DrawingTool.allToolsUnlocked(totalStrokes, activeDays)
+    }
+
+    fun masterPaletteProgress(totalStrokes: Long, activeDays: Long): Float {
+        return DrawingTool.GOUACHE_PAINT.progressFraction(totalStrokes, activeDays)
+    }
+
+    fun isMasterPigment(argb: Long): Boolean {
+        return masterPigments.any { it.argb == argb }
+    }
 
     fun colorFromArgb(argb: Long): Color {
         return Color(argb.toInt())

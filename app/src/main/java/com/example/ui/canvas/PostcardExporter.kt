@@ -10,12 +10,15 @@ import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.compose.ui.unit.IntSize
 import androidx.core.content.FileProvider
+import com.example.data.StrokeBlendMode
 import com.example.data.WALL_SECTOR_SIZE
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
@@ -208,11 +211,13 @@ object PostcardExporter {
             val sw = max(1.6f, s.strokeWidth.toFloat() * scale)
             val toolId = s.toolId
             paint.color = baseColor
-            paint.alpha = when (toolId) {
-                "graphite_pencil" -> 218
-                "charcoal_stick" -> 195
-                "felt_marker" -> 185
-                else -> 242
+            val effectiveOpacity = s.opacity.toFloat().coerceIn(0.1f, 1.0f)
+            paint.alpha = (effectiveOpacity * 255f).toInt().coerceIn(26, 255)
+            paint.xfermode = when (s.strokeBlendMode) {
+                StrokeBlendMode.NORMAL -> null
+                StrokeBlendMode.MULTIPLY -> PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+                StrokeBlendMode.SCREEN -> PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+                StrokeBlendMode.OVERLAY -> PorterDuffXfermode(PorterDuff.Mode.OVERLAY)
             }
             paint.strokeCap = if (toolId == "felt_marker") Paint.Cap.SQUARE else Paint.Cap.ROUND
 

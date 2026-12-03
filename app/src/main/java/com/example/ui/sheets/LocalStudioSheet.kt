@@ -60,6 +60,7 @@ import com.example.data.LocalDeviceState
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PerformanceSettings
 import com.example.data.QuotaClock
+import com.example.ui.canvas.MasterPigmentsStudioCard
 import com.example.ui.theme.EspressoInk
 import com.example.ui.theme.LimestoneBorder
 import com.example.ui.theme.LimestoneCanvas
@@ -442,6 +443,14 @@ fun LocalArtistStudioSheet(
                         }
                     }
                 }
+            }
+
+            // Master Pigments Milestone Card (unlocks when all 6 mediums are mastered)
+            item {
+                MasterPigmentsStudioCard(
+                    totalStrokes = profile.totalStrokes,
+                    activeDays = profile.activeDays
+                )
             }
 
             // Performance & Data Controls (Slow Connection Mode + Granular Toggles)

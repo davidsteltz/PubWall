@@ -72,6 +72,7 @@ import com.example.data.QuotaClock
 import com.example.data.SavedCorner
 import com.example.data.SectorSummary
 import com.example.data.WallSectorMath
+import com.example.ui.canvas.MasterPigmentsStudioCard
 import com.example.ui.theme.EspressoInk
 import com.example.ui.theme.LimestoneBorder
 import com.example.ui.theme.LimestoneCanvas
@@ -421,6 +422,14 @@ fun ArtistStudioSheet(
                         }
                     }
                 }
+            }
+
+            // Master Pigments Milestone Card (unlocks when all 6 mediums are mastered)
+            item {
+                MasterPigmentsStudioCard(
+                    totalStrokes = uiState.profile.totalStrokes,
+                    activeDays = uiState.profile.activeDays
+                )
             }
 
             // Performance & Data Controls (Slow Connection Mode + Granular Toggles)

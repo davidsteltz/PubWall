@@ -191,6 +191,16 @@
           "type": "number",
           "description": "Stroke opacity factor (0.1..1.0)."
         },
+        "blendMode": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "multiply",
+            "screen",
+            "overlay"
+          ],
+          "description": "Optional pigment compositing blend mode (defaults to normal when omitted for backward compatibility)."
+        },
         "seed": {
           "type": "integer",
           "description": "Deterministic texture seed so grain and scratch marks render identically across devices."

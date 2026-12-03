@@ -16,11 +16,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -28,6 +30,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntSize
 import com.example.data.DrawingTool
+import com.example.data.SpatialStrokeIndex
+import com.example.data.StrokeBlendMode
 import com.example.data.StrokePoint
 import com.example.data.WallStroke
 import com.example.ui.canvas.TactileStrokeRenderer.drawDraftStroke
@@ -61,6 +65,9 @@ fun InfiniteWallCanvas(
     onZoomGesture: (zoomFactor: Float, focalFromCenterX: Float, focalFromCenterY: Float) -> Unit,
     onZoomToWorldRect: (minX: Float, minY: Float, maxX: Float, maxY: Float, vw: Float, vh: Float) -> Unit,
     modifier: Modifier = Modifier,
+    strokeOpacity: Float = selectedTool.defaultOpacity,
+    strokeBlendMode: StrokeBlendMode = StrokeBlendMode.NORMAL,
+    spatialIndex: SpatialStrokeIndex? = null,
     highlightedUserId: String? = null,
     onInspectTap: ((StrokePoint) -> Unit)? = null,
     richSurfaceGrain: Boolean = true
@@ -68,6 +75,7 @@ fun InfiniteWallCanvas(
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var zoomBoxStart by remember { mutableStateOf<Offset?>(null) }
     var zoomBoxCurrent by remember { mutableStateOf<Offset?>(null) }
+    val resolvedSpatialIndex = spatialIndex ?: remember(strokes) { SpatialStrokeIndex.build(strokes) }
 
     val latestCamera by rememberUpdatedState(camera)
     val latestMode by rememberUpdatedState(interactionMode)
@@ -87,6 +95,7 @@ fun InfiniteWallCanvas(
     Canvas(
         modifier = modifier
             .fillMaxSize()
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
             .testTag("infinite_wall_canvas")
             .onSizeChanged { newSize ->
                 canvasSize = newSize
@@ -233,11 +242,20 @@ fun InfiniteWallCanvas(
         // 1. Infinite tactile limestone/cotton wall surface & architectural sector grid
         drawInfiniteWallSurface(camera, richSurfaceGrain = richSurfaceGrain)
 
+        // Query only strokes belonging to visible spatial sectors for O(visible) scaling
+        val halfW = size.width * 0.5f
+        val halfH = size.height * 0.5f
+        val worldPad = 140f / camera.zoom.coerceAtLeast(0.15f)
+        val visibleStrokes = resolvedSpatialIndex.queryVisible(
+            worldLeft = camera.centerX - halfW / camera.zoom - worldPad,
+            worldTop = camera.centerY - halfH / camera.zoom - worldPad,
+            worldRight = camera.centerX + halfW / camera.zoom + worldPad,
+            worldBottom = camera.centerY + halfH / camera.zoom + worldPad
+        )
+
         // 2. Highlight glow underlay for an inspected/located artist's strokes
         if (!highlightedUserId.isNullOrBlank()) {
-            val halfW = size.width * 0.5f
-            val halfH = size.height * 0.5f
-            for (stroke in strokes) {
+            for (stroke in visibleStrokes) {
                 if (stroke.userId != highlightedUserId) continue
                 val count = min(stroke.pointsX.size, stroke.pointsY.size)
                 if (count == 0) continue
@@ -270,9 +288,9 @@ fun InfiniteWallCanvas(
             }
         }
 
-        // 3. Real-time shared strokes from all artists across the infinite wall
-        for (stroke in strokes) {
-            drawWallStroke(stroke, camera)
+        // 3. Real-time shared strokes from visible sectors across the infinite wall
+        for (stroke in visibleStrokes) {
+            drawWallStroke(stroke, camera, richSurfaceGrain = richSurfaceGrain)
         }
 
         // 4. Zero-latency active in-progress stroke
@@ -282,9 +300,11 @@ fun InfiniteWallCanvas(
                 tool = selectedTool,
                 colorArgb = selectedColorArgb,
                 worldWidth = strokeWidth,
-                opacity = selectedTool.defaultOpacity,
+                opacity = strokeOpacity,
                 seed = draftSeed,
-                camera = camera
+                camera = camera,
+                blendMode = strokeBlendMode,
+                richSurfaceGrain = richSurfaceGrain
             )
         }
 

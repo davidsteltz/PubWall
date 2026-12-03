@@ -434,7 +434,7 @@ private fun SketchPromptCard(
     onApplyPigment: (Long) -> Unit
 ) {
     val pigment = remember(idea.suggestedColorName) {
-        AtelierPalette.pigments.firstOrNull {
+        AtelierPalette.allPigments.firstOrNull {
             it.name.equals(idea.suggestedColorName, ignoreCase = true)
         }
     }

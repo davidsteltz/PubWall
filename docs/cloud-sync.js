@@ -211,7 +211,7 @@ export class CloudWallBridge {
       this.sdk.collection(this.db, "wall_strokes"),
       this.sdk.where("visibility", "==", "public"),
       this.sdk.orderBy("createdAt", "desc"),
-      this.sdk.limit(500)
+      this.sdk.limit(1200)
     );
     this.unsubWall = this.sdk.onSnapshot(
       wallQuery,
@@ -235,7 +235,7 @@ export class CloudWallBridge {
     );
   }
 
-  async fetchPublicWallOnce(forUid = null, limitCount = 350) {
+  async fetchPublicWallOnce(forUid = null, limitCount = 450) {
     if (!this.configured || !this.initialized) return [];
     const rawGoogleName = forUid ? (this.auth?.currentUser?.displayName || "") : "";
     const wallQuery = this.sdk.query(
@@ -332,6 +332,10 @@ export class CloudWallBridge {
           : 1;
     const nextLongest = Math.max(Number(profile.longestStreak || 0), nextStreak);
 
+    const safeBlend = ["normal", "multiply", "screen", "overlay"].includes(strokeData.blendMode)
+      ? strokeData.blendMode
+      : "normal";
+
     const batch = this.sdk.writeBatch(this.db);
     batch.set(strokeRef, {
       userId: uid,
@@ -341,6 +345,7 @@ export class CloudWallBridge {
       colorArgb: Number(strokeData.colorArgb),
       strokeWidth: Math.max(1, Math.min(28, Number(strokeData.strokeWidth))),
       opacity: Math.max(0.1, Math.min(1, Number(strokeData.opacity))),
+      blendMode: safeBlend,
       seed: Math.floor(Number(strokeData.seed) || 1),
       chunkId: chunkIdFor(strokeData.pointsX[0], strokeData.pointsY[0]),
       pointsX: strokeData.pointsX,
