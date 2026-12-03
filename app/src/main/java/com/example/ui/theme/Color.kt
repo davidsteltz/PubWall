@@ -14,7 +14,7 @@ val EspressoInk = Color(0xFF1E1B18)
 val CharcoalPanel = Color(0xFF26221E)
 val CharcoalPanelElevated = Color(0xFF332E29)
 val WarmStoneText = Color(0xFF635B52)
-val MutedStoneText = Color(0xFF8C8275)
+val MutedStoneText = Color(0xFF6B6258)
 
 val TerracottaPrimary = Color(0xFFB84A32)
 val TerracottaLight = Color(0xFFD86B52)

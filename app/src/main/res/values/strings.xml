@@ -98,6 +98,9 @@
     <string name="safety_locate_action">Locate on Wall →</string>
     <string name="safety_report_action">Report</string>
     <string name="safety_block_action">Block</string>
+    <string name="safety_block_confirm_title">Block %1$s?</string>
+    <string name="safety_block_confirm_message">Their drawings will be hidden from your wall. You can unblock them anytime in Wall Safety.</string>
+    <string name="safety_block_confirm_action">Block Artist</string>
     <string name="safety_unblock_action">Unblock</string>
     <string name="inspector_close_desc">Dismiss artwork inspector</string>
     <string name="safety_report_dialog_title">Report Artwork</string>

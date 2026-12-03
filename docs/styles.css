@@ -110,7 +110,10 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  font: 600 13px/1 inherit;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
   cursor: pointer;
   touch-action: manipulation;
   transition: transform 0.12s ease, background 0.15s ease, opacity 0.15s ease;
@@ -544,7 +547,10 @@ html, body {
   color: var(--limestone-paper);
   border-radius: var(--radius-pill);
   padding: 8px 12px;
-  font: 600 13px/1 inherit;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -596,7 +602,10 @@ html, body {
   color: var(--limestone-paper);
   border-radius: 14px;
   padding: 9px 12px;
-  font: 600 13px/1 inherit;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -777,8 +786,10 @@ html, body {
   color: var(--espresso);
   border-radius: 12px;
   padding: 10px 12px;
-  font: 500 14px/1.2 inherit;
-  outline: none;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.2;
 }
 
 .text-input:focus {
@@ -791,13 +802,17 @@ html, body {
   color: var(--espresso);
   border-radius: 13px;
   padding: 11px 14px;
-  font: 600 14px/1.1 inherit;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   text-decoration: none;
+  touch-action: manipulation;
 }
 
 .btn.primary {
@@ -934,9 +949,53 @@ html, body {
   border: none;
   background: transparent;
   color: var(--terracotta);
-  font: 700 12px/1 inherit;
-  padding: 4px 0 0;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 6px 0 2px;
   cursor: pointer;
+}
+
+/* De-emphasized Moderation Links (Report · Block) */
+.quiet-moderation-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  border-top: 1px solid rgba(217, 207, 192, 0.72);
+  padding-top: 6px;
+  margin-top: 2px;
+}
+
+.quiet-action-link {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 6px 8px;
+  min-height: 32px;
+  border-radius: 8px;
+  cursor: pointer;
+  text-decoration: none;
+  touch-action: manipulation;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.quiet-action-link:hover {
+  color: var(--espresso);
+  background: rgba(35, 29, 25, 0.06);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.quiet-action-sep {
+  color: var(--muted);
+  font-size: 12px;
+  user-select: none;
 }
 
 .empty-whisper {
@@ -1198,11 +1257,10 @@ body.drawing-active .minimap-card {
 
 .studio-version-footer {
   text-align: center;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.03em;
   color: var(--muted);
-  opacity: 0.78;
   padding: 4px 0 2px;
 }
 
@@ -1419,6 +1477,30 @@ body.no-animations *::after {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 700;
+}
+
+/* WCAG 2.1 AA Focus Visibility & Reduced Motion */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2.5px solid var(--terracotta);
+  outline-offset: 2px;
+}
+
+.toggle-switch input:focus-visible + .toggle-slider {
+  outline: 2.5px solid var(--terracotta);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 .hidden {

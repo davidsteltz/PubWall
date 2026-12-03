@@ -181,6 +181,7 @@ fun WallSafetySheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var reportTarget by remember { mutableStateOf<ArtistWallEntry?>(null) }
+    var blockTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -327,44 +328,38 @@ fun WallSafetySheet(
                                     }
                                 }
                             }
+                            HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.7f))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                OutlinedButton(
+                                TextButton(
                                     onClick = { reportTarget = entry.copy(authorName = displayName) },
-                                    border = BorderStroke(1.dp, TerracottaPrimary.copy(alpha = 0.6f)),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("report_artist_${entry.userId}")
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("report_artist_${entry.userId}")
                                 ) {
-                                    Icon(
-                                        imageVector = PubWallIcons.Flag,
-                                        contentDescription = null,
-                                        tint = TerracottaPrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = stringResource(R.string.safety_report_action),
-                                        color = TerracottaPrimary
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                FilledTonalButton(
-                                    onClick = { onBlockArtist(entry.userId, displayName) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("block_artist_${entry.userId}")
+                                Text(
+                                    text = "·",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                TextButton(
+                                    onClick = { blockTarget = entry.userId to displayName },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("block_artist_${entry.userId}")
                                 ) {
-                                    Icon(
-                                        imageVector = PubWallIcons.Block,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
+                                    Text(
+                                        text = stringResource(R.string.safety_block_action),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(text = stringResource(R.string.safety_block_action))
                                 }
                             }
                         }
@@ -439,6 +434,60 @@ fun WallSafetySheet(
             }
         )
     }
+
+    blockTarget?.let { (uid, name) ->
+        ConfirmBlockArtistDialog(
+            artistName = name,
+            onDismiss = { blockTarget = null },
+            onConfirm = {
+                onBlockArtist(uid, name)
+                blockTarget = null
+            }
+        )
+    }
+}
+
+@Composable
+internal fun ConfirmBlockArtistDialog(
+    artistName: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val safeName = artistName.ifBlank { "Wall Artist" }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LimestonePaperLight,
+        title = {
+            Text(
+                text = stringResource(R.string.safety_block_confirm_title, safeName),
+                color = EspressoInk
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.safety_block_confirm_message),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.testTag("confirm_block_artist_button")
+            ) {
+                Text(stringResource(R.string.safety_block_confirm_action))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_block_artist_button")
+            ) {
+                Text(stringResource(R.string.action_cancel), color = EspressoInk)
+            }
+        }
+    )
 }
 
 @Composable

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -100,6 +101,7 @@ import com.example.ui.canvas.PostcardExporter
 import com.example.ui.canvas.WallMinimap
 import com.example.ui.sheets.ArtistStudioSheet
 import com.example.ui.sheets.CommunityGuidelinesDialog
+import com.example.ui.sheets.ConfirmBlockArtistDialog
 import com.example.ui.sheets.DeleteAccountConfirmDialog
 import com.example.ui.sheets.PrivacyPolicySheet
 import com.example.ui.sheets.ReportArtworkDialog
@@ -212,6 +214,7 @@ fun WallScreen(
     var inspectedStrokeTool by remember { mutableStateOf<DrawingTool?>(null) }
     var inspectedIsSelf by remember { mutableStateOf(false) }
     var directReportTarget by remember { mutableStateOf<ArtistWallEntry?>(null) }
+    var directBlockTarget by remember { mutableStateOf<ArtistWallEntry?>(null) }
     val tipStore = remember(context) { LocalDeviceWallStore(context) }
     var showNavTip by remember(tipStore) { mutableStateOf(!tipStore.isNavTipDismissed()) }
 
@@ -1088,47 +1091,38 @@ fun WallScreen(
                                 }
                             }
                             if (!inspectedIsSelf) {
+                                HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.7f))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    OutlinedButton(
+                                    TextButton(
                                         onClick = { directReportTarget = target },
-                                        border = BorderStroke(1.dp, TerracottaPrimary.copy(alpha = 0.65f)),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("inspector_report_button")
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("inspector_report_button")
                                     ) {
-                                        Icon(
-                                            imageVector = PubWallIcons.Flag,
-                                            contentDescription = null,
-                                            tint = TerracottaPrimary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = stringResource(R.string.safety_report_action),
-                                            color = TerracottaPrimary
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    FilledTonalButton(
-                                        onClick = {
-                                            viewModel.blockArtist(target.userId, target.authorName)
-                                            inspectedArtist = null
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("inspector_block_button")
+                                    Text(
+                                        text = "·",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    TextButton(
+                                        onClick = { directBlockTarget = target },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("inspector_block_button")
                                     ) {
-                                        Icon(
-                                            imageVector = PubWallIcons.Block,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
+                                        Text(
+                                            text = stringResource(R.string.safety_block_action),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(text = stringResource(R.string.safety_block_action))
                                     }
                                 }
                             }
@@ -1486,8 +1480,22 @@ fun WallScreen(
                 viewModel.reportArtistStroke(target, reason, details, alsoBlock)
                 if (alsoBlock) {
                     inspectedArtist = null
+                    inspectedStroke = null
                 }
                 directReportTarget = null
+            }
+        )
+    }
+
+    directBlockTarget?.let { target ->
+        ConfirmBlockArtistDialog(
+            artistName = target.authorName,
+            onDismiss = { directBlockTarget = null },
+            onConfirm = {
+                viewModel.blockArtist(target.userId, target.authorName)
+                inspectedArtist = null
+                inspectedStroke = null
+                directBlockTarget = null
             }
         )
     }

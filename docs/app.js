@@ -1,4 +1,4 @@
-import { CloudWallBridge } from "./cloud-sync.js?v=9";
+import { CloudWallBridge } from "./cloud-sync.js?v=10";
 import {
   ATELIER_PIGMENTS,
   DRAWING_TOOLS,
@@ -18,7 +18,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=9";
+} from "./renderer.js?v=10";
 
 const APP_VERSION = "11.0";
 const STORAGE_KEY = "pubwall_web_state_v1";
@@ -246,8 +246,9 @@ const state = {
   latestFreshInk: null,
   freshInkTimer: null,
   freshPulseRaf: null,
-  activeModal: null, // "studio" | "atlas" | "archive" | "safety" | "guidelines" | "report" | "clear" | "delete"
+  activeModal: null, // "studio" | "atlas" | "archive" | "safety" | "guidelines" | "report" | "block" | "clear" | "delete"
   reportTarget: null,
+  blockTarget: null,
   archiveLoading: false,
   archiveError: null,
   archiveManifest: null,
@@ -1494,9 +1495,10 @@ function renderHUD() {
         </div>
       ` : ""}
       ${!state.inspectedIsSelf && state.user ? `
-        <div class="inspector-actions">
-          <button class="btn outline-terracotta" id="btn-inspector-report" style="flex:1;">Report</button>
-          <button class="btn" id="btn-inspector-block" style="flex:1;">Block</button>
+        <div class="quiet-moderation-row">
+          <button type="button" class="quiet-action-link" id="btn-inspector-report">Report</button>
+          <span class="quiet-action-sep" aria-hidden="true">·</span>
+          <button type="button" class="quiet-action-link" id="btn-inspector-block">Block</button>
         </div>
       ` : ""}
     `;
@@ -1527,7 +1529,10 @@ function renderHUD() {
         state.reportTarget = t;
         openModal("report");
       };
-      document.getElementById("btn-inspector-block").onclick = () => blockArtist(t.userId, t.authorName);
+      document.getElementById("btn-inspector-block").onclick = () => {
+        state.blockTarget = { userId: t.userId, authorName: t.authorName };
+        openModal("block");
+      };
     }
   } else {
     elInspector.classList.add("hidden");
@@ -2085,7 +2090,7 @@ function renderModal() {
       <div class="sheet-handle"></div>
       <div class="sheet-header">
         <div>
-          <h2 class="sheet-title">Artist Studio</h2>
+          <h2 class="sheet-title" id="modal-sheet-title">Artist Studio</h2>
           <p class="sheet-subtitle">${escapeHtml(profile.artistName)}${state.user ? "" : ` · Cookie #${cookieTag}`}</p>
           ${state.user && state.totalAdmiresReceived > 0 ? `<div style="margin-top:6px;"><span class="studio-admire-badge">♥ ${state.totalAdmiresReceived} admire${state.totalAdmiresReceived === 1 ? "" : "s"} received</span></div>` : ""}
         </div>
@@ -2143,8 +2148,8 @@ function renderModal() {
             <div class="perf-row-label">Slow Connection Mode</div>
             <div class="perf-row-sub">Pauses live streams, animations, and paper grain at once to save data and battery.</div>
           </div>
-          <label class="toggle-switch master-switch" aria-label="Slow Connection Mode">
-            <input type="checkbox" id="toggle-slow-mode" ${slowOn ? "checked" : ""} />
+          <label class="toggle-switch master-switch">
+            <input type="checkbox" id="toggle-slow-mode" aria-label="Slow Connection Mode" ${slowOn ? "checked" : ""} />
             <span class="toggle-slider"></span>
           </label>
         </div>
@@ -2153,8 +2158,8 @@ function renderModal() {
             <div class="perf-row-label">Live Wall Sync</div>
             <div class="perf-row-sub">Stream new strokes automatically. Turn off to use the manual Refresh button.</div>
           </div>
-          <label class="toggle-switch" aria-label="Live Wall Sync">
-            <input type="checkbox" id="toggle-live-wall" ${perf.liveWallStream ? "checked" : ""} />
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-live-wall" aria-label="Live Wall Sync" ${perf.liveWallStream ? "checked" : ""} />
             <span class="toggle-slider"></span>
           </label>
         </div>
@@ -2163,8 +2168,8 @@ function renderModal() {
             <div class="perf-row-label">Live Reactions (Admires)</div>
             <div class="perf-row-sub">Keep ♥ counts synced in real time when inspecting artwork.</div>
           </div>
-          <label class="toggle-switch" aria-label="Live Reactions">
-            <input type="checkbox" id="toggle-live-admires" ${perf.liveAdmiresStream ? "checked" : ""} />
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-live-admires" aria-label="Live Reactions" ${perf.liveAdmiresStream ? "checked" : ""} />
             <span class="toggle-slider"></span>
           </label>
         </div>
@@ -2173,8 +2178,8 @@ function renderModal() {
             <div class="perf-row-label">Animations &amp; Effects</div>
             <div class="perf-row-sub">Smooth camera glides, Fresh Ink minimap ripples, and HUD fade while sketching.</div>
           </div>
-          <label class="toggle-switch" aria-label="Animations and Effects">
-            <input type="checkbox" id="toggle-animations" ${perf.animationsEnabled ? "checked" : ""} />
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-animations" aria-label="Animations and Effects" ${perf.animationsEnabled ? "checked" : ""} />
             <span class="toggle-slider"></span>
           </label>
         </div>
@@ -2183,8 +2188,8 @@ function renderModal() {
             <div class="perf-row-label">Paper &amp; Brush Grain</div>
             <div class="perf-row-sub">Tactile brush passes, dot grid, and eager archive thumbnail preloading.</div>
           </div>
-          <label class="toggle-switch" aria-label="Paper and Brush Grain">
-            <input type="checkbox" id="toggle-rich-grain" ${perf.richSurfaceGrain ? "checked" : ""} />
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-rich-grain" aria-label="Paper and Brush Grain" ${perf.richSurfaceGrain ? "checked" : ""} />
             <span class="toggle-slider"></span>
           </label>
         </div>
@@ -2220,7 +2225,7 @@ function renderModal() {
       <div class="divider"></div>
       <div style="display:flex;flex-direction:column;gap:8px;">
         <button class="btn full" id="btn-open-archive">Wall Archive · 4K Snapshots</button>
-        ${state.user ? `<button class="btn outline-terracotta full" id="btn-open-safety">Report Artwork &amp; Block Artists${(profile.blockedUserIds || []).length ? ` (${profile.blockedUserIds.length} blocked)` : ""}</button>` : ""}
+        ${state.user ? `<button class="btn full" id="btn-open-safety">Wall Safety &amp; Moderation${(profile.blockedUserIds || []).length ? ` (${profile.blockedUserIds.length} blocked)` : ""}</button>` : ""}
         <a class="btn full" href="./privacy-policy.html" target="_blank" rel="noopener">Privacy Policy</a>
         <a class="btn full" href="./child-safety.html" target="_blank" rel="noopener">Child Safety Standards</a>
         ${state.user ? `
@@ -2252,10 +2257,10 @@ function renderModal() {
       <div class="sheet-handle"></div>
       <div class="sheet-header">
         <div>
-          <h2 class="sheet-title">Wall Atlas</h2>
+          <h2 class="sheet-title" id="modal-sheet-title">Wall Atlas</h2>
           <p class="sheet-subtitle">The canvas expands infinitely as artists draw across sectors.</p>
         </div>
-        <button class="minimap-close" id="btn-close-modal">✕</button>
+        <button class="minimap-close" id="btn-close-modal" aria-label="Close Wall Atlas">✕</button>
       </div>
       <div class="sync-card" style="flex-direction:row;align-items:center;justify-content:space-between;">
         <div>
@@ -2274,7 +2279,7 @@ function renderModal() {
         <button class="btn" id="atlas-postcard">Viewport Postcard</button>
       </div>
       <button class="btn full" id="atlas-archive">Wall Archive · 4K Snapshots (Every 12h)</button>
-      ${state.user ? `<button class="btn outline-terracotta full" id="atlas-safety">Report Artwork &amp; Block Artists</button>` : ""}
+      ${state.user ? `<button class="btn full" id="atlas-safety">Wall Safety &amp; Moderation</button>` : ""}
 
       <div class="corners-head">
         <h3>Saved Corners (${corners.length})</h3>
@@ -2330,10 +2335,10 @@ function renderModal() {
       <div class="sheet-handle"></div>
       <div class="sheet-header">
         <div>
-          <h2 class="sheet-title">Wall Archive · 4K</h2>
+          <h2 class="sheet-title" id="modal-sheet-title">Wall Archive · 4K</h2>
           <p class="sheet-subtitle">Automatic 3840×2160 snapshots of all public artwork captured every 12 hours.</p>
         </div>
-        <button class="minimap-close" id="btn-close-modal">✕</button>
+        <button class="minimap-close" id="btn-close-modal" aria-label="Close Wall Archive">✕</button>
       </div>
       <div class="btn-row">
         <button class="btn primary" id="btn-export-4k" ${state.exporting4k ? "disabled" : ""}>${state.exporting4k ? "Rendering 4K…" : "Save Current Wall (4K PNG)"}</button>
@@ -2398,10 +2403,10 @@ function renderModal() {
       <div class="sheet-handle"></div>
       <div class="sheet-header">
         <div>
-          <h2 class="sheet-title">Wall Safety &amp; Moderation</h2>
+          <h2 class="sheet-title" id="modal-sheet-title">Wall Safety &amp; Moderation</h2>
           <p class="sheet-subtitle">Preview each artist's drawings, locate them on the wall, or tap any drawing in Pan / Wall Gazer mode to inspect, report, or block.</p>
         </div>
-        <button class="minimap-close" id="btn-close-modal">✕</button>
+        <button class="minimap-close" id="btn-close-modal" aria-label="Close Wall Safety">✕</button>
       </div>
       <h3 style="margin:0;font-size:15px;">Artists on the Wall</h3>
       ${artists.length === 0
@@ -2419,9 +2424,10 @@ function renderModal() {
                     <button class="locate-link" data-locate-uid="${escapeHtml(entry.userId)}">Locate on Wall →</button>
                   </div>
                 </div>
-                <div class="btn-row">
-                  <button class="btn outline-terracotta" data-report-uid="${escapeHtml(entry.userId)}">Report</button>
-                  <button class="btn" data-block-uid="${escapeHtml(entry.userId)}" data-block-name="${escapeHtml(entry.authorName)}">Block</button>
+                <div class="quiet-moderation-row">
+                  <button type="button" class="quiet-action-link" data-report-uid="${escapeHtml(entry.userId)}">Report</button>
+                  <span class="quiet-action-sep" aria-hidden="true">·</span>
+                  <button type="button" class="quiet-action-link" data-block-uid="${escapeHtml(entry.userId)}" data-block-name="${escapeHtml(entry.authorName)}">Block</button>
                 </div>
               </div>
             `;
@@ -2440,7 +2446,7 @@ function renderModal() {
   } else if (state.activeModal === "guidelines") {
     inner = `
       <div class="sheet-handle"></div>
-      <h2 class="sheet-title">PubWall Community Guidelines</h2>
+      <h2 class="sheet-title" id="modal-sheet-title">PubWall Community Guidelines</h2>
       <p class="sheet-subtitle">PubWall is a shared public canvas. Before drawing live, please agree to keep the wall welcoming and safe:</p>
       <ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.6;">
         <li>Keep artwork PG-13 and respectful — no hate speech, harassment, slurs, or explicit imagery.</li>
@@ -2456,15 +2462,15 @@ function renderModal() {
     const t = state.reportTarget;
     inner = `
       <div class="sheet-handle"></div>
-      <h2 class="sheet-title">Report Artwork · ${escapeHtml(t.authorName)}</h2>
-      <label style="font-size:13px;font-weight:600;">Reason</label>
+      <h2 class="sheet-title" id="modal-sheet-title">Report Artwork · ${escapeHtml(t.authorName)}</h2>
+      <label for="report-reason-select" style="font-size:13px;font-weight:600;">Reason</label>
       <select class="text-input" id="report-reason-select">
         <option value="spam_or_vandalism">Spam or vandalism</option>
         <option value="hate_or_harassment">Hate speech or harassment</option>
         <option value="explicit_content">Explicit or adult imagery</option>
         <option value="other">Other guideline violation</option>
       </select>
-      <textarea class="text-input" id="report-details-input" rows="3" maxlength="300" placeholder="Optional details (max 300 chars)"></textarea>
+      <textarea class="text-input" id="report-details-input" rows="3" maxlength="300" aria-label="Optional report details" placeholder="Optional details (max 300 chars)"></textarea>
       <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
         <input type="checkbox" id="report-also-block" checked /> Also block this artist &amp; hide their strokes
       </label>
@@ -2473,10 +2479,21 @@ function renderModal() {
         <button class="btn terracotta" id="btn-submit-report">Submit Report</button>
       </div>
     `;
+  } else if (state.activeModal === "block" && state.blockTarget) {
+    const t = state.blockTarget;
+    inner = `
+      <div class="sheet-handle"></div>
+      <h2 class="sheet-title" id="modal-sheet-title">Block ${escapeHtml(t.authorName || "Wall Artist")}?</h2>
+      <p class="sheet-subtitle">Their drawings will be hidden from your wall. You can unblock them anytime in Wall Safety &amp; Moderation.</p>
+      <div class="btn-row">
+        <button class="btn" id="btn-close-modal">Cancel</button>
+        <button class="btn terracotta" id="btn-confirm-block">Block Artist</button>
+      </div>
+    `;
   } else if (state.activeModal === "clear") {
     inner = `
       <div class="sheet-handle"></div>
-      <h2 class="sheet-title">Clear Local Browser Data?</h2>
+      <h2 class="sheet-title" id="modal-sheet-title">Clear Local Browser Data?</h2>
       <p class="sheet-subtitle">This erases your browser cookie ID, saved local strokes, hourly quota counter, and local tool progression. It does not affect any signed-in cloud account.</p>
       <div class="btn-row">
         <button class="btn" id="btn-close-modal">Cancel</button>
@@ -2486,7 +2503,7 @@ function renderModal() {
   } else if (state.activeModal === "delete") {
     inner = `
       <div class="sheet-handle"></div>
-      <h2 class="sheet-title">Delete PubWall Account?</h2>
+      <h2 class="sheet-title" id="modal-sheet-title">Delete PubWall Account?</h2>
       <p class="sheet-subtitle">This permanently deletes your artist profile, daily streak, all strokes you etched on the live wall, submitted reports, and your sign-in account.</p>
       <div class="btn-row">
         <button class="btn" id="btn-close-modal">Cancel</button>
@@ -2495,7 +2512,10 @@ function renderModal() {
     `;
   }
 
-  modalRoot.innerHTML = `<div class="modal-backdrop" id="modal-backdrop"><div class="sheet" id="modal-sheet">${inner}</div></div>`;
+  modalRoot.innerHTML = `<div class="modal-backdrop" id="modal-backdrop"><div class="sheet" id="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-sheet-title" tabindex="-1">${inner}</div></div>`;
+
+  const modalSheetEl = document.getElementById("modal-sheet");
+  if (modalSheetEl) modalSheetEl.focus();
 
   const backdrop = document.getElementById("modal-backdrop");
   backdrop.onclick = (e) => {
@@ -2717,7 +2737,10 @@ function renderModal() {
       };
     });
     modalRoot.querySelectorAll("[data-block-uid]").forEach((btn) => {
-      btn.onclick = () => blockArtist(btn.dataset.blockUid, btn.dataset.blockName);
+      btn.onclick = () => {
+        state.blockTarget = { userId: btn.dataset.blockUid, authorName: btn.dataset.blockName };
+        openModal("block");
+      };
     });
     modalRoot.querySelectorAll("[data-unblock-uid]").forEach((btn) => {
       btn.onclick = () => unblockArtist(btn.dataset.unblockUid);
@@ -2759,6 +2782,13 @@ function renderModal() {
       } catch (err) {
         showNotice(err?.message || "Unable to submit report.");
       }
+    };
+  } else if (state.activeModal === "block" && state.blockTarget) {
+    document.getElementById("btn-confirm-block").onclick = async () => {
+      const target = state.blockTarget;
+      state.blockTarget = null;
+      closeModal();
+      await blockArtist(target.userId, target.authorName);
     };
   } else if (state.activeModal === "clear") {
     document.getElementById("btn-confirm-clear").onclick = () => {
@@ -3083,6 +3113,19 @@ document.querySelectorAll("[data-mode]").forEach((btn) => {
 });
 
 window.addEventListener("resize", resizeCanvas);
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (state.activeModal && state.activeModal !== "guidelines") {
+    e.preventDefault();
+    closeModal();
+  } else if (state.inspectedArtist) {
+    e.preventDefault();
+    state.inspectedArtist = null;
+    state.inspectedStroke = null;
+    renderCanvas();
+    renderHUD();
+  }
+});
 setInterval(() => {
   renderHUD();
 }, 1000);
