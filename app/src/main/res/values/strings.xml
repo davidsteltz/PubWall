@@ -198,6 +198,10 @@
     <string name="studio_master_pigments_subtitle">8 rare mineral colors unlocked once all 6 drawing mediums are mastered.</string>
     <string name="studio_master_pigments_locked">Master all 6 mediums (85 strokes or 7 active days) to unlock Lapis Lazuli, Vermilion, Malachite, Gold Leaf, and more.</string>
     <string name="studio_master_pigments_ready">All 8 rare mineral pigments are unlocked in your Pigment Drawer.</string>
+
+    <!-- Frontier Spawn -->
+    <string name="perf_frontier_spawn_title">Frontier Spawn Every Visit</string>
+    <string name="perf_frontier_spawn_desc">First visits drop near an active neighborhood automatically. Turn on to land in a fresh corner every session.</string>
 </resources>
 
 

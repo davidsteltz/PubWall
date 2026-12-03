@@ -137,7 +137,8 @@ data class PerformanceSettings(
     val liveWallStream: Boolean = true,
     val liveAdmiresStream: Boolean = true,
     val animationsEnabled: Boolean = true,
-    val richSurfaceGrain: Boolean = true
+    val richSurfaceGrain: Boolean = true,
+    val frontierSpawnEveryVisit: Boolean = false
 ) {
     val isSlowConnectionMode: Boolean
         get() = !liveWallStream && !liveAdmiresStream && !animationsEnabled && !richSurfaceGrain

@@ -94,7 +94,12 @@ fun PerformanceSettingsCard(
                     checked = settings.isSlowConnectionMode,
                     onCheckedChange = { enableSlow ->
                         onUpdateSettings(
-                            if (enableSlow) PerformanceSettings.SlowConnection else PerformanceSettings.Full
+                            settings.copy(
+                                liveWallStream = !enableSlow,
+                                liveAdmiresStream = !enableSlow,
+                                animationsEnabled = !enableSlow,
+                                richSurfaceGrain = !enableSlow
+                            )
                         )
                     },
                     accentTitleColor = if (settings.isSlowConnectionMode) OnOchreContainer else EspressoInk,
@@ -135,6 +140,16 @@ fun PerformanceSettingsCard(
                 checked = settings.richSurfaceGrain,
                 onCheckedChange = { onUpdateSettings(settings.copy(richSurfaceGrain = it)) },
                 testTag = "toggle_surface_grain"
+            )
+
+            HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.8f))
+
+            PerformanceToggleRow(
+                title = stringResource(R.string.perf_frontier_spawn_title),
+                subtitle = stringResource(R.string.perf_frontier_spawn_desc),
+                checked = settings.frontierSpawnEveryVisit,
+                onCheckedChange = { onUpdateSettings(settings.copy(frontierSpawnEveryVisit = it)) },
+                testTag = "toggle_frontier_spawn"
             )
         }
     }

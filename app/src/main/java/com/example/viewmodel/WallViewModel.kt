@@ -168,6 +168,9 @@ class WallViewModel(
 
     private var hasHydratedFromCloud = false
     private var hasExternalDeepLinkCamera = false
+    private var hasUserMovedCamera = false
+    private var hasAppliedFrontierSpawn = false
+    private var pendingFrontierSpawn = initialPerformanceSettings.frontierSpawnEveryVisit
     private var viewportSyncJob: Job? = null
     private var noticeClearJob: Job? = null
     private var cameraGlideJob: Job? = null
@@ -177,10 +180,38 @@ class WallViewModel(
         observeArtistProfile()
         observeSavedCorners()
         observeWallAdmires()
+        observeFrontierSpawnReadiness()
         startQuotaClockTicker()
         if (!initialPerformanceSettings.liveWallStream) {
             manualRefreshWall(silent = true)
         }
+    }
+
+    private fun observeFrontierSpawnReadiness() {
+        viewModelScope.launch {
+            wallFeedState.collect { feed ->
+                if (feed is WallFeedState.Ready && feed.strokes.isNotEmpty()) {
+                    tryApplyPendingFrontierSpawn(feed.strokes)
+                }
+            }
+        }
+    }
+
+    private fun tryApplyPendingFrontierSpawn(strokes: List<WallStroke>) {
+        if (!pendingFrontierSpawn || hasAppliedFrontierSpawn || hasExternalDeepLinkCamera || hasUserMovedCamera) {
+            return
+        }
+        if (strokes.isEmpty()) return
+        hasAppliedFrontierSpawn = true
+        pendingFrontierSpawn = false
+        val (fx, fy) = pickFrontierSpawnPoint(strokes)
+        _uiState.update { state ->
+            state.copy(camera = CameraState(centerX = fx, centerY = fy, zoom = 1f))
+        }
+        scheduleViewportAndPreferenceSync()
+        val sx = WallSectorMath.sectorCoord(fx)
+        val sy = WallSectorMath.sectorCoord(fy)
+        showNotice("Landed on the frontier · Sector ($sx, $sy)")
     }
 
     private fun initializeArtistSession(initialDisplayName: String) {
@@ -205,6 +236,7 @@ class WallViewModel(
                 }
                 .collect { profile ->
                     if (profile == null) return@collect
+                    var triggerSpawnFromHydration = false
                     _uiState.update { state ->
                         if (!hasHydratedFromCloud) {
                             hasHydratedFromCloud = true
@@ -214,6 +246,18 @@ class WallViewModel(
                             } else {
                                 DrawingTool.GRAPHITE_PENCIL
                             }
+                            val isFreshProfile = profile.totalStrokes == 0L &&
+                                kotlin.math.abs(profile.lastViewportX) < 1.0 &&
+                                kotlin.math.abs(profile.lastViewportY) < 1.0 &&
+                                kotlin.math.abs(profile.lastViewportZoom - 1.0) < 0.01
+                            val wantsFrontier = !hasExternalDeepLinkCamera &&
+                                !hasUserMovedCamera &&
+                                !hasAppliedFrontierSpawn &&
+                                (isFreshProfile || state.performanceSettings.frontierSpawnEveryVisit)
+                            if (wantsFrontier) {
+                                pendingFrontierSpawn = true
+                                triggerSpawnFromHydration = true
+                            }
                             state.copy(
                                 profile = profile,
                                 profileLoaded = true,
@@ -221,7 +265,7 @@ class WallViewModel(
                                 strokeWidth = safeTool.defaultWidth,
                                 strokeOpacity = safeTool.defaultOpacity,
                                 selectedColorArgb = profile.selectedColor,
-                                camera = if (hasExternalDeepLinkCamera) {
+                                camera = if (hasExternalDeepLinkCamera || hasAppliedFrontierSpawn || wantsFrontier) {
                                     state.camera
                                 } else {
                                     CameraState(
@@ -236,6 +280,12 @@ class WallViewModel(
                                 profile = profile,
                                 profileLoaded = true
                             )
+                        }
+                    }
+                    if (triggerSpawnFromHydration) {
+                        val readyStrokes = (wallFeedState.value as? WallFeedState.Ready)?.strokes
+                        if (!readyStrokes.isNullOrEmpty()) {
+                            tryApplyPendingFrontierSpawn(readyStrokes)
                         }
                     }
                 }
@@ -609,6 +659,7 @@ class WallViewModel(
             )
             return
         }
+        hasUserMovedCamera = true
         _uiState.update {
             it.copy(
                 activeDraftPoints = listOf(worldPoint),
@@ -716,6 +767,7 @@ class WallViewModel(
     }
 
     fun panCameraByScreenDelta(dxScreen: Float, dyScreen: Float) {
+        hasUserMovedCamera = true
         cancelCameraGlide()
         _uiState.update { state ->
             val zoom = state.camera.zoom
@@ -731,6 +783,7 @@ class WallViewModel(
         focalOffsetFromCenterX: Float,
         focalOffsetFromCenterY: Float
     ) {
+        hasUserMovedCamera = true
         cancelCameraGlide()
         _uiState.update { state ->
             val oldZoom = state.camera.zoom
@@ -785,6 +838,7 @@ class WallViewModel(
     }
 
     fun panCameraToWorldPoint(worldX: Float, worldY: Float) {
+        hasUserMovedCamera = true
         cancelCameraGlide()
         _uiState.update {
             it.copy(
@@ -803,6 +857,7 @@ class WallViewModel(
         targetZoom: Float = 1f,
         animate: Boolean = true
     ) {
+        hasUserMovedCamera = true
         val clampedX = worldX.coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
         val clampedY = worldY.coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
         val clampedZ = targetZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
@@ -1151,6 +1206,51 @@ class WallViewModel(
             val cx = ((chosenStroke.minX + chosenStroke.maxX) * 0.5).toFloat()
             val cy = ((chosenStroke.minY + chosenStroke.maxY) * 0.5).toFloat()
             return cx to cy
+        }
+
+        /**
+         * Picks a lively "Frontier Spawn" landing spot: uniformly selects one active sector so
+         * the origin doesn't monopolize newcomers, chooses an anchor drawing inside that sector,
+         * and nudges outward by 160–320 world units so the artist sees community work alongside
+         * fresh blank limestone ready to sketch on.
+         */
+        fun pickFrontierSpawnPoint(strokes: List<WallStroke>): Pair<Float, Float> {
+            if (strokes.isEmpty()) return 0f to 0f
+            val grouped = strokes.groupBy { stroke ->
+                stroke.chunkId.ifBlank {
+                    val cx = ((stroke.minX + stroke.maxX) * 0.5).toFloat()
+                    val cy = ((stroke.minY + stroke.maxY) * 0.5).toFloat()
+                    WallSectorMath.chunkIdFor(cx, cy)
+                }
+            }
+            val sectorEntries = grouped.entries.toList()
+            val chosenList = sectorEntries[Random.nextInt(sectorEntries.size)].value
+            var sumX = 0.0
+            var sumY = 0.0
+            for (s in chosenList) {
+                sumX += (s.minX + s.maxX) * 0.5
+                sumY += (s.minY + s.maxY) * 0.5
+            }
+            val centroidX = (sumX / chosenList.size).toFloat()
+            val centroidY = (sumY / chosenList.size).toFloat()
+
+            val anchor = chosenList[Random.nextInt(chosenList.size)]
+            val ax = ((anchor.minX + anchor.maxX) * 0.5).toFloat()
+            val ay = ((anchor.minY + anchor.maxY) * 0.5).toFloat()
+
+            val dx = ax - centroidX
+            val dy = ay - centroidY
+            val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            val (dirX, dirY) = if (dist > 24f) {
+                (dx / dist) to (dy / dist)
+            } else {
+                val angle = Random.nextDouble(0.0, kotlin.math.PI * 2.0)
+                kotlin.math.cos(angle).toFloat() to kotlin.math.sin(angle).toFloat()
+            }
+            val nudge = 160f + Random.nextFloat() * 160f
+            val spawnX = (ax + dirX * nudge).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+            val spawnY = (ay + dirY * nudge).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+            return spawnX to spawnY
         }
     }
 }

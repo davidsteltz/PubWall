@@ -1,5 +1,5 @@
-import { CloudWallBridge } from "./cloud-sync.js?v=13";
-import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=13";
+import { CloudWallBridge } from "./cloud-sync.js?v=14";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=14";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -26,7 +26,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=13";
+} from "./renderer.js?v=14";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -132,8 +132,14 @@ function loadLocalStore() {
     liveWallStream: rawPerf.liveWallStream !== false,
     liveAdmiresStream: rawPerf.liveAdmiresStream !== false,
     animationsEnabled: rawPerf.animationsEnabled !== false,
-    richSurfaceGrain: rawPerf.richSurfaceGrain !== false
+    richSurfaceGrain: rawPerf.richSurfaceGrain !== false,
+    frontierSpawnEveryVisit: Boolean(rawPerf.frontierSpawnEveryVisit)
   };
+  const hasSavedViewport =
+    Boolean(parsed?.hasSavedViewport) ||
+    profile.totalStrokes > 0 ||
+    Math.abs(profile.lastViewportX) > 1 ||
+    Math.abs(profile.lastViewportY) > 1;
   const bookmarks = Array.isArray(parsed?.bookmarks)
     ? parsed.bookmarks
         .filter((b) => b && typeof b.id === "string" && Number.isFinite(Number(b.x)) && Number.isFinite(Number(b.y)))
@@ -153,6 +159,7 @@ function loadLocalStore() {
     strokes,
     publishedIds: Array.isArray(parsed?.publishedIds) ? parsed.publishedIds : [],
     perfSettings,
+    hasSavedViewport,
     bookmarks
   };
 }
@@ -244,6 +251,9 @@ const state = {
     zoom: localStore.profile.lastViewportZoom
   },
   hasUrlSpot: Boolean(urlSpot),
+  hasUserMovedCamera: false,
+  hasAppliedFrontierSpawn: false,
+  pendingFrontierSpawn: !urlSpot && (localStore.perfSettings.frontierSpawnEveryVisit || !localStore.hasSavedViewport),
   showMinimap: false,
   showPigments: false,
   draftPoints: [],
@@ -326,7 +336,8 @@ function applyPerformanceSettings(next) {
     liveWallStream: Boolean(next.liveWallStream),
     liveAdmiresStream: Boolean(next.liveAdmiresStream),
     animationsEnabled: Boolean(next.animationsEnabled),
-    richSurfaceGrain: Boolean(next.richSurfaceGrain)
+    richSurfaceGrain: Boolean(next.richSurfaceGrain),
+    frontierSpawnEveryVisit: Boolean(next.frontierSpawnEveryVisit)
   };
   saveLocalStore(localStore);
   document.body.classList.toggle("no-animations", !localStore.perfSettings.animationsEnabled);
@@ -555,6 +566,7 @@ function scheduleViewportSave() {
         lastViewportZoom: state.camera.zoom
       }).catch(() => {});
     } else {
+      localStore.hasSavedViewport = true;
       localStore.profile.lastViewportX = state.camera.centerX;
       localStore.profile.lastViewportY = state.camera.centerY;
       localStore.profile.lastViewportZoom = state.camera.zoom;
@@ -571,6 +583,7 @@ function cancelCameraGlide() {
 }
 
 function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360) {
+  state.hasUserMovedCamera = true;
   const tx = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, targetX));
   const ty = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, targetY));
   const tz = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetZoom));
@@ -609,6 +622,7 @@ function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360) {
 }
 
 function panBy(dx, dy) {
+  state.hasUserMovedCamera = true;
   cancelCameraGlide();
   state.camera.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, state.camera.centerX - dx / state.camera.zoom));
   state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, state.camera.centerY - dy / state.camera.zoom));
@@ -618,6 +632,7 @@ function panBy(dx, dy) {
 }
 
 function zoomAround(factor, focalOffsetX = 0, focalOffsetY = 0) {
+  state.hasUserMovedCamera = true;
   cancelCameraGlide();
   const oldZ = state.camera.zoom;
   const newZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, oldZ * factor));
@@ -768,8 +783,75 @@ function ensureFreshPulseLoop() {
   state.freshPulseRaf = requestAnimationFrame(tick);
 }
 
+function pickFrontierSpawnPoint(strokes) {
+  if (!strokes || !strokes.length) return { x: 0, y: 0 };
+  const groups = new Map();
+  for (const s of strokes) {
+    const cx = (Number(s.minX) + Number(s.maxX)) * 0.5;
+    const cy = (Number(s.minY) + Number(s.maxY)) * 0.5;
+    const key = s.chunkId || chunkIdFor(cx, cy);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
+  }
+  const entries = [...groups.values()];
+  const chosenList = entries[Math.floor(Math.random() * entries.length)];
+  let sumX = 0;
+  let sumY = 0;
+  for (const s of chosenList) {
+    sumX += (Number(s.minX) + Number(s.maxX)) * 0.5;
+    sumY += (Number(s.minY) + Number(s.maxY)) * 0.5;
+  }
+  const centroidX = sumX / chosenList.length;
+  const centroidY = sumY / chosenList.length;
+
+  const anchor = chosenList[Math.floor(Math.random() * chosenList.length)];
+  const ax = (Number(anchor.minX) + Number(anchor.maxX)) * 0.5;
+  const ay = (Number(anchor.minY) + Number(anchor.maxY)) * 0.5;
+
+  const dx = ax - centroidX;
+  const dy = ay - centroidY;
+  const dist = Math.hypot(dx, dy);
+  let dirX;
+  let dirY;
+  if (dist > 24) {
+    dirX = dx / dist;
+    dirY = dy / dist;
+  } else {
+    const angle = Math.random() * Math.PI * 2;
+    dirX = Math.cos(angle);
+    dirY = Math.sin(angle);
+  }
+  const nudge = 160 + Math.random() * 160;
+  return {
+    x: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, ax + dirX * nudge)),
+    y: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, ay + dirY * nudge))
+  };
+}
+
+function tryApplyPendingFrontierSpawn(strokes) {
+  if (
+    !state.pendingFrontierSpawn ||
+    state.hasAppliedFrontierSpawn ||
+    state.hasUrlSpot ||
+    state.hasUserMovedCamera
+  ) {
+    return;
+  }
+  if (!strokes || !strokes.length) return;
+  const spot = pickFrontierSpawnPoint(strokes);
+  state.hasAppliedFrontierSpawn = true;
+  state.pendingFrontierSpawn = false;
+  state.camera = { centerX: spot.x, centerY: spot.y, zoom: 1 };
+  localStore.hasSavedViewport = true;
+  scheduleViewportSave();
+  const sx = sectorCoord(spot.x);
+  const sy = sectorCoord(spot.y);
+  showNotice(`Landed on the frontier · Sector (${sx}, ${sy})`);
+}
+
 function ingestCloudStrokes(strokes) {
   state.cloudStrokes = strokes;
+  tryApplyPendingFrontierSpawn(strokes);
   const ids = new Set(strokes.map((s) => s.id));
   if (state.knownCloudIds === null || !perfSettings().animationsEnabled || !perfSettings().liveWallStream) {
     state.knownCloudIds = ids;
@@ -975,6 +1057,7 @@ function getTouchPointers() {
 }
 
 function appendDraftSample(clientX, clientY) {
+  state.hasUserMovedCamera = true;
   const pt = screenToWorld(clientX, clientY);
   const prev = state.draftPoints[state.draftPoints.length - 1];
   if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.2) {
@@ -2434,6 +2517,16 @@ function renderModal() {
             <span class="toggle-slider"></span>
           </label>
         </div>
+        <div class="perf-row">
+          <div class="perf-row-text">
+            <div class="perf-row-label">Frontier Spawn Every Visit</div>
+            <div class="perf-row-sub">First visits drop near an active neighborhood automatically. Turn on to land in a fresh corner every session.</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-frontier-spawn" aria-label="Frontier Spawn Every Visit" ${perf.frontierSpawnEveryVisit ? "checked" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
       </div>
 
       <div>
@@ -2815,10 +2908,11 @@ function renderModal() {
     if (slowToggle) {
       slowToggle.onchange = (e) => {
         const enableSlow = Boolean(e.target.checked);
+        const cur = perfSettings();
         applyPerformanceSettings(
           enableSlow
-            ? { liveWallStream: false, liveAdmiresStream: false, animationsEnabled: false, richSurfaceGrain: false }
-            : { liveWallStream: true, liveAdmiresStream: true, animationsEnabled: true, richSurfaceGrain: true }
+            ? { ...cur, liveWallStream: false, liveAdmiresStream: false, animationsEnabled: false, richSurfaceGrain: false }
+            : { ...cur, liveWallStream: true, liveAdmiresStream: true, animationsEnabled: true, richSurfaceGrain: true }
         );
       };
     }
@@ -2837,6 +2931,10 @@ function renderModal() {
     const grainToggle = document.getElementById("toggle-rich-grain");
     if (grainToggle) {
       grainToggle.onchange = (e) => applyPerformanceSettings({ ...perfSettings(), richSurfaceGrain: Boolean(e.target.checked) });
+    }
+    const frontierToggle = document.getElementById("toggle-frontier-spawn");
+    if (frontierToggle) {
+      frontierToggle.onchange = (e) => applyPerformanceSettings({ ...perfSettings(), frontierSpawnEveryVisit: Boolean(e.target.checked) });
     }
 
     modalRoot.querySelectorAll("[data-studio-tool]").forEach((card) => {
@@ -3192,6 +3290,7 @@ function syncWallSubscription() {
         .then((strokes) => {
           state.cloudStrokes = strokes;
           state.knownCloudIds = new Set(strokes.map((s) => s.id));
+          tryApplyPendingFrontierSpawn(strokes);
           renderCanvas();
           renderHUD();
         })
@@ -3250,7 +3349,20 @@ async function initOptionalFirebase() {
             state.strokeWidth = state.selectedTool.defaultWidth;
             state.strokeOpacity = state.selectedTool.defaultOpacity;
             state.selectedBlendMode = "normal";
-            if (!state.hasUrlSpot) {
+            const isFreshProfile =
+              Number(profile.totalStrokes || 0) === 0 &&
+              Math.abs(Number(profile.lastViewportX || 0)) < 1 &&
+              Math.abs(Number(profile.lastViewportY || 0)) < 1 &&
+              Math.abs(Number(profile.lastViewportZoom || 1) - 1) < 0.01;
+            const wantsFrontier =
+              !state.hasUrlSpot &&
+              !state.hasUserMovedCamera &&
+              !state.hasAppliedFrontierSpawn &&
+              (isFreshProfile || perfSettings().frontierSpawnEveryVisit);
+            if (wantsFrontier) {
+              state.pendingFrontierSpawn = true;
+              tryApplyPendingFrontierSpawn(state.cloudStrokes);
+            } else if (!state.hasUrlSpot && !state.hasAppliedFrontierSpawn) {
               state.camera = {
                 centerX: Number(profile.lastViewportX || 0),
                 centerY: Number(profile.lastViewportY || 0),

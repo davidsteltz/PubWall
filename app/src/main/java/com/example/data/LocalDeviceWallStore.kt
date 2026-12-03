@@ -212,12 +212,29 @@ class LocalDeviceWallStore(context: Context) {
         prefs.edit().putBoolean(KEY_NAV_TIP_DISMISSED, true).apply()
     }
 
+    fun hasSavedViewport(): Boolean {
+        if (prefs.getBoolean(KEY_HAS_SAVED_VIEWPORT, false)) return true
+        val vx = java.lang.Double.longBitsToDouble(
+            prefs.getLong(KEY_VIEWPORT_X, java.lang.Double.doubleToRawLongBits(0.0))
+        )
+        val vy = java.lang.Double.longBitsToDouble(
+            prefs.getLong(KEY_VIEWPORT_Y, java.lang.Double.doubleToRawLongBits(0.0))
+        )
+        val total = prefs.getLong(KEY_TOTAL_STROKES, 0L)
+        return total > 0L || kotlin.math.abs(vx) > 1.0 || kotlin.math.abs(vy) > 1.0
+    }
+
+    fun markViewportSaved() {
+        prefs.edit().putBoolean(KEY_HAS_SAVED_VIEWPORT, true).apply()
+    }
+
     fun loadPerformanceSettings(): PerformanceSettings {
         return PerformanceSettings(
             liveWallStream = prefs.getBoolean(KEY_PERF_LIVE_WALL, true),
             liveAdmiresStream = prefs.getBoolean(KEY_PERF_LIVE_ADMIRES, true),
             animationsEnabled = prefs.getBoolean(KEY_PERF_ANIMATIONS, true),
-            richSurfaceGrain = prefs.getBoolean(KEY_PERF_RICH_GRAIN, true)
+            richSurfaceGrain = prefs.getBoolean(KEY_PERF_RICH_GRAIN, true),
+            frontierSpawnEveryVisit = prefs.getBoolean(KEY_PERF_FRONTIER_SPAWN, false)
         )
     }
 
@@ -227,6 +244,7 @@ class LocalDeviceWallStore(context: Context) {
             .putBoolean(KEY_PERF_LIVE_ADMIRES, settings.liveAdmiresStream)
             .putBoolean(KEY_PERF_ANIMATIONS, settings.animationsEnabled)
             .putBoolean(KEY_PERF_RICH_GRAIN, settings.richSurfaceGrain)
+            .putBoolean(KEY_PERF_FRONTIER_SPAWN, settings.frontierSpawnEveryVisit)
             .apply()
     }
 
@@ -368,6 +386,8 @@ class LocalDeviceWallStore(context: Context) {
         private const val KEY_PERF_LIVE_ADMIRES = "perf_live_admires_stream"
         private const val KEY_PERF_ANIMATIONS = "perf_animations_enabled"
         private const val KEY_PERF_RICH_GRAIN = "perf_rich_surface_grain"
+        private const val KEY_PERF_FRONTIER_SPAWN = "perf_frontier_spawn_every_visit"
+        private const val KEY_HAS_SAVED_VIEWPORT = "has_saved_viewport"
         private const val KEY_LOCAL_BOOKMARKS_JSON = "local_bookmarks_json"
 
         private const val DEFAULT_LOCAL_ARTIST_NAME = "Local Artist"

@@ -233,9 +233,17 @@ fun GuestWallScreen(
         }
     }
 
-    // Debounced camera persistence to device storage
-    LaunchedEffect(camera) {
+    var hasUserMovedCamera by remember { mutableStateOf(false) }
+    var hasAppliedFrontierSpawn by remember { mutableStateOf(false) }
+    val initialWantsFrontierSpawn = remember(localStore, performanceSettings.frontierSpawnEveryVisit) {
+        performanceSettings.frontierSpawnEveryVisit || !localStore.hasSavedViewport()
+    }
+
+    // Debounced camera persistence to device storage (only after user interaction or frontier landing)
+    LaunchedEffect(camera, hasUserMovedCamera, hasAppliedFrontierSpawn) {
+        if (!hasUserMovedCamera && !hasAppliedFrontierSpawn) return@LaunchedEffect
         delay(700L)
+        localStore.markViewportSaved()
         localState = localStore.updatePreferences(
             viewportX = camera.centerX,
             viewportY = camera.centerY,
@@ -310,6 +318,27 @@ fun GuestWallScreen(
                 hasInitializedPublicIds = true
             }
         }
+    }
+
+    // Frontier Spawn: land first-time visitors (or opt-in regulars) near an active neighborhood
+    LaunchedEffect(
+        publicWallStrokes,
+        initialWantsFrontierSpawn,
+        hasAppliedFrontierSpawn,
+        hasUserMovedCamera,
+        deepLinkSpot
+    ) {
+        if (!initialWantsFrontierSpawn || hasAppliedFrontierSpawn || hasUserMovedCamera || deepLinkSpot != null) {
+            return@LaunchedEffect
+        }
+        if (publicWallStrokes.isEmpty()) return@LaunchedEffect
+        val (fx, fy) = WallViewModel.pickFrontierSpawnPoint(publicWallStrokes)
+        hasAppliedFrontierSpawn = true
+        camera = CameraState(centerX = fx, centerY = fy, zoom = 1f)
+        localStore.markViewportSaved()
+        val sx = WallSectorMath.sectorCoord(fx)
+        val sy = WallSectorMath.sectorCoord(fy)
+        notice = "Landed on the frontier · Sector ($sx, $sy)"
     }
 
     LaunchedEffect(publicWallRepository, liveAdmiresOn) {
@@ -411,6 +440,7 @@ fun GuestWallScreen(
     }
 
     fun glideCameraTo(targetX: Float, targetY: Float, targetZoom: Float = 1f) {
+        hasUserMovedCamera = true
         val tx = targetX.coerceIn(-950_000f, 950_000f)
         val ty = targetY.coerceIn(-950_000f, 950_000f)
         val tz = targetZoom.coerceIn(WallViewModel.MIN_ZOOM, WallViewModel.MAX_ZOOM)
@@ -443,6 +473,7 @@ fun GuestWallScreen(
     // Handle incoming shared-spot deep links (?x=&y=&z=)
     LaunchedEffect(deepLinkSpot?.token) {
         val spot = deepLinkSpot ?: return@LaunchedEffect
+        hasUserMovedCamera = true
         glideCameraTo(spot.x, spot.y, spot.zoom)
         val sx = WallSectorMath.sectorCoord(spot.x)
         val sy = WallSectorMath.sectorCoord(spot.y)
@@ -468,6 +499,7 @@ fun GuestWallScreen(
     }
 
     fun panByScreenDelta(dx: Float, dy: Float) {
+        hasUserMovedCamera = true
         cancelGlide()
         val nextX = (camera.centerX - dx / camera.zoom).coerceIn(-950_000f, 950_000f)
         val nextY = (camera.centerY - dy / camera.zoom).coerceIn(-950_000f, 950_000f)
@@ -475,6 +507,7 @@ fun GuestWallScreen(
     }
 
     fun zoomAround(factor: Float, focalX: Float, focalY: Float) {
+        hasUserMovedCamera = true
         cancelGlide()
         val oldZoom = camera.zoom
         val newZoom = (oldZoom * factor).coerceIn(WallViewModel.MIN_ZOOM, WallViewModel.MAX_ZOOM)
@@ -545,6 +578,7 @@ fun GuestWallScreen(
             onViewportSizeChanged = { viewportSize = it },
             onBeginStroke = { pt ->
                 if (isGazer) return@InfiniteWallCanvas
+                hasUserMovedCamera = true
                 inspectedStroke = null
                 if (isQuotaExhausted) {
                     notice = "Hourly limit reached ($MAX_STROKES_PER_HOUR/$MAX_STROKES_PER_HOUR). " +
@@ -924,6 +958,7 @@ fun GuestWallScreen(
             viewportSizePx = viewportSize,
             isWideScreen = isWideScreen,
             onNavigateToWorld = { wx, wy ->
+                hasUserMovedCamera = true
                 cancelGlide()
                 camera = camera.copy(
                     centerX = wx.coerceIn(-950_000f, 950_000f),
