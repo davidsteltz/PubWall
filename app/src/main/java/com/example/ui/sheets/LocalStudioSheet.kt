@@ -558,19 +558,10 @@ fun LocalArtistStudioSheet(
                     }
                 }
                 Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = stringResource(
-                        R.string.studio_version_footer,
-                        BuildConfig.VERSION_NAME,
-                        BuildConfig.VERSION_CODE
-                    ),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 16.dp)
-                        .testTag("local_studio_version_footer")
+                StudioVersionFooter(
+                    syncModeLabel = "On-Device",
+                    slowModeEnabled = performanceSettings.isSlowConnectionMode,
+                    testTag = "local_studio_version_footer"
                 )
             }
         }

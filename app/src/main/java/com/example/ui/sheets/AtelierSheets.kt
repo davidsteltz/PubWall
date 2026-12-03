@@ -1,5 +1,9 @@
 package com.example.ui.sheets
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,11 +54,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.IconButton
 import com.example.BuildConfig
@@ -582,22 +589,77 @@ fun ArtistStudioSheet(
                     }
                 }
                 Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = stringResource(
-                        R.string.studio_version_footer,
-                        BuildConfig.VERSION_NAME,
-                        BuildConfig.VERSION_CODE
-                    ),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 16.dp)
-                        .testTag("studio_version_footer")
+                StudioVersionFooter(
+                    syncModeLabel = "Cloud",
+                    slowModeEnabled = uiState.performanceSettings.isSlowConnectionMode,
+                    testTag = "studio_version_footer"
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun StudioVersionFooter(
+    syncModeLabel: String,
+    slowModeEnabled: Boolean,
+    testTag: String
+) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(2400L)
+            copied = false
+        }
+    }
+
+    val versionLabel = stringResource(
+        R.string.studio_version_footer,
+        BuildConfig.VERSION_NAME,
+        BuildConfig.VERSION_CODE
+    )
+    val hintLabel = stringResource(
+        if (copied) R.string.studio_version_copied else R.string.studio_version_tap_hint
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 16.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable {
+                val deviceModel = listOfNotNull(
+                    Build.MANUFACTURER?.takeIf { it.isNotBlank() },
+                    Build.MODEL?.takeIf { it.isNotBlank() }
+                ).joinToString(" ").ifBlank { "Android" }
+                val slowLabel = if (slowModeEnabled) "On" else "Off"
+                val diagnostics =
+                    "PubWall Android v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) | " +
+                        "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) | " +
+                        "$deviceModel | Sync: $syncModeLabel | SlowMode: $slowLabel"
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("PubWall Support Info", diagnostics))
+                copied = true
+            }
+            .padding(vertical = 8.dp, horizontal = 12.dp)
+            .testTag(testTag)
+    ) {
+        Text(
+            text = versionLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = hintLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
     }
 }
 

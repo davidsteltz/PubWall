@@ -1,4 +1,5 @@
-import { CloudWallBridge } from "./cloud-sync.js?v=10";
+import { CloudWallBridge } from "./cloud-sync.js?v=11";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=11";
 import {
   ATELIER_PIGMENTS,
   DRAWING_TOOLS,
@@ -18,9 +19,16 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=10";
+} from "./renderer.js?v=11";
 
-const APP_VERSION = "11.0";
+const WEB_BUNDLE_REV = (() => {
+  try {
+    const rev = new URL(import.meta.url).searchParams.get("v");
+    return rev ? `r${rev}` : "dev";
+  } catch {
+    return "dev";
+  }
+})();
 const STORAGE_KEY = "pubwall_web_state_v1";
 const NAV_TIP_KEY = "pubwall_nav_tip_dismissed_v1";
 const COOKIE_NAME = "pubwall_device_id";
@@ -2236,7 +2244,10 @@ function renderModal() {
         `}
         <button class="btn primary full" id="btn-close-modal">Close</button>
       </div>
-      <div class="studio-version-footer">PubWall Web · v${APP_VERSION}</div>
+      <button type="button" class="studio-version-footer" id="btn-copy-support-info" title="Tap to copy version &amp; support info">
+        <span>${escapeHtml(formatWebVersionLabel())}</span>
+        <span class="studio-version-hint" id="studio-version-hint">Tap to copy support info</span>
+      </button>
     `;
   } else if (state.activeModal === "atlas") {
     const strokes = activeStrokes();
@@ -2613,6 +2624,9 @@ function renderModal() {
 
     const delBtn = document.getElementById("btn-delete-account");
     if (delBtn) delBtn.onclick = () => openModal("delete");
+
+    const copySupportBtn = document.getElementById("btn-copy-support-info");
+    if (copySupportBtn) copySupportBtn.onclick = copyWebSupportInfo;
   } else if (state.activeModal === "atlas") {
     document.getElementById("atlas-origin").onclick = () => {
       closeModal();
@@ -3129,6 +3143,52 @@ window.addEventListener("keydown", (e) => {
 setInterval(() => {
   renderHUD();
 }, 1000);
+
+function formatWebVersionLabel() {
+  return `PubWall Web · v${APP_VERSION_NAME} (${APP_VERSION_CODE}) · ${WEB_BUNDLE_REV}`;
+}
+
+function buildWebSupportInfo() {
+  const ua = navigator.userAgent || "";
+  let browser = "Browser";
+  if (/Edg\//.test(ua)) browser = "Edge";
+  else if (/Firefox\//.test(ua)) browser = "Firefox";
+  else if (/Chrome\//.test(ua) && !/Edg\//.test(ua)) browser = "Chrome";
+  else if (/Safari\//.test(ua) && !/Chrome\//.test(ua)) browser = "Safari";
+  const touchCapable = (navigator.maxTouchPoints || 0) > 0 ? "Touch" : "Pointer";
+  const syncMode = state.user ? "Cloud" : "On-Device";
+  const slowMode = isSlowConnectionMode(perfSettings()) ? "On" : "Off";
+  return `PubWall Web v${APP_VERSION_NAME} (${APP_VERSION_CODE}) ${WEB_BUNDLE_REV} | ${browser} | ${window.innerWidth}x${window.innerHeight} | ${touchCapable} | Sync: ${syncMode} | SlowMode: ${slowMode}`;
+}
+
+async function copyWebSupportInfo() {
+  const info = buildWebSupportInfo();
+  const hintEl = document.getElementById("studio-version-hint");
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(info);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = info;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    if (hintEl) {
+      hintEl.textContent = "Support info copied";
+      setTimeout(() => {
+        if (hintEl.isConnected) hintEl.textContent = "Tap to copy support info";
+      }, 2400);
+    }
+    showNotice("Support info copied to clipboard");
+  } catch {
+    showNotice(info);
+  }
+}
 
 document.body.classList.toggle("no-animations", !perfSettings().animationsEnabled);
 resizeCanvas();

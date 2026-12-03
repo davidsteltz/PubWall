@@ -1256,12 +1256,36 @@ body.drawing-active .minimap-card {
 }
 
 .studio-version-footer {
+  width: 100%;
+  border: none;
+  background: transparent;
+  border-radius: 10px;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
   text-align: center;
+  font-family: inherit;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.03em;
   color: var(--muted);
-  padding: 4px 0 2px;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+
+.studio-version-footer:hover {
+  background: rgba(35, 29, 25, 0.05);
+  color: var(--espresso);
+}
+
+.studio-version-hint {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--muted);
 }
 
 .refresh-btn {

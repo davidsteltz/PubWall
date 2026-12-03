@@ -1,4 +1,10 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.TaskAction
 
 plugins {
   alias(libs.plugins.android.application)
@@ -141,4 +147,34 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   // "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
+}
+
+abstract class SyncWebVersionTask : DefaultTask() {
+  @get:Input abstract val appVersionName: Property<String>
+  @get:Input abstract val appVersionCode: Property<Int>
+  @get:OutputFile abstract val outputFile: RegularFileProperty
+
+  @TaskAction
+  fun sync() {
+    val content = buildString {
+      appendLine("// Auto-synced from app/build.gradle.kts during Android builds (syncWebVersion task).")
+      appendLine("export const APP_VERSION_NAME = \"${appVersionName.get()}\";")
+      appendLine("export const APP_VERSION_CODE = ${appVersionCode.get()};")
+    }
+    val out = outputFile.get().asFile
+    if (!out.exists() || out.readText() != content) {
+      out.parentFile?.mkdirs()
+      out.writeText(content)
+    }
+  }
+}
+
+val syncWebVersion by tasks.registering(SyncWebVersionTask::class) {
+  appVersionName.set(android.defaultConfig.versionName ?: "1.0")
+  appVersionCode.set(android.defaultConfig.versionCode ?: 1)
+  outputFile.set(rootProject.layout.projectDirectory.file("docs/version.js"))
+}
+
+tasks.named("preBuild") {
+  dependsOn(syncWebVersion)
 }
