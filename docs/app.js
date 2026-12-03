@@ -1,5 +1,5 @@
-import { CloudWallBridge } from "./cloud-sync.js?v=11";
-import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=11";
+import { CloudWallBridge } from "./cloud-sync.js?v=12";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=12";
 import {
   ATELIER_PIGMENTS,
   DRAWING_TOOLS,
@@ -19,7 +19,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=11";
+} from "./renderer.js?v=12";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -31,6 +31,7 @@ const WEB_BUNDLE_REV = (() => {
 })();
 const STORAGE_KEY = "pubwall_web_state_v1";
 const NAV_TIP_KEY = "pubwall_nav_tip_dismissed_v1";
+const MINIMAP_POS_KEY = "pubwall_minimap_pos_v1";
 const COOKIE_NAME = "pubwall_device_id";
 const MAX_LOCAL_STROKES = 400;
 const MIN_ZOOM = 0.2;
@@ -377,6 +378,7 @@ function showNotice(msg) {
 const canvas = document.getElementById("wall-canvas");
 const ctx = canvas.getContext("2d");
 const minimapCard = document.getElementById("minimap-card");
+const minimapHeader = document.getElementById("minimap-header");
 const minimapCanvas = document.getElementById("minimap-canvas");
 const modalRoot = document.getElementById("modal-root");
 const emptyWhisper = document.getElementById("empty-whisper");
@@ -1363,6 +1365,135 @@ minimapCanvas.addEventListener("pointercancel", endMinimapDrag);
 minimapCanvas.addEventListener("lostpointercapture", endMinimapDrag);
 window.addEventListener("pointerup", endMinimapDrag);
 window.addEventListener("pointercancel", endMinimapDrag);
+
+// --- Draggable Minimap Card Repositioning (via header bar) ---
+const minimapCardMove = {
+  active: false,
+  pointerId: null,
+  startClientX: 0,
+  startClientY: 0,
+  startLeft: 0,
+  startTop: 0,
+  cardWidth: 214,
+  cardHeight: 196
+};
+
+function clampMinimapCoords(left, top, cardWidth, cardHeight) {
+  const margin = 12;
+  const minTop = 62;
+  const maxLeft = Math.max(margin, window.innerWidth - cardWidth - margin);
+  const maxTop = Math.max(minTop, window.innerHeight - cardHeight - 16);
+  return {
+    left: Math.round(Math.max(margin, Math.min(maxLeft, left))),
+    top: Math.round(Math.max(minTop, Math.min(maxTop, top)))
+  };
+}
+
+function applyMinimapCardPosition(left, top) {
+  const rect = minimapCard.getBoundingClientRect();
+  const w = rect.width || minimapCardMove.cardWidth || 214;
+  const h = rect.height || minimapCardMove.cardHeight || 196;
+  const clamped = clampMinimapCoords(left, top, w, h);
+  minimapCard.style.left = `${clamped.left}px`;
+  minimapCard.style.top = `${clamped.top}px`;
+  minimapCard.style.right = "auto";
+  return clamped;
+}
+
+function restoreMinimapCardPosition() {
+  try {
+    const raw = localStorage.getItem(MINIMAP_POS_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (Number.isFinite(parsed?.left) && Number.isFinite(parsed?.top)) {
+      applyMinimapCardPosition(parsed.left, parsed.top);
+    }
+  } catch {
+    // Use default top-right CSS position
+  }
+}
+
+function clampActiveMinimapPosition() {
+  if (!minimapCard || minimapCard.classList.contains("hidden")) return;
+  if (!minimapCard.style.left) return;
+  const left = parseFloat(minimapCard.style.left);
+  const top = parseFloat(minimapCard.style.top);
+  if (Number.isFinite(left) && Number.isFinite(top)) {
+    applyMinimapCardPosition(left, top);
+  }
+}
+
+function resetMinimapCardPosition() {
+  minimapCard.style.left = "";
+  minimapCard.style.top = "";
+  minimapCard.style.right = "";
+  try { localStorage.removeItem(MINIMAP_POS_KEY); } catch {}
+}
+
+function endMinimapCardMove(e) {
+  if (!minimapCardMove.active) return;
+  if (e && minimapCardMove.pointerId !== null && e.pointerId !== minimapCardMove.pointerId) return;
+  const capturedId = minimapCardMove.pointerId;
+  minimapCardMove.active = false;
+  minimapCardMove.pointerId = null;
+  minimapCard.classList.remove("card-dragging");
+  if (minimapHeader && capturedId !== null && minimapHeader.hasPointerCapture?.(capturedId)) {
+    try { minimapHeader.releasePointerCapture(capturedId); } catch {}
+  }
+  const left = parseFloat(minimapCard.style.left);
+  const top = parseFloat(minimapCard.style.top);
+  if (Number.isFinite(left) && Number.isFinite(top)) {
+    try { localStorage.setItem(MINIMAP_POS_KEY, JSON.stringify({ left, top })); } catch {}
+  }
+}
+
+if (minimapHeader) {
+  minimapHeader.addEventListener("pointerdown", (e) => {
+    if (e.target && e.target.closest("#minimap-close")) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = minimapCard.getBoundingClientRect();
+    minimapCardMove.active = true;
+    minimapCardMove.pointerId = e.pointerId;
+    minimapCardMove.startClientX = e.clientX;
+    minimapCardMove.startClientY = e.clientY;
+    minimapCardMove.startLeft = rect.left;
+    minimapCardMove.startTop = rect.top;
+    minimapCardMove.cardWidth = rect.width || 214;
+    minimapCardMove.cardHeight = rect.height || 196;
+    minimapCard.classList.add("card-dragging");
+    try { minimapHeader.setPointerCapture(e.pointerId); } catch {}
+  });
+
+  minimapHeader.addEventListener("pointermove", (e) => {
+    if (!minimapCardMove.active || e.pointerId !== minimapCardMove.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const dx = e.clientX - minimapCardMove.startClientX;
+    const dy = e.clientY - minimapCardMove.startClientY;
+    const clamped = clampMinimapCoords(
+      minimapCardMove.startLeft + dx,
+      minimapCardMove.startTop + dy,
+      minimapCardMove.cardWidth,
+      minimapCardMove.cardHeight
+    );
+    minimapCard.style.left = `${clamped.left}px`;
+    minimapCard.style.top = `${clamped.top}px`;
+    minimapCard.style.right = "auto";
+  });
+
+  minimapHeader.addEventListener("pointerup", endMinimapCardMove);
+  minimapHeader.addEventListener("pointercancel", endMinimapCardMove);
+  minimapHeader.addEventListener("lostpointercapture", endMinimapCardMove);
+  minimapHeader.addEventListener("dblclick", (e) => {
+    if (e.target && e.target.closest("#minimap-close")) return;
+    resetMinimapCardPosition();
+    showNotice("Minimap reset to top-right corner");
+  });
+}
+window.addEventListener("pointerup", endMinimapCardMove);
+window.addEventListener("pointercancel", endMinimapCardMove);
 
 // --- UI Rendering ---
 function renderHUD() {
@@ -3087,6 +3218,10 @@ elMinimapToggle.onclick = () => {
   state.showMinimap = !state.showMinimap;
   renderCanvas();
   renderHUD();
+  if (state.showMinimap) {
+    restoreMinimapCardPosition();
+    clampActiveMinimapPosition();
+  }
 };
 document.getElementById("minimap-close").onclick = () => {
   state.showMinimap = false;
@@ -3126,7 +3261,10 @@ document.querySelectorAll("[data-mode]").forEach((btn) => {
   };
 });
 
-window.addEventListener("resize", resizeCanvas);
+window.addEventListener("resize", () => {
+  resizeCanvas();
+  clampActiveMinimapPosition();
+});
 window.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (state.activeModal && state.activeModal !== "guidelines") {

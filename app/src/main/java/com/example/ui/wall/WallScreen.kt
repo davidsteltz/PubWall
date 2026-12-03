@@ -71,6 +71,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -730,7 +731,7 @@ fun WallScreen(
             }
         }
 
-        // Top-Start Interactive Infinite Wall Minimap (toggled from right-edge zoom controls)
+        // Top-End Interactive Infinite Wall Minimap (draggable via its header bar)
         WallMinimap(
             visible = showMinimap,
             strokes = strokes,
@@ -744,9 +745,10 @@ fun WallScreen(
             onDismiss = { showMinimap = false },
             freshInkPulses = freshInkPulses,
             modifier = Modifier
-                .align(Alignment.TopStart)
+                .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(top = 68.dp, start = 12.dp)
+                .padding(top = 68.dp, end = 12.dp)
+                .zIndex(2f)
                 .graphicsLayer { alpha = hudAlpha }
         )
 

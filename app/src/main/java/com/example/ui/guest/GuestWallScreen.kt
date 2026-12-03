@@ -73,6 +73,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -927,9 +928,10 @@ fun GuestWallScreen(
             onDismiss = { showMinimap = false },
             freshInkPulses = if (animationsOn && liveWallOn) freshInkPulses else emptyList(),
             modifier = Modifier
-                .align(Alignment.TopStart)
+                .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(top = 68.dp, start = 12.dp)
+                .padding(top = 68.dp, end = 12.dp)
+                .zIndex(2f)
                 .graphicsLayer { alpha = hudAlpha }
         )
 

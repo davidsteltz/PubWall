@@ -13,6 +13,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,9 +57,11 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,6 +82,7 @@ import com.example.viewmodel.CameraState
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 data class FreshInkPulse(
     val id: String,
@@ -187,6 +193,33 @@ fun WallMinimap(
 ) {
     var isExpanded by remember { mutableStateOf(false) }
     var pulseClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var cardOffsetX by remember { mutableFloatStateOf(0f) }
+    var cardOffsetY by remember { mutableFloatStateOf(0f) }
+    var cardSizePx by remember { mutableStateOf(IntSize.Zero) }
+    var isMovingCard by remember { mutableStateOf(false) }
+
+    val density = LocalDensity.current
+    val horizontalMarginPx = with(density) { 12.dp.toPx() }
+    val topBasePx = with(density) { 108.dp.toPx() }
+    val bottomClearancePx = with(density) { 120.dp.toPx() }
+    val minOffsetX = if (viewportSizePx.width > 0 && cardSizePx.width > 0) {
+        -(viewportSizePx.width - cardSizePx.width - horizontalMarginPx * 2f).coerceAtLeast(0f)
+    } else {
+        -1200f
+    }
+    val maxOffsetY = if (viewportSizePx.height > 0 && cardSizePx.height > 0) {
+        (viewportSizePx.height - cardSizePx.height - topBasePx - bottomClearancePx).coerceAtLeast(0f)
+    } else {
+        1200f
+    }
+
+    LaunchedEffect(minOffsetX, maxOffsetY) {
+        cardOffsetX = cardOffsetX.coerceIn(minOffsetX, 0f)
+        cardOffsetY = cardOffsetY.coerceIn(0f, maxOffsetY)
+    }
+
+    val latestMinOffsetX by rememberUpdatedState(minOffsetX)
+    val latestMaxOffsetY by rememberUpdatedState(maxOffsetY)
 
     LaunchedEffect(visible, freshInkPulses) {
         if (!visible || freshInkPulses.isEmpty()) return@LaunchedEffect
@@ -202,13 +235,18 @@ fun WallMinimap(
         visible = visible,
         enter = fadeIn() + scaleIn(
             initialScale = 0.9f,
-            transformOrigin = TransformOrigin(0f, 0f)
+            transformOrigin = TransformOrigin(1f, 0f)
         ),
         exit = fadeOut() + scaleOut(
             targetScale = 0.9f,
-            transformOrigin = TransformOrigin(0f, 0f)
+            transformOrigin = TransformOrigin(1f, 0f)
         ),
-        modifier = modifier
+        modifier = modifier.offset {
+            IntOffset(
+                x = cardOffsetX.coerceIn(minOffsetX, 0f).roundToInt(),
+                y = cardOffsetY.coerceIn(0f, maxOffsetY).roundToInt()
+            )
+        }
     ) {
         val cardWidth = when {
             isExpanded && isWideScreen -> 276.dp
@@ -238,10 +276,14 @@ fun WallMinimap(
         Surface(
             color = CharcoalPanel.copy(alpha = 0.94f),
             shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, CharcoalPanelElevated),
-            shadowElevation = 8.dp,
+            border = BorderStroke(
+                width = if (isMovingCard) 1.5.dp else 1.dp,
+                color = if (isMovingCard) OchreGold else CharcoalPanelElevated
+            ),
+            shadowElevation = if (isMovingCard) 14.dp else 8.dp,
             modifier = Modifier
                 .width(cardWidth)
+                .onSizeChanged { cardSizePx = it }
                 .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
                 .testTag("wall_minimap_card")
         ) {
@@ -249,7 +291,7 @@ fun WallMinimap(
                 modifier = Modifier.padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Header row: Label + Expand/Collapse + Close
+                // Header row: Draggable grip handle + Label + Expand/Collapse + Close
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -257,8 +299,38 @@ fun WallMinimap(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .pointerInput(Unit) {
+                                detectDragGestures(
+                                    onDragStart = { isMovingCard = true },
+                                    onDragEnd = { isMovingCard = false },
+                                    onDragCancel = { isMovingCard = false },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        cardOffsetX = (cardOffsetX + dragAmount.x)
+                                            .coerceIn(latestMinOffsetX, 0f)
+                                        cardOffsetY = (cardOffsetY + dragAmount.y)
+                                            .coerceIn(0f, latestMaxOffsetY)
+                                    }
+                                )
+                            }
+                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                            .testTag("minimap_drag_handle")
                     ) {
+                        Canvas(modifier = Modifier.size(width = 8.dp, height = 12.dp)) {
+                            val dotColor = LimestonePaperLight.copy(alpha = if (isMovingCard) 0.95f else 0.5f)
+                            val r = 1.1.dp.toPx()
+                            val cols = listOf(size.width * 0.25f, size.width * 0.75f)
+                            val rows = listOf(size.height * 0.18f, size.height * 0.5f, size.height * 0.82f)
+                            for (cy in rows) {
+                                for (cx in cols) {
+                                    drawCircle(color = dotColor, radius = r, center = Offset(cx, cy))
+                                }
+                            }
+                        }
                         Icon(
                             imageVector = PubWallIcons.MapOutlined,
                             contentDescription = null,
