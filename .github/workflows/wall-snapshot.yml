@@ -39,7 +39,7 @@ jobs:
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           CANVAS_MODULE_DIR: /tmp/pubwall-canvas
-          FORCE_SNAPSHOT: ${{ github.event_name == 'workflow_dispatch' && inputs.force || 'false' }}
+          FORCE_SNAPSHOT: ${{ github.event_name == 'workflow_dispatch' && inputs.force || 'true' }}
         run: node scripts/capture-wall-snapshot.mjs
 
       - name: Commit & publish archive to GitHub Pages

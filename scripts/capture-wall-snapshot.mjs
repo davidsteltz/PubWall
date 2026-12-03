@@ -11,7 +11,7 @@
  *   FIREBASE_SERVICE_ACCOUNT_JSON  - Full JSON contents of a Firebase service account key
  *
  * Optional environment variables:
- *   FORCE_SNAPSHOT=true            - Capture even if stroke list hasn't changed since last snapshot
+ *   FORCE_SNAPSHOT=false           - Skip capture if stroke list hasn't changed (default: true so time-lapse shows quiet periods)
  *   MAX_ARCHIVE_SNAPSHOTS=60       - Retention cap (default 60 = 30 days at 12-hour cadence)
  */
 
@@ -36,7 +36,7 @@ const FULL_HEIGHT = 2160;
 const THUMB_WIDTH = 768;
 const THUMB_HEIGHT = 432;
 const MAX_SNAPSHOTS = Math.max(4, Number.parseInt(process.env.MAX_ARCHIVE_SNAPSHOTS || "60", 10) || 60);
-const FORCE_SNAPSHOT = String(process.env.FORCE_SNAPSHOT || "").toLowerCase() === "true";
+const FORCE_SNAPSHOT = String(process.env.FORCE_SNAPSHOT ?? "true").toLowerCase() !== "false";
 
 // Load @napi-rs/canvas from either local node_modules or NODE_PATH (installed by GitHub Actions)
 function loadCanvasModule() {
