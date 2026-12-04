@@ -97,6 +97,7 @@ import com.example.data.SpatialStrokeIndex
 import com.example.data.StrokeHitTester
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
+import com.example.data.WallStrokeMerger
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.PigmentCraftDrawer
@@ -251,10 +252,14 @@ fun WallScreen(
             hasInitializedStrokeIds = true
             return@LaunchedEffect
         }
-        val newlyArrived = strokes.filter { it.id !in knownStrokeIds && it.userId != currentUserId }
+        val now = System.currentTimeMillis()
+        val newlyArrived = strokes.filter {
+            it.id !in knownStrokeIds &&
+                it.userId != currentUserId &&
+                WallStrokeMerger.isFreshLiveStroke(it, now)
+        }
         knownStrokeIds = currentIds
         if (newlyArrived.isNotEmpty()) {
-            val now = System.currentTimeMillis()
             val added = newlyArrived.map { s ->
                 FreshInkPulse(
                     id = s.id,
@@ -350,7 +355,10 @@ fun WallScreen(
                     )
                 }
             },
-            onViewportSizeChanged = { viewportSize = it },
+            onViewportSizeChanged = {
+                viewportSize = it
+                viewModel.updateViewportSize(it.width.toFloat(), it.height.toFloat())
+            },
             onBeginStroke = {
                 inspectedArtist = null
                 inspectedStroke = null
@@ -1384,6 +1392,7 @@ fun WallScreen(
             cameraY = uiState.camera.centerY,
             zoomPercent = zoomPercent,
             totalWallStrokes = strokes.size,
+            loadedSectorCount = uiState.loadedSectorCount,
             sectors = viewModel.computeActiveSectors(strokes),
             savedCorners = uiState.savedCorners,
             onDismiss = { showAtlasSheet = false },

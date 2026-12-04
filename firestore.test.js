@@ -644,5 +644,63 @@ test("Wall strokes accept optional valid blendMode and opacity bounds, reject in
   );
 });
 
+// 9. Sector-Chunked Cloud Loading (visibility + chunkId equality query alignment)
+test("Sector-chunked queries return targeted sector strokes for signed-in and Wall Gazer clients while rejecting unfiltered chunk queries", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("wall_strokes").doc("historic_sector_stroke").set(
+      validStrokePayload(ALICE_UID, {
+        chunkId: "c_4_-3",
+        pointsX: [5000.0, 5040.0],
+        pointsY: [-3400.0, -3380.0],
+        minX: 5000.0,
+        minY: -3400.0,
+        maxX: 5040.0,
+        maxY: -3380.0,
+      })
+    );
+    await ctx.firestore().collection("wall_strokes").doc("origin_sector_stroke").set(
+      validStrokePayload(BOB_UID, { chunkId: "c_0_0" })
+    );
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  // Signed-in sector query (matches WallRepository.fetchSectorStrokes & observeSectorStrokes)
+  const aliceSnap = await assertSucceeds(
+    aliceDb
+      .collection("wall_strokes")
+      .where("visibility", "==", "public")
+      .where("chunkId", "==", "c_4_-3")
+      .limit(400)
+      .get()
+  );
+  if (aliceSnap.size !== 1 || aliceSnap.docs[0].id !== "historic_sector_stroke") {
+    throw new Error(`Expected 1 historic stroke in c_4_-3, got ${aliceSnap.size}`);
+  }
+
+  // Read-only / Wall Gazer sector query MUST SUCCEED
+  const guestSnap = await assertSucceeds(
+    unauthDb
+      .collection("wall_strokes")
+      .where("visibility", "==", "public")
+      .where("chunkId", "==", "c_4_-3")
+      .limit(400)
+      .get()
+  );
+  if (guestSnap.size !== 1 || guestSnap.docs[0].id !== "historic_sector_stroke") {
+    throw new Error(`Expected 1 historic stroke for guest in c_4_-3, got ${guestSnap.size}`);
+  }
+
+  // Filtering by chunkId alone WITHOUT visibility == 'public' MUST FAIL (Query Trust Test)
+  await assertFails(
+    aliceDb.collection("wall_strokes").where("chunkId", "==", "c_4_-3").limit(400).get()
+  );
+  await assertFails(
+    unauthDb.collection("wall_strokes").where("chunkId", "==", "c_4_-3").limit(400).get()
+  );
+});
+
+
 
 

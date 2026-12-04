@@ -731,6 +731,7 @@ fun WallAtlasSheet(
     cameraY: Float,
     zoomPercent: Int,
     totalWallStrokes: Int,
+    loadedSectorCount: Int = 0,
     sectors: List<SectorSummary>,
     savedCorners: List<SavedCorner> = emptyList(),
     onDismiss: () -> Unit,
@@ -808,12 +809,23 @@ fun WallAtlasSheet(
                             color = Color.White.copy(alpha = 0.12f),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text(
-                                text = "$totalWallStrokes strokes",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LimestonePaperLight,
+                            Column(
+                                horizontalAlignment = Alignment.End,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
+                            ) {
+                                Text(
+                                    text = "$totalWallStrokes strokes",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LimestonePaperLight
+                                )
+                                if (loadedSectorCount > 0) {
+                                    Text(
+                                        text = "$loadedSectorCount sectors loaded",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = OchreContainer.copy(alpha = 0.85f)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

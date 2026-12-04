@@ -218,4 +218,44 @@ object WallSectorMath {
     fun sectorCenterWorld(cx: Int, cy: Int): Pair<Float, Float> {
         return ((cx + 0.5f) * WALL_SECTOR_SIZE) to ((cy + 0.5f) * WALL_SECTOR_SIZE)
     }
+
+    /**
+     * Computes the visible sector chunk IDs around the current camera viewport (plus a small
+     * prefetch margin so panning across sector seams feels instant), sorted nearest-first and
+     * capped at [maxSectors] so extreme zoom-out never triggers excessive Firestore reads.
+     */
+    fun visibleSectorIds(
+        centerX: Float,
+        centerY: Float,
+        zoom: Float,
+        viewportWidthPx: Float = 1080f,
+        viewportHeightPx: Float = 2200f,
+        maxSectors: Int = 9
+    ): List<String> {
+        val safeZoom = zoom.coerceAtLeast(0.2f)
+        val safeW = viewportWidthPx.coerceAtLeast(360f)
+        val safeH = viewportHeightPx.coerceAtLeast(640f)
+        val halfWorldW = (safeW * 0.5f) / safeZoom + 360f
+        val halfWorldH = (safeH * 0.5f) / safeZoom + 360f
+
+        val centerCx = sectorCoord(centerX)
+        val centerCy = sectorCoord(centerY)
+        val minCx = sectorCoord(centerX - halfWorldW).coerceAtLeast(centerCx - 2)
+        val maxCx = sectorCoord(centerX + halfWorldW).coerceAtMost(centerCx + 2)
+        val minCy = sectorCoord(centerY - halfWorldH).coerceAtLeast(centerCy - 2)
+        val maxCy = sectorCoord(centerY + halfWorldH).coerceAtMost(centerCy + 2)
+
+        val candidates = ArrayList<Triple<Int, Int, Int>>(9)
+        for (cx in minCx..maxCx) {
+            for (cy in minCy..maxCy) {
+                val dx = cx - centerCx
+                val dy = cy - centerCy
+                candidates.add(Triple(cx, cy, dx * dx + dy * dy))
+            }
+        }
+        candidates.sortBy { it.third }
+        return candidates
+            .take(maxSectors.coerceAtLeast(1))
+            .map { (cx, cy, _) -> "c_${cx}_${cy}" }
+    }
 }

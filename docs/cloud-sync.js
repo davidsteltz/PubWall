@@ -19,6 +19,8 @@ export class CloudWallBridge {
     this.sdk = null;
     this.unsubProfile = null;
     this.unsubWall = null;
+    this.unsubSector = null;
+    this.activeSectorKey = null;
     this.unsubBookmarks = null;
     this.unsubAdmires = null;
   }
@@ -70,8 +72,14 @@ export class CloudWallBridge {
     }
   }
 
+  detachSectorListener() {
+    if (this.unsubSector) { this.unsubSector(); this.unsubSector = null; }
+    this.activeSectorKey = null;
+  }
+
   detachWallListener() {
     if (this.unsubWall) { this.unsubWall(); this.unsubWall = null; }
+    this.detachSectorListener();
   }
 
   detachAdmiresListener() {
@@ -259,6 +267,75 @@ export class CloudWallBridge {
     });
     list.reverse();
     return list;
+  }
+
+  _strokeTimestampMs(stroke) {
+    const ts = stroke?.createdAt;
+    if (!ts) return Number.MAX_SAFE_INTEGER;
+    if (typeof ts.toMillis === "function") return ts.toMillis();
+    if (typeof ts.seconds === "number") return ts.seconds * 1000 + Math.floor((ts.nanoseconds || 0) / 1e6);
+    if (typeof ts === "number") return ts;
+    const parsed = Date.parse(String(ts));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  _mapStrokeSnapshot(qs, forUid) {
+    const rawGoogleName = forUid ? (this.auth?.currentUser?.displayName || "") : "";
+    const list = [];
+    qs.forEach((docSnap) => {
+      const data = docSnap.data() || {};
+      const displayAuthor = forUid && data.userId === forUid
+        ? maskRawGoogleNameIfUnchanged(data.authorName, rawGoogleName, "Wall Artist")
+        : sanitizeCustomArtistName(data.authorName, "Wall Artist");
+      list.push({
+        id: docSnap.id,
+        ...data,
+        authorName: displayAuthor
+      });
+    });
+    list.sort((a, b) => this._strokeTimestampMs(a) - this._strokeTimestampMs(b));
+    return list;
+  }
+
+  /**
+   * One-shot sector-chunked fetch (`visibility == "public"` AND `chunkId == chunkId`) so older
+   * neighborhoods load on demand even after the global live stream exceeds 1,200 strokes.
+   */
+  async fetchSectorStrokes(chunkId, forUid = null, limitCount = 400) {
+    if (!this.configured || !this.initialized || !chunkId) return [];
+    const sectorQuery = this.sdk.query(
+      this.sdk.collection(this.db, "wall_strokes"),
+      this.sdk.where("visibility", "==", "public"),
+      this.sdk.where("chunkId", "==", chunkId),
+      this.sdk.limit(limitCount)
+    );
+    const qs = await this.sdk.getDocs(sectorQuery);
+    return this._mapStrokeSnapshot(qs, forUid);
+  }
+
+  /**
+   * Live snapshot listener scoped to the active center sector (`visibility == "public"` AND
+   * `chunkId == chunkId`), keeping real-time ink visible in deep or historic neighborhoods.
+   */
+  subscribeActiveSector(chunkId, forUid, onStrokes, onError) {
+    if (!this.configured || !this.initialized || !chunkId) return;
+    const key = `${chunkId}::${forUid || "anon"}`;
+    if (this.activeSectorKey === key && this.unsubSector) return;
+    this.detachSectorListener();
+    this.activeSectorKey = key;
+    const sectorQuery = this.sdk.query(
+      this.sdk.collection(this.db, "wall_strokes"),
+      this.sdk.where("visibility", "==", "public"),
+      this.sdk.where("chunkId", "==", chunkId),
+      this.sdk.limit(400)
+    );
+    this.unsubSector = this.sdk.onSnapshot(
+      sectorQuery,
+      (qs) => {
+        onStrokes(this._mapStrokeSnapshot(qs, forUid));
+      },
+      (err) => { if (onError) onError(err); }
+    );
   }
 
   subscribeAdmires(onAdmires, onError) {

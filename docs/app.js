@@ -1,5 +1,5 @@
-import { CloudWallBridge } from "./cloud-sync.js?v=14";
-import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=14";
+import { CloudWallBridge } from "./cloud-sync.js?v=15";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=15";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -26,7 +26,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=14";
+} from "./renderer.js?v=15";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -231,6 +231,12 @@ const state = {
   user: null,
   cloudProfile: null,
   cloudStrokes: [],
+  sectorCache: new Map(), // chunkId -> strokes[] (LRU capped at 48 sectors)
+  pendingSectorFetches: new Set(),
+  activeSectorStrokes: [],
+  deletedCloudStrokeIds: new Set(),
+  mergedCloudStrokes: [],
+  sectorLoadTimer: null,
   cloudBookmarks: [],
   admires: [],
   admireCountByStroke: new Map(),
@@ -366,17 +372,172 @@ function activeProfile() {
   return state.user && state.cloudProfile ? state.cloudProfile : localStore.profile;
 }
 
+const MAX_CACHED_SECTORS = 48;
+
+function strokeTimestampMs(stroke) {
+  const ts = stroke?.createdAt;
+  if (!ts) return Number.MAX_SAFE_INTEGER;
+  if (typeof ts.toMillis === "function") return ts.toMillis();
+  if (typeof ts.seconds === "number") return ts.seconds * 1000 + Math.floor((ts.nanoseconds || 0) / 1e6);
+  if (typeof ts === "number") return ts;
+  const parsed = Date.parse(String(ts));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function isFreshLiveStroke(stroke, nowMs = Date.now(), maxAgeMs = 90000) {
+  const ts = stroke?.createdAt;
+  if (!ts) return true;
+  const ms = strokeTimestampMs(stroke);
+  return ms === Number.MAX_SAFE_INTEGER || (nowMs - ms) <= maxAgeMs;
+}
+
+function putSectorCacheLru(chunkId, strokes) {
+  if (!chunkId) return;
+  if (state.sectorCache.has(chunkId)) {
+    state.sectorCache.delete(chunkId);
+  }
+  state.sectorCache.set(chunkId, strokes);
+  while (state.sectorCache.size > MAX_CACHED_SECTORS) {
+    const oldestKey = state.sectorCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    state.sectorCache.delete(oldestKey);
+  }
+}
+
+function rebuildMergedCloudStrokes() {
+  const deleted = state.deletedCloudStrokeIds;
+  if (state.sectorCache.size === 0 && state.activeSectorStrokes.length === 0 && deleted.size === 0) {
+    state.mergedCloudStrokes = state.cloudStrokes;
+    return;
+  }
+  const byId = new Map();
+  for (const list of state.sectorCache.values()) {
+    for (const s of list) {
+      if (s && s.id && !deleted.has(s.id)) byId.set(s.id, s);
+    }
+  }
+  for (const s of state.cloudStrokes) {
+    if (s && s.id && !deleted.has(s.id)) byId.set(s.id, s);
+  }
+  for (const s of state.activeSectorStrokes) {
+    if (s && s.id && !deleted.has(s.id)) byId.set(s.id, s);
+  }
+  const merged = Array.from(byId.values());
+  merged.sort((a, b) => strokeTimestampMs(a) - strokeTimestampMs(b));
+  state.mergedCloudStrokes = merged;
+}
+
+function computeVisibleSectorIds(maxSectors = 9) {
+  const safeZoom = Math.max(MIN_ZOOM, Number(state.camera.zoom) || 1);
+  const safeW = Math.max(360, viewW || 1280);
+  const safeH = Math.max(640, viewH || 800);
+  const halfWorldW = (safeW * 0.5) / safeZoom + 360;
+  const halfWorldH = (safeH * 0.5) / safeZoom + 360;
+
+  const centerCx = sectorCoord(state.camera.centerX);
+  const centerCy = sectorCoord(state.camera.centerY);
+  const minCx = Math.max(centerCx - 2, sectorCoord(state.camera.centerX - halfWorldW));
+  const maxCx = Math.min(centerCx + 2, sectorCoord(state.camera.centerX + halfWorldW));
+  const minCy = Math.max(centerCy - 2, sectorCoord(state.camera.centerY - halfWorldH));
+  const maxCy = Math.min(centerCy + 2, sectorCoord(state.camera.centerY + halfWorldH));
+
+  const candidates = [];
+  for (let cx = minCx; cx <= maxCx; cx++) {
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      const dx = cx - centerCx;
+      const dy = cy - centerCy;
+      candidates.push({ id: `c_${cx}_${cy}`, distSq: dx * dx + dy * dy });
+    }
+  }
+  candidates.sort((a, b) => a.distSq - b.distSq);
+  return candidates.slice(0, Math.max(1, maxSectors)).map((c) => c.id);
+}
+
+function syncActiveSectorSubscription() {
+  if (!cloud.configured || !cloud.initialized) return;
+  if (!perfSettings().liveWallStream) {
+    cloud.detachSectorListener();
+    state.activeSectorStrokes = [];
+    rebuildMergedCloudStrokes();
+    return;
+  }
+  const centerChunk = chunkIdFor(state.camera.centerX, state.camera.centerY);
+  const uid = state.user ? state.user.uid : null;
+  cloud.subscribeActiveSector(
+    centerChunk,
+    uid,
+    (strokes) => {
+      state.activeSectorStrokes = strokes;
+      putSectorCacheLru(centerChunk, strokes);
+      rebuildMergedCloudStrokes();
+      renderCanvas();
+      renderHUD();
+    },
+    () => {}
+  );
+}
+
+async function fetchVisibleSectorsNow(forceRefresh = false) {
+  if (!cloud.configured || !cloud.initialized) return;
+  const uid = state.user ? state.user.uid : null;
+  const visibleIds = computeVisibleSectorIds(9);
+  const targets = visibleIds.filter((id) => {
+    if (state.pendingSectorFetches.has(id)) return false;
+    return forceRefresh || !state.sectorCache.has(id);
+  });
+  if (targets.length === 0) return;
+
+  for (const id of targets) state.pendingSectorFetches.add(id);
+  try {
+    const results = await Promise.all(
+      targets.map(async (chunkId) => {
+        try {
+          const strokes = await cloud.fetchSectorStrokes(chunkId, uid);
+          return [chunkId, strokes];
+        } catch {
+          return null;
+        }
+      })
+    );
+    let updated = false;
+    for (const entry of results) {
+      if (!entry) continue;
+      putSectorCacheLru(entry[0], entry[1]);
+      updated = true;
+    }
+    if (updated) {
+      rebuildMergedCloudStrokes();
+      renderCanvas();
+      renderHUD();
+      if (state.activeModal === "atlas") renderModal();
+    }
+  } finally {
+    for (const id of targets) state.pendingSectorFetches.delete(id);
+  }
+}
+
+function scheduleViewportSectorLoad() {
+  if (!cloud.configured || !cloud.initialized) return;
+  if (state.sectorLoadTimer) clearTimeout(state.sectorLoadTimer);
+  state.sectorLoadTimer = setTimeout(() => {
+    state.sectorLoadTimer = null;
+    syncActiveSectorSubscription();
+    fetchVisibleSectorsNow(false);
+  }, 260);
+}
+
 function activeStrokes() {
+  const cloudCombined = state.mergedCloudStrokes;
   if (state.user) {
     const blocked = new Set(activeProfile().blockedUserIds || []);
-    return blocked.size ? state.cloudStrokes.filter((s) => !blocked.has(s.userId)) : state.cloudStrokes;
+    return blocked.size ? cloudCombined.filter((s) => !blocked.has(s.userId)) : cloudCombined;
   }
   if (state.wallGazer) {
-    return state.cloudStrokes.length ? state.cloudStrokes : localStore.strokes;
+    return cloudCombined.length ? cloudCombined : localStore.strokes;
   }
   const publishedSet = new Set(localStore.publishedIds || []);
   const pendingLocal = localStore.strokes.filter((s) => !publishedSet.has(s.id));
-  return state.cloudStrokes.length ? [...state.cloudStrokes, ...pendingLocal] : localStore.strokes;
+  return cloudCombined.length ? [...cloudCombined, ...pendingLocal] : localStore.strokes;
 }
 
 let spatialIndexCache = { len: -1, firstId: "", lastId: "", midId: "", index: null };
@@ -557,6 +718,7 @@ function renderCanvas() {
 }
 
 function scheduleViewportSave() {
+  scheduleViewportSectorLoad();
   if (state.viewportSaveTimer) clearTimeout(state.viewportSaveTimer);
   state.viewportSaveTimer = setTimeout(() => {
     if (state.user && state.cloudProfile) {
@@ -851,6 +1013,7 @@ function tryApplyPendingFrontierSpawn(strokes) {
 
 function ingestCloudStrokes(strokes) {
   state.cloudStrokes = strokes;
+  rebuildMergedCloudStrokes();
   tryApplyPendingFrontierSpawn(strokes);
   const ids = new Set(strokes.map((s) => s.id));
   if (state.knownCloudIds === null || !perfSettings().animationsEnabled || !perfSettings().liveWallStream) {
@@ -858,7 +1021,10 @@ function ingestCloudStrokes(strokes) {
     return;
   }
   const myId = state.user ? state.user.uid : localStore.deviceId;
-  const newlyArrived = strokes.filter((s) => !state.knownCloudIds.has(s.id) && s.userId !== myId);
+  const nowMs = Date.now();
+  const newlyArrived = strokes.filter(
+    (s) => !state.knownCloudIds.has(s.id) && s.userId !== myId && isFreshLiveStroke(s, nowMs)
+  );
   state.knownCloudIds = ids;
   if (newlyArrived.length > 0) {
     const now = Date.now();
@@ -931,6 +1097,7 @@ async function finishDraftStroke() {
             ...payload
           }
         ];
+        rebuildMergedCloudStrokes();
       }
       const nextTotal = Number(state.cloudProfile.totalStrokes || 0) + 1;
       const nextDays = state.cloudProfile.lastActiveDay !== todayUtc
@@ -990,13 +1157,21 @@ async function finishDraftStroke() {
 async function undoLastStroke() {
   const bucket = currentHourBucket();
   if (state.user && state.cloudProfile) {
-    const myLatest = [...state.cloudStrokes].reverse().find((s) => s.userId === state.user.uid);
+    const myLatest = [...state.mergedCloudStrokes].reverse().find((s) => s.userId === state.user.uid);
     if (!myLatest) return;
     try {
       await cloud.undoStroke(state.user.uid, state.cloudProfile, myLatest.id, bucket);
+      state.deletedCloudStrokeIds.add(myLatest.id);
+      for (const [k, list] of state.sectorCache.entries()) {
+        if (list.some((s) => s.id === myLatest.id)) {
+          state.sectorCache.set(k, list.filter((s) => s.id !== myLatest.id));
+        }
+      }
+      state.activeSectorStrokes = state.activeSectorStrokes.filter((s) => s.id !== myLatest.id);
       if (!perfSettings().liveWallStream) {
         state.cloudStrokes = state.cloudStrokes.filter((s) => s.id !== myLatest.id);
       }
+      rebuildMergedCloudStrokes();
       showNotice("Undid last stroke and refunded quota.");
     } catch (err) {
       showNotice(err?.message || "Could not undo stroke.");
@@ -2012,7 +2187,9 @@ async function manualRefreshWall() {
     const strokes = await cloud.fetchPublicWallOnce(state.user ? state.user.uid : null);
     state.cloudStrokes = strokes;
     state.knownCloudIds = new Set(strokes.map((s) => s.id));
-    showNotice(`Wall refreshed · ${strokes.length} strokes`);
+    await fetchVisibleSectorsNow(true);
+    rebuildMergedCloudStrokes();
+    showNotice(`Wall refreshed · ${state.mergedCloudStrokes.length} strokes`);
   } catch (err) {
     showNotice(err?.message || "Unable to refresh wall right now.");
   } finally {
@@ -2624,7 +2801,10 @@ function renderModal() {
           <div style="font-size:12px;font-weight:700;color:var(--ochre-soft);">SECTOR (${sx}, ${sy})</div>
           <div style="font-size:12px;opacity:0.8;">X ${Math.round(state.camera.centerX)} · Y ${Math.round(state.camera.centerY)} · ${Math.round(state.camera.zoom * 100)}%</div>
         </div>
-        <span class="badge" style="background:rgba(255,255,255,0.14);color:#FFF;">${strokes.length} strokes</span>
+        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:2px;">
+          <span class="badge" style="background:rgba(255,255,255,0.14);color:#FFF;">${strokes.length} strokes</span>
+          ${state.sectorCache.size > 0 ? `<span style="font-size:10.5px;color:var(--ochre-soft);opacity:0.9;">${state.sectorCache.size} sectors loaded</span>` : ""}
+        </div>
       </div>
       <div class="btn-row">
         <button class="btn" id="atlas-origin">Origin</button>
@@ -3283,13 +3463,17 @@ function syncWallSubscription() {
         if (state.user) showNotice(err?.message || "Unable to sync live wall.");
       }
     );
+    syncActiveSectorSubscription();
   } else {
     cloud.detachWallListener();
+    state.activeSectorStrokes = [];
+    rebuildMergedCloudStrokes();
     if (state.cloudStrokes.length === 0) {
       cloud.fetchPublicWallOnce(uid)
         .then((strokes) => {
           state.cloudStrokes = strokes;
           state.knownCloudIds = new Set(strokes.map((s) => s.id));
+          rebuildMergedCloudStrokes();
           tryApplyPendingFrontierSpawn(strokes);
           renderCanvas();
           renderHUD();
@@ -3297,6 +3481,7 @@ function syncWallSubscription() {
         .catch(() => {});
     }
   }
+  scheduleViewportSectorLoad();
 }
 
 function syncAdmiresSubscription() {
@@ -3368,6 +3553,7 @@ async function initOptionalFirebase() {
                 centerY: Number(profile.lastViewportY || 0),
                 zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(profile.lastViewportZoom || 1)))
               };
+              scheduleViewportSectorLoad();
             }
             if (!profile.guidelinesAccepted) {
               openModal("guidelines");

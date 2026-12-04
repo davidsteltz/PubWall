@@ -20,16 +20,21 @@ import com.example.data.WallAdmire
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
+import com.example.data.WallStrokeMerger
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -80,6 +85,7 @@ data class WallUiState(
     val isSubmittingReport: Boolean = false,
     val isDeletingAccount: Boolean = false,
     val isRefreshingWall: Boolean = false,
+    val loadedSectorCount: Int = 0,
     val performanceSettings: PerformanceSettings = PerformanceSettings.Full,
     val savedCorners: List<SavedCorner> = emptyList(),
     val admireCountsByStroke: Map<String, Int> = emptyMap(),
@@ -118,6 +124,9 @@ class WallViewModel(
     val uiState: StateFlow<WallUiState> = _uiState.asStateFlow()
 
     private val manualWallStrokes = MutableStateFlow<List<WallStroke>>(emptyList())
+    private val sectorCacheFlow = MutableStateFlow<Map<String, List<WallStroke>>>(emptyMap())
+    private val deletedStrokeIdsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val viewportSizeFlow = MutableStateFlow(1080f to 2200f)
 
     private val blockedIdsFlow = _uiState
         .map { it.profile.blockedUserIds.toSet() }
@@ -131,6 +140,10 @@ class WallViewModel(
         .map { it.performanceSettings.liveAdmiresStream }
         .distinctUntilChanged()
 
+    private val centerChunkIdFlow = _uiState
+        .map { WallSectorMath.chunkIdFor(it.camera.centerX, it.camera.centerY) }
+        .distinctUntilChanged()
+
     private val rawWallStrokesFlow = liveWallStreamFlow.flatMapLatest { liveEnabled ->
         if (liveEnabled) {
             repository.observePublicWallStrokes()
@@ -139,15 +152,39 @@ class WallViewModel(
         }
     }
 
+    private val focusedSectorStrokesFlow = combine(
+        liveWallStreamFlow,
+        centerChunkIdFlow
+    ) { liveEnabled, chunkId ->
+        liveEnabled to chunkId
+    }
+        .distinctUntilChanged()
+        .flatMapLatest { (liveEnabled, chunkId) ->
+            if (liveEnabled) {
+                repository.observeSectorStrokes(chunkId = chunkId, forUserId = currentUserId)
+            } else {
+                flowOf(emptyList())
+            }
+        }
+
     val wallFeedState: StateFlow<WallFeedState> = combine(
         rawWallStrokesFlow,
+        sectorCacheFlow,
+        focusedSectorStrokesFlow,
+        deletedStrokeIdsFlow,
         blockedIdsFlow
-    ) { strokes, blockedIds ->
-        syncUndoStackWithServerStrokes(strokes)
+    ) { globalStrokes, sectorCache, focusedSectorStrokes, deletedIds, blockedIds ->
+        val merged = WallStrokeMerger.merge(
+            globalStrokes = globalStrokes,
+            sectorCache = sectorCache,
+            focusedSectorStrokes = focusedSectorStrokes,
+            deletedIds = deletedIds
+        )
+        syncUndoStackWithServerStrokes(merged)
         val filtered = if (blockedIds.isEmpty()) {
-            strokes
+            merged
         } else {
-            strokes.filter { it.userId !in blockedIds }
+            merged.filter { it.userId !in blockedIds }
         }
         WallFeedState.Ready(filtered) as WallFeedState
     }
@@ -181,9 +218,60 @@ class WallViewModel(
         observeSavedCorners()
         observeWallAdmires()
         observeFrontierSpawnReadiness()
+        observeVisibleSectorChunks()
         startQuotaClockTicker()
         if (!initialPerformanceSettings.liveWallStream) {
             manualRefreshWall(silent = true)
+        }
+    }
+
+    fun updateViewportSize(widthPx: Float, heightPx: Float) {
+        if (widthPx > 0f && heightPx > 0f) {
+            viewportSizeFlow.value = widthPx to heightPx
+        }
+    }
+
+    private fun observeVisibleSectorChunks() {
+        viewModelScope.launch {
+            combine(
+                _uiState.map { it.camera }.distinctUntilChanged(),
+                viewportSizeFlow
+            ) { cam, size ->
+                WallSectorMath.visibleSectorIds(
+                    centerX = cam.centerX,
+                    centerY = cam.centerY,
+                    zoom = cam.zoom,
+                    viewportWidthPx = size.first,
+                    viewportHeightPx = size.second,
+                    maxSectors = 9
+                )
+            }
+                .distinctUntilChanged()
+                .collectLatest { sectorIds ->
+                    delay(260L)
+                    val cachedKeys = sectorCacheFlow.value.keys
+                    val missing = sectorIds.filter { it !in cachedKeys }
+                    if (missing.isEmpty()) return@collectLatest
+                    fetchAndCacheSectors(missing)
+                }
+        }
+    }
+
+    private suspend fun fetchAndCacheSectors(sectorIds: List<String>) {
+        if (sectorIds.isEmpty()) return
+        val fetched = coroutineScope {
+            sectorIds.map { chunkId ->
+                async {
+                    val res = repository.fetchSectorStrokes(chunkId = chunkId, forUserId = currentUserId)
+                    res.getOrNull()?.let { chunkId to it }
+                }
+            }.awaitAll().filterNotNull().toMap()
+        }
+        if (fetched.isNotEmpty()) {
+            sectorCacheFlow.update { current ->
+                WallStrokeMerger.putLru(current, fetched)
+            }
+            _uiState.update { it.copy(loadedSectorCount = sectorCacheFlow.value.size) }
         }
     }
 
@@ -356,12 +444,24 @@ class WallViewModel(
         if (_uiState.value.isRefreshingWall) return
         _uiState.update { it.copy(isRefreshingWall = true) }
         viewModelScope.launch {
+            val cam = _uiState.value.camera
+            val vp = viewportSizeFlow.value
+            val visibleSectors = WallSectorMath.visibleSectorIds(
+                centerX = cam.centerX,
+                centerY = cam.centerY,
+                zoom = cam.zoom,
+                viewportWidthPx = vp.first,
+                viewportHeightPx = vp.second,
+                maxSectors = 9
+            )
             val res = repository.fetchPublicWallStrokesOnce(forUserId = currentUserId)
+            fetchAndCacheSectors(visibleSectors)
             _uiState.update { it.copy(isRefreshingWall = false) }
             res.onSuccess { list ->
                 manualWallStrokes.value = list
                 if (!silent) {
-                    showNotice("Wall refreshed (${list.size} strokes).")
+                    val totalVisibleCount = (wallFeedState.value as? WallFeedState.Ready)?.strokes?.size ?: list.size
+                    showNotice("Wall refreshed ($totalVisibleCount strokes).")
                 }
             }.onFailure { err ->
                 if (!silent) {
@@ -751,6 +851,10 @@ class WallViewModel(
             )
             _uiState.update { it.copy(isUndoing = false) }
             result.onSuccess {
+                deletedStrokeIdsFlow.update { it + targetStrokeId }
+                sectorCacheFlow.update { cache ->
+                    cache.mapValues { (_, list) -> list.filterNot { it.id == targetStrokeId } }
+                }
                 showNotice("Last stroke undone (+1 hourly quota restored).")
                 if (!_uiState.value.performanceSettings.liveWallStream) {
                     manualRefreshWall(silent = true)

@@ -99,6 +99,7 @@ import com.example.data.WallAdmire
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
+import com.example.data.WallStrokeMerger
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.PigmentCraftDrawer
@@ -124,6 +125,9 @@ import com.example.viewmodel.CameraState
 import com.example.viewmodel.InteractionMode
 import com.example.viewmodel.WallViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -265,6 +269,8 @@ fun GuestWallScreen(
 
     val publicWallRepository = remember(context) { WallRepository(context) }
     var publicWallStrokes by remember { mutableStateOf<List<WallStroke>>(emptyList()) }
+    var sectorStrokeCache by remember { mutableStateOf<Map<String, List<WallStroke>>>(emptyMap()) }
+    var activeSectorStrokes by remember { mutableStateOf<List<WallStroke>>(emptyList()) }
     var publicAdmires by remember { mutableStateOf<List<WallAdmire>>(emptyList()) }
     var hasInitializedPublicIds by remember { mutableStateOf(false) }
     var knownPublicIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -275,6 +281,7 @@ fun GuestWallScreen(
     val animationsOn = performanceSettings.animationsEnabled
     val liveWallOn = performanceSettings.liveWallStream
     val liveAdmiresOn = performanceSettings.liveAdmiresStream
+    val currentCenterChunkId = WallSectorMath.chunkIdFor(camera.centerX, camera.centerY)
 
     LaunchedEffect(animationsOn, liveWallOn) {
         if (!animationsOn || !liveWallOn) {
@@ -292,10 +299,12 @@ fun GuestWallScreen(
                     knownPublicIds = currentIds
                     hasInitializedPublicIds = true
                 } else {
-                    val newlyArrived = strokes.filter { it.id !in knownPublicIds }
+                    val now = System.currentTimeMillis()
+                    val newlyArrived = strokes.filter {
+                        it.id !in knownPublicIds && WallStrokeMerger.isFreshLiveStroke(it, now)
+                    }
                     knownPublicIds = currentIds
                     if (newlyArrived.isNotEmpty()) {
-                        val now = System.currentTimeMillis()
                         val added = newlyArrived.map { s ->
                             FreshInkPulse(
                                 id = s.id,
@@ -317,6 +326,44 @@ fun GuestWallScreen(
                 knownPublicIds = strokes.map { it.id }.toSet()
                 hasInitializedPublicIds = true
             }
+        }
+    }
+
+    // Live stream for the focused center sector so historic neighborhoods receive real-time ink
+    LaunchedEffect(publicWallRepository, currentCenterChunkId, liveWallOn) {
+        if (!liveWallOn) {
+            activeSectorStrokes = emptyList()
+            return@LaunchedEffect
+        }
+        publicWallRepository.observeSectorStrokes(chunkId = currentCenterChunkId).collect { strokes ->
+            activeSectorStrokes = strokes
+        }
+    }
+
+    // Debounced on-demand sector-chunked loader as the user pans/zooms across neighborhoods
+    LaunchedEffect(publicWallRepository, camera, viewportSize) {
+        delay(260L)
+        val visibleIds = WallSectorMath.visibleSectorIds(
+            centerX = camera.centerX,
+            centerY = camera.centerY,
+            zoom = camera.zoom,
+            viewportWidthPx = if (viewportSize.width > 0) viewportSize.width.toFloat() else 1080f,
+            viewportHeightPx = if (viewportSize.height > 0) viewportSize.height.toFloat() else 2200f,
+            maxSectors = 9
+        )
+        val missing = visibleIds.filter { it !in sectorStrokeCache }
+        if (missing.isEmpty()) return@LaunchedEffect
+        val fetched = coroutineScope {
+            missing.map { chunkId ->
+                async {
+                    publicWallRepository.fetchSectorStrokes(chunkId = chunkId)
+                        .getOrNull()
+                        ?.let { chunkId to it }
+                }
+            }.awaitAll().filterNotNull().toMap()
+        }
+        if (fetched.isNotEmpty()) {
+            sectorStrokeCache = WallStrokeMerger.putLru(sectorStrokeCache, fetched)
         }
     }
 
@@ -363,6 +410,14 @@ fun GuestWallScreen(
         publicAdmires.groupingBy { it.strokeId }.eachCount()
     }
 
+    val mergedPublicCloudStrokes = remember(publicWallStrokes, sectorStrokeCache, activeSectorStrokes) {
+        WallStrokeMerger.merge(
+            globalStrokes = publicWallStrokes,
+            sectorCache = sectorStrokeCache,
+            focusedSectorStrokes = activeSectorStrokes
+        )
+    }
+
     val localWallStrokes = remember(localState.strokes, profile.artistName, localState.deviceId) {
         localState.strokes.map { stroke ->
             stroke.toLocalWallStroke().copy(
@@ -371,11 +426,11 @@ fun GuestWallScreen(
             )
         }
     }
-    val displayedWallStrokes = remember(isGazer, publicWallStrokes, localWallStrokes) {
+    val displayedWallStrokes = remember(isGazer, mergedPublicCloudStrokes, localWallStrokes) {
         if (isGazer) {
-            publicWallStrokes.ifEmpty { localWallStrokes }
+            mergedPublicCloudStrokes.ifEmpty { localWallStrokes }
         } else {
-            publicWallStrokes + localWallStrokes
+            mergedPublicCloudStrokes + localWallStrokes
         }
     }
     val spatialIndex = remember(displayedWallStrokes) { SpatialStrokeIndex.build(displayedWallStrokes) }
@@ -485,12 +540,33 @@ fun GuestWallScreen(
         if (isRefreshingWall) return
         isRefreshingWall = true
         scope.launch {
+            val visibleIds = WallSectorMath.visibleSectorIds(
+                centerX = camera.centerX,
+                centerY = camera.centerY,
+                zoom = camera.zoom,
+                viewportWidthPx = if (viewportSize.width > 0) viewportSize.width.toFloat() else 1080f,
+                viewportHeightPx = if (viewportSize.height > 0) viewportSize.height.toFloat() else 2200f,
+                maxSectors = 9
+            )
             val result = publicWallRepository.fetchPublicWallStrokesOnce()
+            val refreshedSectors = coroutineScope {
+                visibleIds.map { chunkId ->
+                    async {
+                        publicWallRepository.fetchSectorStrokes(chunkId = chunkId)
+                            .getOrNull()
+                            ?.let { chunkId to it }
+                    }
+                }.awaitAll().filterNotNull().toMap()
+            }
+            if (refreshedSectors.isNotEmpty()) {
+                sectorStrokeCache = WallStrokeMerger.putLru(sectorStrokeCache, refreshedSectors)
+            }
             result.onSuccess { strokes ->
                 publicWallStrokes = strokes
                 knownPublicIds = strokes.map { it.id }.toSet()
                 hasInitializedPublicIds = true
-                notice = "Wall refreshed · ${strokes.size} strokes"
+                val mergedCount = WallStrokeMerger.merge(strokes, sectorStrokeCache, activeSectorStrokes).size
+                notice = "Wall refreshed · $mergedCount strokes"
             }.onFailure {
                 notice = "Unable to refresh wall right now."
             }
@@ -1561,6 +1637,7 @@ fun GuestWallScreen(
             cameraY = camera.centerY,
             zoomPercent = zoomPercent,
             totalWallStrokes = displayedWallStrokes.size,
+            loadedSectorCount = sectorStrokeCache.size,
             sectors = sectors,
             savedCorners = savedCorners,
             onDismiss = { showAtlasSheet = false },

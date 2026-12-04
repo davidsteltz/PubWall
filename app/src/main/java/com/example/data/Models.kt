@@ -74,6 +74,78 @@ data class WallStroke(
     val strokeBlendMode: StrokeBlendMode get() = StrokeBlendMode.fromId(blendMode)
 }
 
+object WallStrokeMerger {
+    const val MAX_CACHED_SECTORS = 48
+
+    /**
+     * Merges the global live horizon, on-demand sector cache, and focused center-sector live stream
+     * into a deduplicated, chronologically ordered stroke list while excluding deleted stroke IDs.
+     */
+    fun merge(
+        globalStrokes: List<WallStroke>,
+        sectorCache: Map<String, List<WallStroke>>,
+        focusedSectorStrokes: List<WallStroke> = emptyList(),
+        deletedIds: Set<String> = emptySet()
+    ): List<WallStroke> {
+        if (sectorCache.isEmpty() && focusedSectorStrokes.isEmpty() && deletedIds.isEmpty()) {
+            return globalStrokes
+        }
+        val byId = LinkedHashMap<String, WallStroke>(globalStrokes.size + focusedSectorStrokes.size + 64)
+        for (list in sectorCache.values) {
+            for (s in list) {
+                if (s.id.isNotBlank() && s.id !in deletedIds) {
+                    byId[s.id] = s
+                }
+            }
+        }
+        for (s in globalStrokes) {
+            if (s.id.isNotBlank() && s.id !in deletedIds) {
+                byId[s.id] = s
+            }
+        }
+        for (s in focusedSectorStrokes) {
+            if (s.id.isNotBlank() && s.id !in deletedIds) {
+                byId[s.id] = s
+            }
+        }
+        return byId.values.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+    }
+
+    /**
+     * Returns true only if the stroke was authored recently (or is a brand-new pending server write),
+     * preventing historic sector loads during panning from firing false "Fresh Ink" alerts.
+     */
+    fun isFreshLiveStroke(
+        stroke: WallStroke,
+        nowMillis: Long = System.currentTimeMillis(),
+        maxAgeMillis: Long = 90_000L
+    ): Boolean {
+        val ts = stroke.createdAt ?: return true
+        val strokeMillis = ts.seconds * 1000L + ts.nanoseconds / 1_000_000L
+        return (nowMillis - strokeMillis) <= maxAgeMillis
+    }
+
+    fun putLru(
+        current: Map<String, List<WallStroke>>,
+        updates: Map<String, List<WallStroke>>,
+        maxEntries: Int = MAX_CACHED_SECTORS
+    ): Map<String, List<WallStroke>> {
+        if (updates.isEmpty()) return current
+        val next = LinkedHashMap<String, List<WallStroke>>(current.size + updates.size)
+        for ((k, v) in current) {
+            if (k !in updates) next[k] = v
+        }
+        for ((k, v) in updates) {
+            next[k] = v
+        }
+        while (next.size > maxEntries) {
+            val oldestKey = next.entries.firstOrNull()?.key ?: break
+            next.remove(oldestKey)
+        }
+        return next
+    }
+}
+
 const val MAX_TRIAL_STROKES = 15
 
 data class StrokePoint(

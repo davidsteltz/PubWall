@@ -171,6 +171,86 @@ class WallRepository(
         }
     }
 
+    /**
+     * One-shot sector-chunked fetch (`visibility == "public"` AND `chunkId == chunkId`) so older
+     * neighborhoods remain loadable on demand even after the global live horizon exceeds 1,200 strokes.
+     * Uses two single-field equality filters with client-side timestamp sort to avoid composite index errors.
+     */
+    suspend fun fetchSectorStrokes(
+        chunkId: String,
+        forUserId: String? = null,
+        limitCount: Long = 400L
+    ): Result<List<WallStroke>> {
+        val path = "wall_strokes"
+        return try {
+            require(chunkId.isNotBlank()) { "Sector chunkId must not be blank." }
+            val snapshot = db.collection("wall_strokes")
+                .whereEqualTo("visibility", "public")
+                .whereEqualTo("chunkId", chunkId)
+                .limit(limitCount)
+                .get()
+                .await()
+            val rawGoogleName = if (forUserId != null) auth.currentUser?.displayName else null
+            val list = snapshot.toObjects(
+                WallStroke::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).map { stroke ->
+                val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
+                    maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
+                } else {
+                    sanitizeArtistName(stroke.authorName)
+                }
+                stroke.copy(authorName = displayAuthor)
+            }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Live snapshot stream scoped to a single focused sector (`visibility == "public"` AND `chunkId == chunkId`),
+     * keeping real-time ink visible in deep or historic neighborhoods beyond the global horizon.
+     */
+    fun observeSectorStrokes(
+        chunkId: String,
+        forUserId: String? = null,
+        limitCount: Long = 400L
+    ): Flow<List<WallStroke>> =
+        db.collection("wall_strokes")
+            .whereEqualTo("visibility", "public")
+            .whereEqualTo("chunkId", chunkId)
+            .limit(limitCount)
+            .snapshots()
+            .map { snapshot ->
+                val rawGoogleName = if (forUserId != null) auth.currentUser?.displayName else null
+                snapshot.toObjects(
+                    WallStroke::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).map { stroke ->
+                    val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
+                        maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
+                    } else {
+                        sanitizeArtistName(stroke.authorName)
+                    }
+                    stroke.copy(authorName = displayAuthor)
+                }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val exceptionToLog = firestoreError ?: (error as? Exception)
+                if (exceptionToLog != null && forUserId != null && auth.currentUser?.uid == forUserId) {
+                    handleFirestoreError(exceptionToLog, OperationType.LIST, "wall_strokes")
+                }
+                emit(emptyList())
+            }
+
     fun observeSavedCorners(userId: String): Flow<List<SavedCorner>> = flow {
         val uid = requireUserId()
         check(uid == userId) { "Refusing cross-user saved corners stream." }
