@@ -1,5 +1,5 @@
-import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA } from "./cloud-sync.js?v=16";
-import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=16";
+import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=17";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=17";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -26,7 +26,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=16";
+} from "./renderer.js?v=17";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -286,6 +286,7 @@ const state = {
   modDeleteStrokeTarget: null,
   modPurgeArtistTarget: null,
   staffRole: "none", // "none" | "moderator" | "admin"
+  wallIsCapped: false,
   adminReports: [],
   adminArtists: [],
   staffMembers: [],
@@ -464,7 +465,7 @@ function computeVisibleSectorIds(maxSectors = 9) {
 
 function syncActiveSectorSubscription() {
   if (!cloud.configured || !cloud.initialized) return;
-  if (!perfSettings().liveWallStream) {
+  if (!perfSettings().liveWallStream || !state.wallIsCapped) {
     cloud.detachSectorListener();
     state.activeSectorStrokes = [];
     rebuildMergedCloudStrokes();
@@ -488,6 +489,8 @@ function syncActiveSectorSubscription() {
 
 async function fetchVisibleSectorsNow(forceRefresh = false) {
   if (!cloud.configured || !cloud.initialized) return;
+  // Skip redundant per-sector queries when the global wall stream already holds every public stroke
+  if (!state.wallIsCapped && !forceRefresh) return;
   const uid = state.user ? state.user.uid : null;
   const visibleIds = computeVisibleSectorIds(9);
   const targets = visibleIds.filter((id) => {
@@ -1034,7 +1037,15 @@ function tryApplyPendingFrontierSpawn(strokes) {
 }
 
 function ingestCloudStrokes(strokes) {
+  const wasCapped = state.wallIsCapped;
   state.cloudStrokes = strokes;
+  state.wallIsCapped = strokes.length >= WALL_GLOBAL_LIMIT;
+  if (state.wallIsCapped && !wasCapped) {
+    scheduleViewportSectorLoad();
+  } else if (!state.wallIsCapped && wasCapped) {
+    cloud.detachSectorListener();
+    state.activeSectorStrokes = [];
+  }
   rebuildMergedCloudStrokes();
   tryApplyPendingFrontierSpawn(strokes);
   const ids = new Set(strokes.map((s) => s.id));
@@ -2705,19 +2716,52 @@ function updateTimelapseStageDom() {
 }
 
 // --- Modals ---
+function syncAdminConsoleListeners(isOpen) {
+  if (!cloud.configured || !cloud.initialized) return;
+  if (!isOpen || !state.user || (state.staffRole !== "admin" && state.staffRole !== "moderator")) {
+    cloud.detachStaffListeners();
+    return;
+  }
+  cloud.subscribeAllReports((reports) => {
+    state.adminReports = reports;
+    if (state.activeModal === "admin" || state.activeModal === "studio" || state.activeModal === "atlas") renderModal();
+  }, () => {});
+  cloud.subscribeAllUsers(state.user.uid, (users) => {
+    state.adminArtists = users;
+    if (state.activeModal === "admin") renderModal();
+  }, () => {});
+  cloud.subscribeStaffMembers((members) => {
+    state.staffMembers = members;
+    if (state.activeModal === "admin") renderModal();
+  }, () => {});
+  if (state.staffRole === "admin") {
+    refreshArtistAlertStatus();
+  }
+}
+
 function openModal(name) {
   stopTimelapse();
+  const prev = state.activeModal;
   state.activeModal = name;
   renderModal();
   if (name === "archive") {
     fetchWallArchive();
   }
+  if (name === "admin") {
+    syncAdminConsoleListeners(true);
+  } else if (prev === "admin") {
+    syncAdminConsoleListeners(false);
+  }
 }
 
 function closeModal() {
   stopTimelapse();
+  const wasAdmin = state.activeModal === "admin";
   state.activeModal = null;
   modalRoot.innerHTML = "";
+  if (wasAdmin) {
+    syncAdminConsoleListeners(false);
+  }
 }
 
 function renderModal() {
@@ -3931,6 +3975,15 @@ async function syncUnpublishedLocalStrokes() {
   }
 }
 
+function formatCloudError(err, fallback) {
+  const code = String(err?.code || "").toLowerCase();
+  const msg = String(err?.message || "");
+  if (code.includes("resource-exhausted") || /quota/i.test(msg)) {
+    return "Cloud sync is temporarily busy (daily read limit reached). Cached artwork remains visible—please check back shortly.";
+  }
+  return msg || fallback;
+}
+
 function syncWallSubscription() {
   if (!cloud.configured || !cloud.initialized) return;
   const uid = state.user ? state.user.uid : null;
@@ -3943,7 +3996,7 @@ function syncWallSubscription() {
         renderHUD();
       },
       (err) => {
-        if (state.user) showNotice(err?.message || "Unable to sync live wall.");
+        if (state.user) showNotice(formatCloudError(err, "Unable to sync live wall."));
       }
     );
     syncActiveSectorSubscription();
@@ -3955,6 +4008,7 @@ function syncWallSubscription() {
       cloud.fetchPublicWallOnce(uid)
         .then((strokes) => {
           state.cloudStrokes = strokes;
+          state.wallIsCapped = strokes.length >= 450;
           state.knownCloudIds = new Set(strokes.map((s) => s.id));
           rebuildMergedCloudStrokes();
           tryApplyPendingFrontierSpawn(strokes);
@@ -3964,7 +4018,9 @@ function syncWallSubscription() {
         .catch(() => {});
     }
   }
-  scheduleViewportSectorLoad();
+  if (state.wallIsCapped) {
+    scheduleViewportSectorLoad();
+  }
 }
 
 function syncAdmiresSubscription() {
@@ -3990,7 +4046,7 @@ async function initOptionalFirebase() {
     await cloud.init(async (user) => {
       state.user = user;
       if (!user) {
-        cloud.detachListeners();
+        cloud.detachUserListeners();
         state.cloudProfile = null;
         state.cloudBookmarks = [];
         state.staffRole = "none";
@@ -4041,7 +4097,7 @@ async function initOptionalFirebase() {
                 centerY: Number(profile.lastViewportY || 0),
                 zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(profile.lastViewportZoom || 1)))
               };
-              scheduleViewportSectorLoad();
+              if (state.wallIsCapped) scheduleViewportSectorLoad();
             }
             if (!profile.guidelinesAccepted) {
               openModal("guidelines");
@@ -4054,7 +4110,7 @@ async function initOptionalFirebase() {
           if (state.activeModal === "studio") renderModal();
         },
         (err) => {
-          showNotice(err?.message || "Unable to sync artist profile.");
+          showNotice(formatCloudError(err, "Unable to sync artist profile."));
         }
       );
       cloud.subscribeBookmarks(
@@ -4068,28 +4124,15 @@ async function initOptionalFirebase() {
       cloud.subscribeMyStaffRole(user, (role) => {
         const changed = state.staffRole !== role;
         state.staffRole = role;
-        cloud.detachStaffListeners();
-        if (role === "admin" || role === "moderator") {
-          cloud.subscribeAllReports((reports) => {
-            state.adminReports = reports;
-            if (state.activeModal === "admin" || state.activeModal === "studio" || state.activeModal === "atlas") renderModal();
-          }, () => {});
-          cloud.subscribeAllUsers(user.uid, (users) => {
-            state.adminArtists = users;
-            if (state.activeModal === "admin") renderModal();
-          }, () => {});
-          cloud.subscribeStaffMembers((members) => {
-            state.staffMembers = members;
-            if (state.activeModal === "admin") renderModal();
-          }, () => {});
-          if (role === "admin") {
-            refreshArtistAlertStatus();
-          }
-        } else {
+        if (role !== "admin" && role !== "moderator") {
+          cloud.detachStaffListeners();
           state.adminReports = [];
           state.adminArtists = [];
           state.staffMembers = [];
           state.artistAlertStatus = null;
+        } else if (state.activeModal === "admin") {
+          // Only stream reports/users/staff when the Admin Console modal is open
+          syncAdminConsoleListeners(true);
         }
         if (changed) {
           renderHUD();

@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * PubWall New-Artist Live Wall Email Alert
+ * PubWall New-Artist Live Wall Email Alert (Low-Read Quota-Safe Edition)
  *
- * Scans public strokes in Firestore (`wall_strokes`), tracks previously seen
- * artist UIDs in `/wall_meta/artist_alerts`, and sends a personal email alert
- * whenever a brand-new artist adds to the live wall.
+ * Scans the lightweight `users` collection in Firestore (filtering to profiles with
+ * `totalStrokes > 0`) instead of scanning the entire `wall_strokes` collection.
+ * That cuts Firestore read usage by ~50x-100x so it runs comfortably within the
+ * free Spark tier alongside live Android & Web traffic.
  *
- * On the very first run (when `/wall_meta/artist_alerts` does not exist yet),
- * it records all existing artists as the baseline so you aren't flooded with
- * historical alerts.
+ * Tracks previously alerted artist UIDs in `/wall_meta/artist_alerts`, and sends a
+ * personal email alert whenever a brand-new artist adds to the live wall.
  *
  * Required GitHub Secret / environment variable:
  *   FIREBASE_SERVICE_ACCOUNT_JSON  - Full JSON contents of your Firebase service account key
@@ -38,6 +38,8 @@ import { FIREBASE_WEB_CONFIG } from "../docs/firebase-web-config.js";
 
 const DEFAULT_RECIPIENT = "davidsteltz@gmail.com";
 const DEFAULT_WEB_URL = "https://davidsteltz.github.io/PubWall/";
+const CHUNK_SIZE_WORLD = 2000;
+const HEARTBEAT_WRITE_INTERVAL_MS = 6 * 60 * 60 * 1000; // Refresh lastCheckedAt at most every 6h on quiet runs
 const SEND_TEST_EMAIL = String(process.env.SEND_TEST_EMAIL || "false").toLowerCase() === "true";
 
 function escapeHtml(value) {
@@ -47,6 +49,12 @@ function escapeHtml(value) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function chunkIdFor(x, y) {
+  const cx = Math.floor((Number.isFinite(x) ? x : 0) / CHUNK_SIZE_WORLD);
+  const cy = Math.floor((Number.isFinite(y) ? y : 0) / CHUNK_SIZE_WORLD);
+  return `${cx}_${cy}`;
 }
 
 function base64Url(input) {
@@ -135,14 +143,30 @@ function firestoreDocumentsBase(projectId, databaseId) {
   return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
 }
 
-async function fetchPublicArtists(accessToken, projectId, databaseId) {
-  const artistsByUid = new Map();
+/**
+ * Queries ONLY the lightweight `users` collection (with field mask) for artists
+ * who have drawn at least 1 stroke (`totalStrokes > 0`), avoiding expensive full
+ * scans of `wall_strokes`.
+ */
+async function fetchActiveArtistsFromUsers(accessToken, projectId, databaseId) {
+  const artists = [];
   let pageToken = "";
-  const baseUrl = `${firestoreDocumentsBase(projectId, databaseId)}/wall_strokes`;
+  const baseUrl = `${firestoreDocumentsBase(projectId, databaseId)}/users`;
 
   while (true) {
     const url = new URL(baseUrl);
     url.searchParams.set("pageSize", "300");
+    for (const field of [
+      "userId",
+      "artistName",
+      "totalStrokes",
+      "lastViewportX",
+      "lastViewportY",
+      "updatedAt",
+      "createdAt"
+    ]) {
+      url.searchParams.append("mask.fieldPaths", field);
+    }
     if (pageToken) url.searchParams.set("pageToken", pageToken);
 
     const res = await fetch(url.toString(), {
@@ -150,58 +174,38 @@ async function fetchPublicArtists(accessToken, projectId, databaseId) {
     });
     if (!res.ok) {
       const errText = await res.text();
-      throw new Error(`Firestore wall_strokes read failed (${res.status}): ${errText}`);
+      throw new Error(`Firestore users read failed (${res.status}): ${errText}`);
     }
     const json = await res.json();
     for (const doc of json.documents || []) {
       const parsed = decodeDocument(doc);
-      if (parsed.visibility !== "public") continue;
-      const userId = String(parsed.userId || "").trim();
+      const strokeCount = Math.max(0, Math.floor(Number(parsed.totalStrokes || 0)));
+      if (strokeCount <= 0) continue;
+
+      const userId = String(parsed.userId || parsed.id || "").trim();
       if (!userId) continue;
 
-      const pointsX = Array.isArray(parsed.pointsX) ? parsed.pointsX.map(Number).filter(Number.isFinite) : [];
-      const pointsY = Array.isArray(parsed.pointsY) ? parsed.pointsY.map(Number).filter(Number.isFinite) : [];
-      const midIdx = pointsX.length > 0 ? Math.floor(pointsX.length / 2) : -1;
-      const cx = midIdx >= 0 && Number.isFinite(pointsX[midIdx]) ? pointsX[midIdx] : 0;
-      const cy = midIdx >= 0 && Number.isFinite(pointsY[midIdx]) ? pointsY[midIdx] : 0;
+      const cx = Number.isFinite(Number(parsed.lastViewportX)) ? Number(parsed.lastViewportX) : 0;
+      const cy = Number.isFinite(Number(parsed.lastViewportY)) ? Number(parsed.lastViewportY) : 0;
+      const tsRaw = parsed.updatedAt || parsed.createdAt || "";
+      const tsMs = tsRaw ? Date.parse(String(tsRaw)) : 0;
 
-      const tsMs = parsed.createdAt ? Date.parse(String(parsed.createdAt)) : 0;
-      const safeTs = Number.isFinite(tsMs) ? tsMs : 0;
-      const authorName = String(parsed.authorName || "").trim() || "Artist";
-      const chunkId = String(parsed.chunkId || "0_0").trim();
-
-      const existing = artistsByUid.get(userId);
-      if (!existing) {
-        artistsByUid.set(userId, {
-          userId,
-          authorName,
-          strokeCount: 1,
-          latestChunkId: chunkId,
-          centerX: cx,
-          centerY: cy,
-          firstSeenAtMs: safeTs,
-          lastSeenAtMs: safeTs
-        });
-      } else {
-        existing.strokeCount += 1;
-        if (safeTs > 0 && (existing.firstSeenAtMs === 0 || safeTs < existing.firstSeenAtMs)) {
-          existing.firstSeenAtMs = safeTs;
-        }
-        if (safeTs >= existing.lastSeenAtMs) {
-          existing.lastSeenAtMs = safeTs;
-          existing.authorName = authorName;
-          existing.latestChunkId = chunkId;
-          existing.centerX = cx;
-          existing.centerY = cy;
-        }
-      }
+      artists.push({
+        userId,
+        authorName: String(parsed.artistName || "").trim() || "Wall Artist",
+        strokeCount,
+        latestChunkId: chunkIdFor(cx, cy),
+        centerX: cx,
+        centerY: cy,
+        lastSeenAtMs: Number.isFinite(tsMs) ? tsMs : 0
+      });
     }
 
     if (!json.nextPageToken) break;
     pageToken = json.nextPageToken;
   }
 
-  return Array.from(artistsByUid.values()).sort((a, b) => a.lastSeenAtMs - b.lastSeenAtMs);
+  return artists.sort((a, b) => a.lastSeenAtMs - b.lastSeenAtMs);
 }
 
 async function readAlertMeta(accessToken, projectId, databaseId) {
@@ -294,7 +298,7 @@ function buildEmailPayload(newArtists, totalArtistCount, webUrl, isTestEmail) {
       <tr>
         <td style="padding:16px;color:#2C2621;font-size:14px;line-height:1.5;">
           This is a test confirmation from your PubWall Live Wall Watcher. Currently tracking
-          <strong>${totalArtistCount}</strong> unique artist${totalArtistCount === 1 ? "" : "s"} on the shared wall.
+          <strong>${totalArtistCount}</strong> active artist${totalArtistCount === 1 ? "" : "s"} on the shared wall.
         </td>
       </tr>
     `;
@@ -315,7 +319,7 @@ function buildEmailPayload(newArtists, totalArtistCount, webUrl, isTestEmail) {
     ${artistRowsHtml}
     <tr>
       <td style="padding:14px 22px;background:#F7F3EC;font-size:12px;color:#6E6459;">
-        Total unique artists on PubWall: <strong>${totalArtistCount}</strong> &middot;
+        Total active artists on PubWall: <strong>${totalArtistCount}</strong> &middot;
         <a href="${escapeHtml(webUrl)}" style="color:#2C2621;">Open PubWall Web</a>
       </td>
     </tr>
@@ -332,12 +336,12 @@ function buildEmailPayload(newArtists, totalArtistCount, webUrl, isTestEmail) {
           return `- ${artist.authorName} (${artist.strokeCount} stroke${artist.strokeCount === 1 ? "" : "s"}, sector ${artist.latestChunkId})\n  View spot: ${spotUrl}`;
         }),
         "",
-        `Total unique artists on PubWall: ${totalArtistCount}`
+        `Total active artists on PubWall: ${totalArtistCount}`
       ]
     : [
         "PubWall Live Wall Alert Test",
         "",
-        `Your alert watcher is active and tracking ${totalArtistCount} unique artist${totalArtistCount === 1 ? "" : "s"}.`,
+        `Your alert watcher is active and tracking ${totalArtistCount} active artist${totalArtistCount === 1 ? "" : "s"}.`,
         `Open PubWall: ${webUrl}`
       ];
 
@@ -427,13 +431,14 @@ async function main() {
   const databaseId = FIREBASE_WEB_CONFIG.databaseId || "(default)";
   const alertRecipient = (process.env.ALERT_EMAIL_TO || DEFAULT_RECIPIENT).trim();
   const webUrl = (process.env.PUBWALL_WEB_URL || DEFAULT_WEB_URL).trim();
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
   const accessToken = await getGoogleAccessToken(serviceAccount);
-  const allArtists = await fetchPublicArtists(accessToken, projectId, databaseId);
+  const allArtists = await fetchActiveArtistsFromUsers(accessToken, projectId, databaseId);
   const existingMeta = await readAlertMeta(accessToken, projectId, databaseId);
 
-  // First run: record existing artists as baseline so we don't spam for historical drawings
+  // First run: record existing active artists as baseline so we don't spam for historical drawings
   if (!existingMeta && !SEND_TEST_EMAIL) {
     const baselineIds = allArtists.map((a) => a.userId);
     await writeAlertMeta(accessToken, projectId, databaseId, {
@@ -443,7 +448,7 @@ async function main() {
       alertRecipient
     });
     console.log(
-      `[PubWall Alerts] Initialized baseline with ${baselineIds.length} existing artist(s). Future new artists will trigger email alerts to ${alertRecipient}.`
+      `[PubWall Alerts] Initialized baseline with ${baselineIds.length} active artist(s). Future new artists will trigger email alerts to ${alertRecipient}.`
     );
     return;
   }
@@ -454,14 +459,18 @@ async function main() {
     : [];
 
   if (newArtists.length === 0 && !SEND_TEST_EMAIL) {
-    await writeAlertMeta(accessToken, projectId, databaseId, {
-      notifiedUserIds: Array.from(knownIds),
-      lastCheckedAt: nowIso,
-      lastNotifiedArtistName: existingMeta?.lastNotifiedArtistName || "",
-      alertRecipient
-    });
+    const lastCheckedMs = existingMeta?.lastCheckedAt ? Date.parse(existingMeta.lastCheckedAt) : 0;
+    const shouldRefreshHeartbeat = !Number.isFinite(lastCheckedMs) || (nowMs - lastCheckedMs) >= HEARTBEAT_WRITE_INTERVAL_MS;
+    if (shouldRefreshHeartbeat) {
+      await writeAlertMeta(accessToken, projectId, databaseId, {
+        notifiedUserIds: Array.from(knownIds),
+        lastCheckedAt: nowIso,
+        lastNotifiedArtistName: existingMeta?.lastNotifiedArtistName || "",
+        alertRecipient
+      });
+    }
     console.log(
-      `[PubWall Alerts] No new artists since last check (${allArtists.length} total tracked).`
+      `[PubWall Alerts] No new artists since last check (${allArtists.length} active tracked; heartbeatWrite=${shouldRefreshHeartbeat}).`
     );
     return;
   }
@@ -479,14 +488,6 @@ async function main() {
     console.log(
       "[PubWall Alerts] Add either RESEND_API_KEY (recommended) or SMTP_USER + SMTP_PASS in GitHub Repository Secrets to activate email delivery. Pending artists will remain queued until configured."
     );
-    if (existingMeta) {
-      await writeAlertMeta(accessToken, projectId, databaseId, {
-        notifiedUserIds: Array.from(knownIds),
-        lastCheckedAt: nowIso,
-        lastNotifiedArtistName: existingMeta.lastNotifiedArtistName || "",
-        alertRecipient
-      });
-    }
     return;
   }
 

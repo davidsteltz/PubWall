@@ -60,6 +60,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -290,12 +291,15 @@ fun GuestWallScreen(
         }
     }
 
-    LaunchedEffect(publicWallRepository, liveWallOn, animationsOn) {
+    val latestAnimationsOn by rememberUpdatedState(animationsOn)
+    val isPublicWallCapped = publicWallStrokes.size >= (if (liveWallOn) 1200 else 450)
+
+    LaunchedEffect(publicWallRepository, liveWallOn) {
         if (liveWallOn) {
             publicWallRepository.observePublicWallStrokesReadOnly().collect { strokes ->
                 publicWallStrokes = strokes
                 val currentIds = strokes.map { it.id }.toSet()
-                if (!hasInitializedPublicIds || !animationsOn) {
+                if (!hasInitializedPublicIds || !latestAnimationsOn) {
                     knownPublicIds = currentIds
                     hasInitializedPublicIds = true
                 } else {
@@ -329,9 +333,9 @@ fun GuestWallScreen(
         }
     }
 
-    // Live stream for the focused center sector so historic neighborhoods receive real-time ink
-    LaunchedEffect(publicWallRepository, currentCenterChunkId, liveWallOn) {
-        if (!liveWallOn) {
+    // Live stream for the focused center sector only once the global wall stream reaches its cap
+    LaunchedEffect(publicWallRepository, currentCenterChunkId, liveWallOn, isPublicWallCapped) {
+        if (!liveWallOn || !isPublicWallCapped) {
             activeSectorStrokes = emptyList()
             return@LaunchedEffect
         }
@@ -340,8 +344,9 @@ fun GuestWallScreen(
         }
     }
 
-    // Debounced on-demand sector-chunked loader as the user pans/zooms across neighborhoods
-    LaunchedEffect(publicWallRepository, camera, viewportSize) {
+    // Debounced on-demand sector-chunked loader (only active once global stream reaches its cap)
+    LaunchedEffect(publicWallRepository, camera, viewportSize, isPublicWallCapped) {
+        if (!isPublicWallCapped) return@LaunchedEffect
         delay(260L)
         val visibleIds = WallSectorMath.visibleSectorIds(
             centerX = camera.centerX,
@@ -549,17 +554,20 @@ fun GuestWallScreen(
                 maxSectors = 9
             )
             val result = publicWallRepository.fetchPublicWallStrokesOnce()
-            val refreshedSectors = coroutineScope {
-                visibleIds.map { chunkId ->
-                    async {
-                        publicWallRepository.fetchSectorStrokes(chunkId = chunkId)
-                            .getOrNull()
-                            ?.let { chunkId to it }
-                    }
-                }.awaitAll().filterNotNull().toMap()
-            }
-            if (refreshedSectors.isNotEmpty()) {
-                sectorStrokeCache = WallStrokeMerger.putLru(sectorStrokeCache, refreshedSectors)
+            val fetchedStrokes = result.getOrNull().orEmpty()
+            if (fetchedStrokes.size >= 450) {
+                val refreshedSectors = coroutineScope {
+                    visibleIds.map { chunkId ->
+                        async {
+                            publicWallRepository.fetchSectorStrokes(chunkId = chunkId)
+                                .getOrNull()
+                                ?.let { chunkId to it }
+                        }
+                    }.awaitAll().filterNotNull().toMap()
+                }
+                if (refreshedSectors.isNotEmpty()) {
+                    sectorStrokeCache = WallStrokeMerger.putLru(sectorStrokeCache, refreshedSectors)
+                }
             }
             result.onSuccess { strokes ->
                 publicWallStrokes = strokes

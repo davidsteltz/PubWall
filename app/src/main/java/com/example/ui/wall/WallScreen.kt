@@ -209,6 +209,9 @@ fun WallScreen(
     var showArchiveSheet by remember { mutableStateOf(false) }
     var showSafetySheet by remember { mutableStateOf(false) }
     var showAdminSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(showAdminSheet) {
+        viewModel.setAdminConsoleOpen(showAdminSheet)
+    }
     var showMuseSheet by remember { mutableStateOf(false) }
     var showGuidelinesViewer by remember { mutableStateOf(false) }
     var showPrivacyPolicySheet by remember { mutableStateOf(false) }

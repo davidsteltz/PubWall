@@ -11,6 +11,7 @@ import {
 const FB_VERSION = "11.1.0";
 export const BOOTSTRAP_ADMIN_EMAIL = "davidsteltz@gmail.com";
 export const MAX_EXTRA_HOURLY_QUOTA = 500;
+export const WALL_GLOBAL_LIMIT = 1200;
 
 export class CloudWallBridge {
   constructor() {
@@ -21,10 +22,15 @@ export class CloudWallBridge {
     this.sdk = null;
     this.unsubProfile = null;
     this.unsubWall = null;
+    this.wallForUid = null;
+    this.wallOnStrokes = null;
+    this.wallOnError = null;
     this.unsubSector = null;
     this.activeSectorKey = null;
     this.unsubBookmarks = null;
     this.unsubAdmires = null;
+    this.admiresOnData = null;
+    this.admiresOnError = null;
     this.unsubStaffRole = null;
     this.unsubAllReports = null;
     this.unsubAllUsers = null;
@@ -51,7 +57,19 @@ export class CloudWallBridge {
     });
 
     this.auth = authMod.getAuth(app);
-    this.db = fsMod.getFirestore(app, FIREBASE_WEB_CONFIG.databaseId);
+    try {
+      this.db = fsMod.initializeFirestore(
+        app,
+        {
+          localCache: fsMod.persistentLocalCache({
+            tabManager: fsMod.persistentMultipleTabManager()
+          })
+        },
+        FIREBASE_WEB_CONFIG.databaseId
+      );
+    } catch {
+      this.db = fsMod.getFirestore(app, FIREBASE_WEB_CONFIG.databaseId);
+    }
     this.sdk = { ...authMod, ...fsMod };
     this.initialized = true;
 
@@ -98,11 +116,15 @@ export class CloudWallBridge {
     if (this.unsubStaffMembers) { this.unsubStaffMembers(); this.unsubStaffMembers = null; }
   }
 
-  detachListeners() {
+  detachUserListeners() {
     if (this.unsubProfile) { this.unsubProfile(); this.unsubProfile = null; }
     if (this.unsubBookmarks) { this.unsubBookmarks(); this.unsubBookmarks = null; }
     if (this.unsubStaffRole) { this.unsubStaffRole(); this.unsubStaffRole = null; }
     this.detachStaffListeners();
+  }
+
+  detachListeners() {
+    this.detachUserListeners();
     this.detachWallListener();
     this.detachAdmiresListener();
   }
@@ -227,21 +249,26 @@ export class CloudWallBridge {
 
   subscribeWall(forUid, onStrokes, onError) {
     if (!this.configured || !this.initialized) return;
-    this.detachWallListener();
-    const rawGoogleName = forUid ? (this.auth?.currentUser?.displayName || "") : "";
+    this.wallForUid = forUid || null;
+    this.wallOnStrokes = onStrokes;
+    this.wallOnError = onError;
+    // Reuse existing public wall listener across sign-in/sign-out to avoid re-reading all strokes
+    if (this.unsubWall) return;
     const wallQuery = this.sdk.query(
       this.sdk.collection(this.db, "wall_strokes"),
       this.sdk.where("visibility", "==", "public"),
       this.sdk.orderBy("createdAt", "desc"),
-      this.sdk.limit(1200)
+      this.sdk.limit(WALL_GLOBAL_LIMIT)
     );
     this.unsubWall = this.sdk.onSnapshot(
       wallQuery,
       (qs) => {
+        const activeUid = this.wallForUid;
+        const rawGoogleName = activeUid ? (this.auth?.currentUser?.displayName || "") : "";
         const list = [];
         qs.forEach((docSnap) => {
           const data = docSnap.data() || {};
-          const displayAuthor = forUid && data.userId === forUid
+          const displayAuthor = activeUid && data.userId === activeUid
             ? maskRawGoogleNameIfUnchanged(data.authorName, rawGoogleName, "Wall Artist")
             : sanitizeCustomArtistName(data.authorName, "Wall Artist");
           list.push({
@@ -251,9 +278,9 @@ export class CloudWallBridge {
           });
         });
         list.reverse();
-        onStrokes(list);
+        if (this.wallOnStrokes) this.wallOnStrokes(list);
       },
-      (err) => { if (onError) onError(err); }
+      (err) => { if (this.wallOnError) this.wallOnError(err); }
     );
   }
 
@@ -354,7 +381,10 @@ export class CloudWallBridge {
 
   subscribeAdmires(onAdmires, onError) {
     if (!this.configured || !this.initialized) return;
-    this.detachAdmiresListener();
+    this.admiresOnData = onAdmires;
+    this.admiresOnError = onError;
+    // Reuse existing public admires listener across sign-in/sign-out
+    if (this.unsubAdmires) return;
     const admiresQuery = this.sdk.query(
       this.sdk.collection(this.db, "wall_admires"),
       this.sdk.where("visibility", "==", "public"),
@@ -373,9 +403,9 @@ export class CloudWallBridge {
             userId: String(d.userId || "")
           });
         });
-        onAdmires(list);
+        if (this.admiresOnData) this.admiresOnData(list);
       },
-      (err) => { if (onError) onError(err); }
+      (err) => { if (this.admiresOnError) this.admiresOnError(err); }
     );
   }
 

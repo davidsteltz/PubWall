@@ -141,6 +141,8 @@ class WallViewModel(
     private val sectorCacheFlow = MutableStateFlow<Map<String, List<WallStroke>>>(emptyMap())
     private val deletedStrokeIdsFlow = MutableStateFlow<Set<String>>(emptySet())
     private val viewportSizeFlow = MutableStateFlow(1080f to 2200f)
+    private val isGlobalWallCappedFlow = MutableStateFlow(false)
+    private val adminConsoleOpenFlow = MutableStateFlow(false)
 
     private val blockedIdsFlow = _uiState
         .map { it.profile.blockedUserIds.toSet() }
@@ -168,13 +170,14 @@ class WallViewModel(
 
     private val focusedSectorStrokesFlow = combine(
         liveWallStreamFlow,
+        isGlobalWallCappedFlow,
         centerChunkIdFlow
-    ) { liveEnabled, chunkId ->
-        liveEnabled to chunkId
+    ) { liveEnabled, isCapped, chunkId ->
+        Triple(liveEnabled, isCapped, chunkId)
     }
         .distinctUntilChanged()
-        .flatMapLatest { (liveEnabled, chunkId) ->
-            if (liveEnabled) {
+        .flatMapLatest { (liveEnabled, isCapped, chunkId) ->
+            if (liveEnabled && isCapped) {
                 repository.observeSectorStrokes(chunkId = chunkId, forUserId = currentUserId)
             } else {
                 flowOf(emptyList())
@@ -188,6 +191,11 @@ class WallViewModel(
         deletedStrokeIdsFlow,
         blockedIdsFlow
     ) { globalStrokes, sectorCache, focusedSectorStrokes, deletedIds, blockedIds ->
+        val capThreshold = if (_uiState.value.performanceSettings.liveWallStream) 1200 else 450
+        val cappedNow = globalStrokes.size >= capThreshold
+        if (isGlobalWallCappedFlow.value != cappedNow) {
+            isGlobalWallCappedFlow.value = cappedNow
+        }
         val merged = WallStrokeMerger.merge(
             globalStrokes = globalStrokes,
             sectorCache = sectorCache,
@@ -241,15 +249,24 @@ class WallViewModel(
         }
     }
 
+    fun setAdminConsoleOpen(isOpen: Boolean) {
+        adminConsoleOpenFlow.value = isOpen
+    }
+
     private fun observeStaffRoleAndConsole() {
         viewModelScope.launch {
-            repository.observeMyStaffRole(currentUserId)
+            combine(
+                repository.observeMyStaffRole(currentUserId).distinctUntilChanged(),
+                adminConsoleOpenFlow
+            ) { role, isOpen ->
+                role to isOpen
+            }
                 .distinctUntilChanged()
-                .collect { role ->
+                .collect { (role, isOpen) ->
                     _uiState.update { it.copy(staffRole = role) }
                     staffCollectionsJob?.cancel()
                     staffCollectionsJob = null
-                    if (role.canModerate) {
+                    if (role.canModerate && isOpen) {
                         staffCollectionsJob = viewModelScope.launch {
                             launch {
                                 repository.observeAllWallReports().collect { reports ->
@@ -270,7 +287,7 @@ class WallViewModel(
                                 refreshArtistAlertStatus()
                             }
                         }
-                    } else {
+                    } else if (!role.canModerate) {
                         _uiState.update {
                             it.copy(
                                 adminReports = emptyList(),
@@ -294,19 +311,25 @@ class WallViewModel(
         viewModelScope.launch {
             combine(
                 _uiState.map { it.camera }.distinctUntilChanged(),
-                viewportSizeFlow
-            ) { cam, size ->
-                WallSectorMath.visibleSectorIds(
-                    centerX = cam.centerX,
-                    centerY = cam.centerY,
-                    zoom = cam.zoom,
-                    viewportWidthPx = size.first,
-                    viewportHeightPx = size.second,
-                    maxSectors = 9
-                )
+                viewportSizeFlow,
+                isGlobalWallCappedFlow
+            ) { cam, size, isCapped ->
+                if (!isCapped) {
+                    emptyList()
+                } else {
+                    WallSectorMath.visibleSectorIds(
+                        centerX = cam.centerX,
+                        centerY = cam.centerY,
+                        zoom = cam.zoom,
+                        viewportWidthPx = size.first,
+                        viewportHeightPx = size.second,
+                        maxSectors = 9
+                    )
+                }
             }
                 .distinctUntilChanged()
                 .collectLatest { sectorIds ->
+                    if (sectorIds.isEmpty()) return@collectLatest
                     delay(260L)
                     val cachedKeys = sectorCacheFlow.value.keys
                     val missing = sectorIds.filter { it !in cachedKeys }
