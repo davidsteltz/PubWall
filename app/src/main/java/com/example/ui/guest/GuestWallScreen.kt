@@ -106,6 +106,8 @@ import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
 import com.example.ui.canvas.WallMinimap
+import com.example.ui.components.ServerQuotaBanner
+import com.example.ui.components.isServerQuotaExceededError
 import com.example.ui.sheets.ClearLocalDataConfirmDialog
 import com.example.ui.sheets.CommunityGuidelinesDialog
 import com.example.ui.sheets.LocalArtistStudioSheet
@@ -293,10 +295,23 @@ fun GuestWallScreen(
 
     val latestAnimationsOn by rememberUpdatedState(animationsOn)
     val isPublicWallCapped = publicWallStrokes.size >= (if (liveWallOn) 1200 else 450)
+    var serverQuotaExceeded by remember { mutableStateOf(false) }
+    var serverQuotaDismissed by remember { mutableStateOf(false) }
 
     LaunchedEffect(publicWallRepository, liveWallOn) {
         if (liveWallOn) {
-            publicWallRepository.observePublicWallStrokesReadOnly().collect { strokes ->
+            publicWallRepository.observePublicWallStrokesReadOnly(
+                onError = { err ->
+                    if (err.isServerQuotaExceededError()) {
+                        serverQuotaExceeded = true
+                        serverQuotaDismissed = false
+                    }
+                }
+            ).collect { strokes ->
+                if (strokes.isNotEmpty() && serverQuotaExceeded) {
+                    serverQuotaExceeded = false
+                    serverQuotaDismissed = false
+                }
                 publicWallStrokes = strokes
                 val currentIds = strokes.map { it.id }.toSet()
                 if (!hasInitializedPublicIds || !latestAnimationsOn) {
@@ -326,9 +341,16 @@ fun GuestWallScreen(
         } else if (publicWallStrokes.isEmpty()) {
             val fetched = publicWallRepository.fetchPublicWallStrokesOnce()
             fetched.onSuccess { strokes ->
+                serverQuotaExceeded = false
+                serverQuotaDismissed = false
                 publicWallStrokes = strokes
                 knownPublicIds = strokes.map { it.id }.toSet()
                 hasInitializedPublicIds = true
+            }.onFailure { err ->
+                if (err.isServerQuotaExceededError()) {
+                    serverQuotaExceeded = true
+                    serverQuotaDismissed = false
+                }
             }
         }
     }
@@ -570,13 +592,20 @@ fun GuestWallScreen(
                 }
             }
             result.onSuccess { strokes ->
+                serverQuotaExceeded = false
+                serverQuotaDismissed = false
                 publicWallStrokes = strokes
                 knownPublicIds = strokes.map { it.id }.toSet()
                 hasInitializedPublicIds = true
                 val mergedCount = WallStrokeMerger.merge(strokes, sectorStrokeCache, activeSectorStrokes).size
                 notice = "Wall refreshed · $mergedCount strokes"
-            }.onFailure {
-                notice = "Unable to refresh wall right now."
+            }.onFailure { err ->
+                if (err.isServerQuotaExceededError()) {
+                    serverQuotaExceeded = true
+                    serverQuotaDismissed = false
+                } else {
+                    notice = "Unable to refresh wall right now."
+                }
             }
             isRefreshingWall = false
         }
@@ -723,6 +752,10 @@ fun GuestWallScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            ServerQuotaBanner(
+                visible = serverQuotaExceeded && !serverQuotaDismissed,
+                onDismiss = { serverQuotaDismissed = true }
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

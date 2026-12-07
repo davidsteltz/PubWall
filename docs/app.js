@@ -1,5 +1,5 @@
-import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=17";
-import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=17";
+import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=18";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=18";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -26,7 +26,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=17";
+} from "./renderer.js?v=18";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -287,6 +287,8 @@ const state = {
   modPurgeArtistTarget: null,
   staffRole: "none", // "none" | "moderator" | "admin"
   wallIsCapped: false,
+  serverQuotaExceeded: false,
+  serverQuotaDismissed: false,
   adminReports: [],
   adminArtists: [],
   staffMembers: [],
@@ -622,6 +624,8 @@ const elQuotaBtn = document.getElementById("btn-quota");
 const elUndoBtn = document.getElementById("btn-undo");
 const elGazerBtn = document.getElementById("btn-gazer");
 const elSignInBtn = document.getElementById("btn-signin");
+const elServerQuotaBar = document.getElementById("server-quota-bar");
+const elDismissServerQuotaBtn = document.getElementById("btn-dismiss-server-quota");
 const elBanner = document.getElementById("status-banner");
 const elUnlockBanner = document.getElementById("unlock-banner");
 const elFreshInkPill = document.getElementById("fresh-ink-pill");
@@ -1037,6 +1041,10 @@ function tryApplyPendingFrontierSpawn(strokes) {
 }
 
 function ingestCloudStrokes(strokes) {
+  if (state.serverQuotaExceeded) {
+    state.serverQuotaExceeded = false;
+    state.serverQuotaDismissed = false;
+  }
   const wasCapped = state.wallIsCapped;
   state.cloudStrokes = strokes;
   state.wallIsCapped = strokes.length >= WALL_GLOBAL_LIMIT;
@@ -1139,7 +1147,9 @@ async function finishDraftStroke() {
       const unlockedNow = DRAWING_TOOLS.find((t) => !prevUnlocked.has(t.id) && isToolUnlocked(t, nextTotal, nextDays));
       if (unlockedNow) state.newlyUnlockedTool = unlockedNow;
     } catch (err) {
-      showNotice(err?.message || "Could not sync stroke.");
+      if (!handlePotentialServerQuotaError(err)) {
+        showNotice(err?.message || "Could not sync stroke.");
+      }
     }
   } else {
     const used = effectiveStrokesThisHour();
@@ -1907,6 +1917,11 @@ function renderHUD() {
     };
   } else {
     elUnlockBanner.classList.add("hidden");
+  }
+
+  // Prominent top server quota bar
+  if (elServerQuotaBar) {
+    elServerQuotaBar.classList.toggle("hidden", !state.serverQuotaExceeded || state.serverQuotaDismissed);
   }
 
   // Contextual status banner
@@ -3975,13 +3990,39 @@ async function syncUnpublishedLocalStrokes() {
   }
 }
 
-function formatCloudError(err, fallback) {
+const SERVER_QUOTA_BANNER_MESSAGE =
+  "Today's server usage has reached its limit. Wait until midnight Pacific time or contact me to discuss expanding server capacity.";
+
+function isServerQuotaError(err) {
   const code = String(err?.code || "").toLowerCase();
   const msg = String(err?.message || "");
-  if (code.includes("resource-exhausted") || /quota/i.test(msg)) {
-    return "Cloud sync is temporarily busy (daily read limit reached). Cached artwork remains visible—please check back shortly.";
+  if (code.includes("resource-exhausted")) return true;
+  // Distinguish Firestore daily server quota from our own hourly drawing stroke limit
+  return /quota\s+exceeded|resource[_ -]?exhausted|daily\s+limit/i.test(msg);
+}
+
+function handlePotentialServerQuotaError(err) {
+  if (isServerQuotaError(err)) {
+    state.serverQuotaExceeded = true;
+    state.serverQuotaDismissed = false;
+    renderHUD();
+    return true;
   }
-  return msg || fallback;
+  return false;
+}
+
+function formatCloudError(err, fallback) {
+  if (handlePotentialServerQuotaError(err)) {
+    return SERVER_QUOTA_BANNER_MESSAGE;
+  }
+  return err?.message || fallback;
+}
+
+if (elDismissServerQuotaBtn) {
+  elDismissServerQuotaBtn.onclick = () => {
+    state.serverQuotaDismissed = true;
+    renderHUD();
+  };
 }
 
 function syncWallSubscription() {
@@ -3996,7 +4037,9 @@ function syncWallSubscription() {
         renderHUD();
       },
       (err) => {
-        if (state.user) showNotice(formatCloudError(err, "Unable to sync live wall."));
+        if (!handlePotentialServerQuotaError(err) && state.user) {
+          showNotice(err?.message || "Unable to sync live wall.");
+        }
       }
     );
     syncActiveSectorSubscription();
@@ -4007,6 +4050,10 @@ function syncWallSubscription() {
     if (state.cloudStrokes.length === 0) {
       cloud.fetchPublicWallOnce(uid)
         .then((strokes) => {
+          if (state.serverQuotaExceeded) {
+            state.serverQuotaExceeded = false;
+            state.serverQuotaDismissed = false;
+          }
           state.cloudStrokes = strokes;
           state.wallIsCapped = strokes.length >= 450;
           state.knownCloudIds = new Set(strokes.map((s) => s.id));
@@ -4015,7 +4062,9 @@ function syncWallSubscription() {
           renderCanvas();
           renderHUD();
         })
-        .catch(() => {});
+        .catch((err) => {
+          handlePotentialServerQuotaError(err);
+        });
     }
   }
   if (state.wallIsCapped) {
@@ -4032,7 +4081,9 @@ function syncAdmiresSubscription() {
         renderHUD();
         if (state.activeModal === "studio") renderModal();
       },
-      () => {}
+      (err) => {
+        handlePotentialServerQuotaError(err);
+      }
     );
   } else {
     cloud.detachAdmiresListener();
@@ -4061,7 +4112,13 @@ async function initOptionalFirebase() {
         renderHUD();
         return;
       }
-      await cloud.ensureProfile(user);
+      try {
+        await cloud.ensureProfile(user);
+      } catch (err) {
+        if (!handlePotentialServerQuotaError(err)) {
+          showNotice(err?.message || "Unable to initialize artist profile.");
+        }
+      }
       let hydrated = false;
       cloud.subscribeProfile(
         user.uid,

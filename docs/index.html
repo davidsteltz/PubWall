@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./favicon.png?v=2" />
   <link rel="shortcut icon" type="image/png" href="./favicon.png?v=2" />
   <link rel="apple-touch-icon" href="./icon-512.png" />
-  <link rel="stylesheet" href="./styles.css?v=17" />
+  <link rel="stylesheet" href="./styles.css?v=18" />
 </head>
 <body>
   <canvas id="wall-canvas" aria-label="PubWall infinite drawing canvas"></canvas>
@@ -25,6 +25,16 @@
 
   <!-- Top Floating HUD -->
   <header class="hud-top">
+    <div id="server-quota-bar" class="server-quota-bar hidden" role="alert" aria-live="assertive">
+      <div class="server-quota-copy">
+        <span class="server-quota-badge">Server Limit</span>
+        <span>Today's server usage has reached its limit. Wait until midnight Pacific time or contact me to discuss expanding server capacity.</span>
+      </div>
+      <div class="server-quota-actions">
+        <a class="server-quota-contact" href="mailto:projects@steltzdesign.com?subject=PubWall%20Server%20Capacity">Contact</a>
+        <button id="btn-dismiss-server-quota" class="server-quota-dismiss" type="button" aria-label="Dismiss server usage notice">&times;</button>
+      </div>
+    </div>
     <div class="hud-row">
       <div class="hud-group">
         <button id="btn-quota" class="pill-btn" title="Hourly stroke quota">30/30</button>
@@ -156,6 +166,6 @@
 
   <div id="modal-root"></div>
 
-  <script type="module" src="./app.js?v=17"></script>
+  <script type="module" src="./app.js?v=18"></script>
 </body>
 </html>

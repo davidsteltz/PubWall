@@ -114,7 +114,9 @@ class WallRepository(
      * Streams public wall strokes (`visibility == "public"`) read-only without requiring sign-in,
      * powering public Wall Gazer exploration while all writes remain strictly authenticated.
      */
-    fun observePublicWallStrokesReadOnly(): Flow<List<WallStroke>> =
+    fun observePublicWallStrokesReadOnly(
+        onError: ((Throwable) -> Unit)? = null
+    ): Flow<List<WallStroke>> =
         db.collection("wall_strokes")
             .whereEqualTo("visibility", "public")
             .limit(1200L)
@@ -132,6 +134,7 @@ class WallRepository(
                     .filterIsInstance<FirebaseFirestoreException>()
                     .firstOrNull()
                 if (firestoreError == null && error is CancellationException) throw error
+                onError?.invoke(firestoreError ?: error)
                 emit(emptyList())
             }
 

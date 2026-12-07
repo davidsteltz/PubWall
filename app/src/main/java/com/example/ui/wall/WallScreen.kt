@@ -103,6 +103,7 @@ import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
 import com.example.ui.canvas.WallMinimap
+import com.example.ui.components.ServerQuotaBanner
 import com.example.ui.sheets.AdminDashboardSheet
 import com.example.ui.sheets.ArtistStudioSheet
 import com.example.ui.sheets.CommunityGuidelinesDialog
@@ -421,6 +422,10 @@ fun WallScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            ServerQuotaBanner(
+                visible = uiState.showServerQuotaBanner,
+                onDismiss = { viewModel.dismissServerQuotaBanner() }
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

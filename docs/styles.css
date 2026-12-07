@@ -203,6 +203,89 @@ html, body {
   font-size: 13px;
 }
 
+.server-quota-bar {
+  pointer-events: auto;
+  width: 100%;
+  max-width: 720px;
+  background: linear-gradient(135deg, #3E1F1A 0%, #2B1915 100%);
+  color: var(--limestone-paper);
+  border: 1.5px solid #D97757;
+  border-radius: 16px;
+  padding: 11px 14px;
+  font-size: 13.5px;
+  line-height: 1.4;
+  box-shadow: 0 8px 24px rgba(35, 29, 25, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.server-quota-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 280px;
+}
+
+.server-quota-badge {
+  flex-shrink: 0;
+  background: #D97757;
+  color: #1F1512;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.server-quota-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.server-quota-contact {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: var(--ochre);
+  color: #1F1712;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-decoration: none;
+  transition: filter 120ms ease;
+}
+
+.server-quota-contact:hover {
+  filter: brightness(1.08);
+}
+
+.server-quota-dismiss {
+  border: 1px solid rgba(251, 248, 242, 0.25);
+  background: transparent;
+  color: var(--limestone-paper);
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.server-quota-dismiss:hover {
+  background: rgba(251, 248, 242, 0.12);
+}
+
 /* Interactive Minimap */
 .minimap-card {
   position: fixed;

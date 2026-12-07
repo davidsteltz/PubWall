@@ -26,6 +26,7 @@ import com.example.data.WallRepository
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
 import com.example.data.WallStrokeMerger
+import com.example.ui.components.isServerQuotaExceededError
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -103,8 +104,13 @@ data class WallUiState(
     val staffMembers: List<StaffMember> = emptyList(),
     val artistAlertStatus: ArtistAlertStatus? = null,
     val isPerformingModAction: Boolean = false,
+    val isServerQuotaExceeded: Boolean = false,
+    val isServerQuotaDismissed: Boolean = false,
     val statusNotice: String? = null
 ) {
+    val showServerQuotaBanner: Boolean
+        get() = isServerQuotaExceeded && !isServerQuotaDismissed
+
     val maxStrokesPerHour: Int
         get() = profile.maxStrokesPerHour
 
@@ -208,6 +214,9 @@ class WallViewModel(
         } else {
             merged.filter { it.userId !in blockedIds }
         }
+        if (_uiState.value.isServerQuotaExceeded && globalStrokes.isNotEmpty()) {
+            _uiState.update { it.copy(isServerQuotaExceeded = false, isServerQuotaDismissed = false) }
+        }
         WallFeedState.Ready(filtered) as WallFeedState
     }
         .catch { error ->
@@ -217,6 +226,9 @@ class WallViewModel(
             if (firestoreError == null && error is CancellationException) throw error
             val rootError = firestoreError ?: error
             Log.w(TAG, "Error observing public wall strokes", rootError)
+            if (rootError.isServerQuotaExceededError()) {
+                _uiState.update { it.copy(isServerQuotaExceeded = true, isServerQuotaDismissed = false) }
+            }
             emit(WallFeedState.Error(rootError.localizedMessage ?: "Unable to sync public wall"))
         }
         .stateIn(
@@ -384,11 +396,23 @@ class WallViewModel(
         showNotice("Landed on the frontier · Sector ($sx, $sy)")
     }
 
+    fun dismissServerQuotaBanner() {
+        _uiState.update { it.copy(isServerQuotaDismissed = true) }
+    }
+
+    private fun reportCloudError(error: Throwable, fallbackMessage: String, showToastIfNotQuota: Boolean = true) {
+        if (error.isServerQuotaExceededError()) {
+            _uiState.update { it.copy(isServerQuotaExceeded = true, isServerQuotaDismissed = false) }
+        } else if (showToastIfNotQuota) {
+            showNotice(error.localizedMessage ?: fallbackMessage)
+        }
+    }
+
     private fun initializeArtistSession(initialDisplayName: String) {
         viewModelScope.launch {
             val result = repository.ensureUserProfile(currentUserId, initialDisplayName)
             result.onFailure { err ->
-                showNotice(err.localizedMessage ?: "Could not initialize artist profile.")
+                reportCloudError(err, "Could not initialize artist profile.")
             }
         }
     }
@@ -402,10 +426,13 @@ class WallViewModel(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     Log.w(TAG, "Error observing artist profile", firestoreError ?: error)
-                    showNotice((firestoreError ?: error).localizedMessage ?: "Profile sync interrupted.")
+                    reportCloudError(firestoreError ?: error, "Profile sync interrupted.")
                 }
                 .collect { profile ->
                     if (profile == null) return@collect
+                    if (_uiState.value.isServerQuotaExceeded) {
+                        _uiState.update { it.copy(isServerQuotaExceeded = false, isServerQuotaDismissed = false) }
+                    }
                     var triggerSpawnFromHydration = false
                     _uiState.update { state ->
                         if (!hasHydratedFromCloud) {
@@ -537,18 +564,22 @@ class WallViewModel(
                 maxSectors = 9
             )
             val res = repository.fetchPublicWallStrokesOnce(forUserId = currentUserId)
-            fetchAndCacheSectors(visibleSectors)
+            val fetchedList = res.getOrNull().orEmpty()
+            if (fetchedList.size >= 450) {
+                fetchAndCacheSectors(visibleSectors)
+            }
             _uiState.update { it.copy(isRefreshingWall = false) }
             res.onSuccess { list ->
                 manualWallStrokes.value = list
+                if (_uiState.value.isServerQuotaExceeded) {
+                    _uiState.update { it.copy(isServerQuotaExceeded = false, isServerQuotaDismissed = false) }
+                }
                 if (!silent) {
                     val totalVisibleCount = (wallFeedState.value as? WallFeedState.Ready)?.strokes?.size ?: list.size
                     showNotice("Wall refreshed ($totalVisibleCount strokes).")
                 }
             }.onFailure { err ->
-                if (!silent) {
-                    showNotice(err.localizedMessage ?: "Could not refresh wall.")
-                }
+                reportCloudError(err, "Could not refresh wall.", showToastIfNotQuota = !silent)
             }
         }
     }
@@ -909,7 +940,7 @@ class WallViewModel(
                     manualRefreshWall(silent = true)
                 }
             }.onFailure { err ->
-                showNotice(err.localizedMessage ?: "Stroke could not be saved to the wall.")
+                reportCloudError(err, "Stroke could not be saved to the wall.")
             }
         }
     }

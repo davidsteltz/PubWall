@@ -130,6 +130,12 @@
     <string name="admin_purge_strokes_confirm">Delete Strokes</string>
     <string name="admin_search_artists_hint">Search artist name or UID</string>
 
+    <!-- Server Quota Limit Top Banner -->
+    <string name="server_quota_badge">Server Limit</string>
+    <string name="server_quota_banner_message">Today\'s server usage has reached its limit. Wait until midnight Pacific time or contact me to discuss expanding server capacity.</string>
+    <string name="server_quota_contact_action">Contact</string>
+    <string name="server_quota_dismiss_desc">Dismiss server usage notice</string>
+
     <!-- Studio Muse (Gemini AI) -->
     <string name="muse_title">Studio Muse</string>
     <string name="muse_subtitle">Visual critiques &amp; creative sketch ideas powered by Gemini</string>
