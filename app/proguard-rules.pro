@@ -7,3 +7,5 @@
 -keep class com.example.data.WallStroke { *; }
 -keep class com.example.data.SavedCorner { *; }
 -keep class com.example.data.WallAdmire { *; }
+-keep class com.example.data.WallReportItem { *; }
+-keep class com.example.data.StaffMember { *; }
