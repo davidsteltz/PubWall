@@ -701,6 +701,147 @@ test("Sector-chunked queries return targeted sector strokes for signed-in and Wa
   );
 });
 
+// 10. Admin & Moderator RBAC: Stroke Moderation, Extra Hourly Quota, Staff Roles & Anti-Escalation
+test("Admin and Moderator RBAC enforces stroke deletion, extraHourlyQuota boosts, report triage, and prevents privilege escalation", async () => {
+  const ADMIN_UID = "admin_david_01";
+  const SPOOF_UID = "spoof_unverified_01";
+  const now = new Date(Date.now() - 1000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ADMIN_UID).set(
+      validProfilePayload(ADMIN_UID, { artistName: "David S." })
+    );
+    await ctx.firestore().collection("users").doc(ALICE_UID).set(
+      validProfilePayload(ALICE_UID, { artistName: "Alice A.", totalStrokes: 30, strokesThisHour: 30 })
+    );
+    await ctx.firestore().collection("users").doc(BOB_UID).set(
+      validProfilePayload(BOB_UID, { artistName: "Bob B." })
+    );
+    await ctx.firestore().collection("wall_strokes").doc("alice_stroke_mod").set(
+      validStrokePayload(ALICE_UID, { authorName: "Alice A." })
+    );
+    await ctx.firestore().collection("wall_strokes").doc("bob_stroke_mod").set(
+      validStrokePayload(BOB_UID, { authorName: "Bob B." })
+    );
+    await ctx.firestore().collection("wall_reports").doc("rep_mod_1").set({
+      reporterId: BOB_UID,
+      reportedUserId: ALICE_UID,
+      reportedAuthorName: "Alice A.",
+      strokeId: "alice_stroke_mod",
+      chunkId: "c_0_0",
+      reason: "spam_or_vandalism",
+      details: "Test report",
+      createdAt: now,
+    });
+  });
+
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "davidsteltz@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const spoofDb = testEnv.authenticatedContext(SPOOF_UID, {
+    email: "davidsteltz@gmail.com",
+    email_verified: false,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Unverified email spoof MUST NOT get admin powers
+  await assertFails(spoofDb.collection("users").get());
+  await assertFails(spoofDb.collection("wall_strokes").doc("alice_stroke_mod").delete());
+
+  // Regular user (Alice) CANNOT grant herself extraHourlyQuota, list users, or create staff role
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      extraHourlyQuota: 100,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("staff_roles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      role: "admin",
+      artistName: "Alice A.",
+      grantedBy: ALICE_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(aliceDb.collection("wall_meta").doc("artist_alerts").get());
+
+  // Bootstrap Admin CAN list all users & reports, read/write /wall_meta, and boost quotas (both Alice and self!)
+  await assertSucceeds(adminDb.collection("users").get());
+  await assertSucceeds(adminDb.collection("wall_reports").get());
+  await assertSucceeds(
+    adminDb.collection("wall_meta").doc("artist_alerts").set({
+      notifiedUserIds: [ALICE_UID],
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).update({
+      extraHourlyQuota: 30,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("users").doc(ADMIN_UID).update({
+      extraHourlyQuota: 100,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Alice can now commit stroke #31 in the same hour because her effective limit is 60/hr!
+  const boostedBatch = aliceDb.batch();
+  boostedBatch.set(
+    aliceDb.collection("wall_strokes").doc("alice_stroke_31"),
+    validStrokePayload(ALICE_UID)
+  );
+  boostedBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    totalStrokes: 31,
+    strokesThisHour: 31,
+    updatedAt: new Date(Date.now() - 100),
+  });
+  await assertSucceeds(boostedBatch.commit());
+
+  // Admin promotes Bob to Moderator
+  await assertSucceeds(
+    adminDb.collection("staff_roles").doc(BOB_UID).set({
+      userId: BOB_UID,
+      role: "moderator",
+      artistName: "Bob B.",
+      grantedBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Moderator Bob CAN delete Alice's stroke, list reports, and resolve reports
+  await assertSucceeds(bobDb.collection("wall_strokes").doc("alice_stroke_mod").delete());
+  await assertSucceeds(bobDb.collection("wall_reports").get());
+  await assertSucceeds(bobDb.collection("wall_reports").doc("rep_mod_1").delete());
+
+  // Moderator Bob CANNOT adjust quotas or escalate himself to Admin
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).update({
+      extraHourlyQuota: 50,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(
+    bobDb.collection("staff_roles").doc(BOB_UID).update({
+      role: "admin",
+      grantedBy: BOB_UID,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Admin can delete any stroke and revoke Bob's moderator role
+  await assertSucceeds(adminDb.collection("wall_strokes").doc("bob_stroke_mod").delete());
+  await assertSucceeds(adminDb.collection("staff_roles").doc(BOB_UID).delete());
+});
+
+
 
 
 

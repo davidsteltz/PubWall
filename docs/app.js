@@ -1,5 +1,5 @@
-import { CloudWallBridge } from "./cloud-sync.js?v=15";
-import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=15";
+import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA } from "./cloud-sync.js?v=16";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=16";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -26,7 +26,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=15";
+} from "./renderer.js?v=16";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -280,9 +280,18 @@ const state = {
   latestFreshInk: null,
   freshInkTimer: null,
   freshPulseRaf: null,
-  activeModal: null, // "studio" | "atlas" | "archive" | "safety" | "guidelines" | "report" | "block" | "clear" | "delete"
+  activeModal: null, // "studio" | "atlas" | "archive" | "safety" | "admin" | "mod_delete_stroke" | "mod_purge_artist" | "guidelines" | "report" | "block" | "clear" | "delete"
   reportTarget: null,
   blockTarget: null,
+  modDeleteStrokeTarget: null,
+  modPurgeArtistTarget: null,
+  staffRole: "none", // "none" | "moderator" | "admin"
+  adminReports: [],
+  adminArtists: [],
+  staffMembers: [],
+  artistAlertStatus: null,
+  adminTab: "reports", // "reports" | "artists" | "staff"
+  adminSearch: "",
   archiveLoading: false,
   archiveError: null,
   archiveManifest: null,
@@ -560,13 +569,26 @@ function getSpatialIndex(strokes) {
   return idx;
 }
 
-function effectiveStrokesThisHour() {
-  const p = activeProfile();
-  return p.hourBucket === currentHourBucket() ? Math.min(MAX_STROKES_PER_HOUR, Number(p.strokesThisHour || 0)) : 0;
+function maxStrokesPerHour(p = activeProfile()) {
+  const extra = Math.max(0, Math.min(MAX_EXTRA_HOURLY_QUOTA, Math.floor(Number(p?.extraHourlyQuota || 0))));
+  return MAX_STROKES_PER_HOUR + extra;
 }
 
-function strokesRemaining() {
-  return Math.max(0, MAX_STROKES_PER_HOUR - effectiveStrokesThisHour());
+function effectiveStrokesThisHour(p = activeProfile()) {
+  const maxHr = maxStrokesPerHour(p);
+  return p.hourBucket === currentHourBucket() ? Math.min(maxHr, Number(p.strokesThisHour || 0)) : 0;
+}
+
+function strokesRemaining(p = activeProfile()) {
+  return Math.max(0, maxStrokesPerHour(p) - effectiveStrokesThisHour(p));
+}
+
+function canModerate() {
+  return state.staffRole === "admin" || state.staffRole === "moderator";
+}
+
+function isAdminUser() {
+  return state.staffRole === "admin";
 }
 
 function showNotice(msg) {
@@ -1110,8 +1132,9 @@ async function finishDraftStroke() {
     }
   } else {
     const used = effectiveStrokesThisHour();
-    if (used >= MAX_STROKES_PER_HOUR) {
-      showNotice(`Hourly limit reached (${MAX_STROKES_PER_HOUR}/${MAX_STROKES_PER_HOUR}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
+    const maxHr = maxStrokesPerHour();
+    if (used >= maxHr) {
+      showNotice(`Hourly limit reached (${maxHr}/${maxHr}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
       return;
     }
     const isNewDay = localStore.profile.lastActiveDay !== todayUtc;
@@ -1330,7 +1353,8 @@ if (window.PointerEvent) {
       if (strokesRemaining() <= 0) {
         activePointers.delete(e.pointerId);
         if (activePenPointerId === e.pointerId) activePenPointerId = null;
-        showNotice(`Hourly limit reached (${MAX_STROKES_PER_HOUR}/${MAX_STROKES_PER_HOUR}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
+        const maxHr = maxStrokesPerHour();
+        showNotice(`Hourly limit reached (${maxHr}/${maxHr}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
         return;
       }
       state.inspectedArtist = null;
@@ -1528,7 +1552,8 @@ if (window.PointerEvent) {
           return;
         }
         if (strokesRemaining() <= 0) {
-          showNotice(`Hourly limit reached (${MAX_STROKES_PER_HOUR}/${MAX_STROKES_PER_HOUR}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
+          const maxHr = maxStrokesPerHour();
+          showNotice(`Hourly limit reached (${maxHr}/${maxHr}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
           return;
         }
         state.inspectedArtist = null;
@@ -1827,12 +1852,13 @@ function renderHUD() {
   }
   elZoomReadout.textContent = `${zoomPct}%`;
 
+  const maxHr = maxStrokesPerHour(profile);
   const exhausted = rem <= 0;
   elQuotaBtn.classList.toggle("hidden", state.wallGazer);
   elQuotaBtn.classList.toggle("quota-empty", exhausted);
   elQuotaBtn.textContent = exhausted
-    ? `0/${MAX_STROKES_PER_HOUR} · ${formatCountdown(secondsUntilNextHour())}`
-    : `${rem}/${MAX_STROKES_PER_HOUR}`;
+    ? `0/${maxHr} · ${formatCountdown(secondsUntilNextHour())}`
+    : `${rem}/${maxHr}`;
 
   const myId = state.user ? state.user.uid : localStore.deviceId;
   const hasMyStroke = activeStrokes().some((s) => s.userId === myId);
@@ -1879,7 +1905,7 @@ function renderHUD() {
           ? "Wall Gazer active · Tap any drawing to inspect its artist"
           : "Live Wall Gazer (read-only) · Tap any drawing to inspect · Sign in to draw")
       : exhausted
-        ? `Hourly limit reached (30/30). Explore freely while strokes recharge in ${formatCountdown(secondsUntilNextHour())}.`
+        ? `Hourly limit reached (${maxHr}/${maxHr}). Explore freely while strokes recharge in ${formatCountdown(secondsUntilNextHour())}.`
         : null
   );
   if (bannerText) {
@@ -1948,11 +1974,18 @@ function renderHUD() {
           ` : ""}
         </div>
       ` : ""}
-      ${!state.inspectedIsSelf && state.user ? `
-        <div class="quiet-moderation-row">
-          <button type="button" class="quiet-action-link" id="btn-inspector-report">Report</button>
-          <span class="quiet-action-sep" aria-hidden="true">·</span>
-          <button type="button" class="quiet-action-link" id="btn-inspector-block">Block</button>
+      ${((!state.inspectedIsSelf && state.user) || (canModerate() && strokeId)) ? `
+        <div class="inspector-footer-row">
+          <div>
+            ${canModerate() && strokeId ? `<button type="button" class="quiet-action-link danger" id="btn-inspector-mod-delete">Delete Stroke</button>` : ""}
+          </div>
+          ${!state.inspectedIsSelf && state.user ? `
+            <div class="quiet-moderation-row" style="margin:0;padding:0;border:none;">
+              <button type="button" class="quiet-action-link" id="btn-inspector-report">Report</button>
+              <span class="quiet-action-sep" aria-hidden="true">·</span>
+              <button type="button" class="quiet-action-link" id="btn-inspector-block">Hide</button>
+            </div>
+          ` : ""}
         </div>
       ` : ""}
     `;
@@ -1976,6 +2009,13 @@ function renderHUD() {
         const matched = ALL_PIGMENTS.find((p) => p.argb === argb);
         showNotice(matched ? `Picked ${matched.name} pigment` : "Picked color from wall");
         renderCanvas();
+      };
+    }
+    const modDeleteBtn = document.getElementById("btn-inspector-mod-delete");
+    if (modDeleteBtn && strokeId) {
+      modDeleteBtn.onclick = () => {
+        state.modDeleteStrokeTarget = { id: strokeId, authorName: t.authorName };
+        openModal("mod_delete_stroke");
       };
     }
     if (!state.inspectedIsSelf && state.user) {
@@ -2205,10 +2245,11 @@ async function blockArtist(targetUid, displayName) {
   try {
     await cloud.updateSafety(state.user.uid, { blockedUserIds: next });
     state.inspectedArtist = null;
-    showNotice(`Blocked ${sanitizeCustomArtistName(displayName, "Wall Artist")} — their drawings are now hidden.`);
+    state.inspectedStroke = null;
+    showNotice(`Hid ${sanitizeCustomArtistName(displayName, "Wall Artist")} — their drawings are hidden from your wall.`);
     if (state.activeModal === "safety") renderModal();
   } catch (err) {
-    showNotice(err?.message || "Unable to block artist.");
+    showNotice(err?.message || "Unable to hide artist.");
   }
 }
 
@@ -2217,10 +2258,118 @@ async function unblockArtist(targetUid) {
   const next = (state.cloudProfile.blockedUserIds || []).filter((id) => id !== targetUid);
   try {
     await cloud.updateSafety(state.user.uid, { blockedUserIds: next });
-    showNotice("Artist unblocked — their strokes are visible again.");
+    showNotice("Artist unhidden — their drawings are visible again.");
     if (state.activeModal === "safety") renderModal();
   } catch (err) {
-    showNotice(err?.message || "Unable to unblock artist.");
+    showNotice(err?.message || "Unable to unhide artist.");
+  }
+}
+
+function purgeStrokeIdsFromLocalWallCache(ids) {
+  if (!ids || !ids.length) return;
+  for (const id of ids) state.deletedCloudStrokeIds.add(id);
+  for (const [k, list] of state.sectorCache.entries()) {
+    state.sectorCache.set(k, list.filter((s) => !state.deletedCloudStrokeIds.has(s.id)));
+  }
+  state.cloudStrokes = state.cloudStrokes.filter((s) => !state.deletedCloudStrokeIds.has(s.id));
+  state.activeSectorStrokes = state.activeSectorStrokes.filter((s) => !state.deletedCloudStrokeIds.has(s.id));
+  rebuildMergedCloudStrokes();
+  renderCanvas();
+  renderHUD();
+}
+
+async function handleModDeleteStroke(strokeId, authorName) {
+  if (!canModerate() || !strokeId) return;
+  try {
+    await cloud.moderatorDeleteStroke(strokeId);
+    purgeStrokeIdsFromLocalWallCache([strokeId]);
+    if (state.inspectedStroke?.id === strokeId) {
+      state.inspectedArtist = null;
+      state.inspectedStroke = null;
+    }
+    showNotice(`Deleted stroke by ${sanitizeCustomArtistName(authorName, "Wall Artist")}.`);
+  } catch (err) {
+    showNotice(err?.message || "Unable to delete stroke.");
+  }
+}
+
+async function handleModResolveReport(report, alsoDeleteStroke) {
+  if (!canModerate() || !report?.id) return;
+  try {
+    if (alsoDeleteStroke && report.strokeId) {
+      try {
+        await cloud.moderatorDeleteStroke(report.strokeId);
+        purgeStrokeIdsFromLocalWallCache([report.strokeId]);
+      } catch {
+        // Stroke may already have been deleted; continue resolving report
+      }
+    }
+    await cloud.moderatorDismissReport(report.id);
+    showNotice(alsoDeleteStroke ? "Stroke removed & report resolved." : "Report dismissed.");
+  } catch (err) {
+    showNotice(err?.message || "Unable to resolve report.");
+  }
+}
+
+async function handleModPurgeArtistStrokes(targetUid, artistName) {
+  if (!canModerate() || !targetUid) return;
+  const safeName = sanitizeCustomArtistName(artistName, "Wall Artist");
+  try {
+    const deletedIds = await cloud.moderatorDeleteArtistStrokes(targetUid, 50);
+    if (!deletedIds.length) {
+      showNotice(`No public strokes found for ${safeName}.`);
+    } else {
+      purgeStrokeIdsFromLocalWallCache(deletedIds);
+      showNotice(`Removed ${deletedIds.length} stroke${deletedIds.length === 1 ? "" : "s"} by ${safeName}.`);
+    }
+  } catch (err) {
+    showNotice(err?.message || "Unable to remove artist's strokes.");
+  }
+}
+
+async function handleAdminAdjustQuota(targetUid, nextExtraQuota, artistName) {
+  if (!isAdminUser() || !targetUid) return;
+  const clamped = Math.max(0, Math.min(MAX_EXTRA_HOURLY_QUOTA, Math.floor(Number(nextExtraQuota) || 0)));
+  const safeName = sanitizeCustomArtistName(artistName, "Wall Artist");
+  try {
+    await cloud.adminUpdateUserQuota(targetUid, { extraHourlyQuota: clamped, resetCurrentHour: false });
+    showNotice(`${safeName} hourly quota set to ${MAX_STROKES_PER_HOUR + clamped}/hr (+${clamped} bonus).`);
+  } catch (err) {
+    showNotice(err?.message || "Unable to update hourly quota.");
+  }
+}
+
+async function handleAdminRefillHour(targetUid, artistName) {
+  if (!isAdminUser() || !targetUid) return;
+  const safeName = sanitizeCustomArtistName(artistName, "Wall Artist");
+  try {
+    await cloud.adminUpdateUserQuota(targetUid, { resetCurrentHour: true });
+    showNotice(`Refilled ${safeName}'s hourly stroke counter to 0.`);
+  } catch (err) {
+    showNotice(err?.message || "Unable to refill hourly strokes.");
+  }
+}
+
+async function handleAdminSetStaffRole(targetUid, artistName, role) {
+  if (!isAdminUser() || !state.user || !targetUid) return;
+  const safeName = sanitizeCustomArtistName(artistName, "Wall Artist");
+  try {
+    await cloud.adminSetStaffRole(state.user.uid, targetUid, safeName, role);
+    if (role === "admin") showNotice(`${safeName} promoted to Admin.`);
+    else if (role === "moderator") showNotice(`${safeName} appointed as Moderator.`);
+    else showNotice(`Removed staff role from ${safeName}.`);
+  } catch (err) {
+    showNotice(err?.message || "Unable to update staff role.");
+  }
+}
+
+async function refreshArtistAlertStatus() {
+  if (!isAdminUser()) return;
+  try {
+    state.artistAlertStatus = await cloud.fetchArtistAlertStatus();
+    if (state.activeModal === "admin") renderModal();
+  } catch {
+    // Ignore if doc hasn't been initialized yet
   }
 }
 
@@ -2613,8 +2762,8 @@ function renderModal() {
       <div class="metric-grid">
         <div class="metric-card">
           <span class="metric-label">Hourly Quota</span>
-          <span class="metric-value" style="color:var(--terracotta)">${strokesRemaining()}/${MAX_STROKES_PER_HOUR}</span>
-          <span class="metric-foot">Resets ${formatCountdown(secondsUntilNextHour())}</span>
+          <span class="metric-value" style="color:var(--terracotta)">${strokesRemaining(profile)}/${maxStrokesPerHour(profile)}</span>
+          <span class="metric-foot">${Number(profile.extraHourlyQuota || 0) > 0 ? `+${Math.floor(Number(profile.extraHourlyQuota))} boost · ` : "Resets "}${formatCountdown(secondsUntilNextHour())}</span>
         </div>
         <div class="metric-card">
           <span class="metric-label">Logged Strokes</span>
@@ -2756,7 +2905,8 @@ function renderModal() {
       <div class="divider"></div>
       <div style="display:flex;flex-direction:column;gap:8px;">
         <button class="btn full" id="btn-open-archive">Wall Archive · 4K Snapshots</button>
-        ${state.user ? `<button class="btn full" id="btn-open-safety">Wall Safety &amp; Moderation${(profile.blockedUserIds || []).length ? ` (${profile.blockedUserIds.length} blocked)` : ""}</button>` : ""}
+        ${canModerate() ? `<button class="btn primary full" id="btn-open-admin">Admin &amp; Mod Console${state.adminReports.length ? ` (${state.adminReports.length})` : ""}</button>` : ""}
+        ${state.user ? `<button class="btn full" id="btn-open-safety">Wall Safety &amp; Hidden Artists${(profile.blockedUserIds || []).length ? ` (${profile.blockedUserIds.length} hidden)` : ""}</button>` : ""}
         <a class="btn full" href="./privacy-policy.html" target="_blank" rel="noopener">Privacy Policy</a>
         <a class="btn full" href="./child-safety.html" target="_blank" rel="noopener">Child Safety Standards</a>
         ${state.user ? `
@@ -2816,7 +2966,8 @@ function renderModal() {
         <button class="btn" id="atlas-postcard">Viewport Postcard</button>
       </div>
       <button class="btn full" id="atlas-archive">Wall Archive · 4K Snapshots (Every 12h)</button>
-      ${state.user ? `<button class="btn full" id="atlas-safety">Wall Safety &amp; Moderation</button>` : ""}
+      ${canModerate() ? `<button class="btn primary full" id="atlas-admin">Admin &amp; Mod Console${state.adminReports.length ? ` (${state.adminReports.length})` : ""}</button>` : ""}
+      ${state.user ? `<button class="btn full" id="atlas-safety">Wall Safety &amp; Hidden Artists</button>` : ""}
 
       <div class="corners-head">
         <h3>Saved Corners (${corners.length})</h3>
@@ -2940,8 +3091,8 @@ function renderModal() {
       <div class="sheet-handle"></div>
       <div class="sheet-header">
         <div>
-          <h2 class="sheet-title" id="modal-sheet-title">Wall Safety &amp; Moderation</h2>
-          <p class="sheet-subtitle">Preview each artist's drawings, locate them on the wall, or tap any drawing in Pan / Wall Gazer mode to inspect, report, or block.</p>
+          <h2 class="sheet-title" id="modal-sheet-title">Wall Safety &amp; Hidden Artists</h2>
+          <p class="sheet-subtitle">Preview each artist's drawings, locate them on the wall, or tap any drawing in Pan / Wall Gazer mode to inspect, report, or hide.</p>
         </div>
         <button class="minimap-close" id="btn-close-modal" aria-label="Close Wall Safety">✕</button>
       </div>
@@ -2964,21 +3115,207 @@ function renderModal() {
                 <div class="quiet-moderation-row">
                   <button type="button" class="quiet-action-link" data-report-uid="${escapeHtml(entry.userId)}">Report</button>
                   <span class="quiet-action-sep" aria-hidden="true">·</span>
-                  <button type="button" class="quiet-action-link" data-block-uid="${escapeHtml(entry.userId)}" data-block-name="${escapeHtml(entry.authorName)}">Block</button>
+                  <button type="button" class="quiet-action-link" data-block-uid="${escapeHtml(entry.userId)}" data-block-name="${escapeHtml(entry.authorName)}">Hide</button>
                 </div>
               </div>
             `;
           }).join("")}
       <div class="divider"></div>
-      <h3 style="margin:0;font-size:15px;">Blocked Artists (${blocked.length})</h3>
+      <h3 style="margin:0;font-size:15px;">Hidden Artists (${blocked.length})</h3>
       ${blocked.length === 0
-        ? `<p class="sheet-subtitle">You haven't blocked any artists.</p>`
+        ? `<p class="sheet-subtitle">You haven't hidden any artists.</p>`
         : blocked.map((uid) => `
             <div class="sector-card" style="cursor:default;">
-              <span style="font-size:13px;">Blocked Artist (${escapeHtml(uid.slice(0, 8))}…)</span>
-              <button class="locate-link" data-unblock-uid="${escapeHtml(uid)}">Unblock</button>
+              <span style="font-size:13px;">Hidden Artist (${escapeHtml(uid.slice(0, 8))}…)</span>
+              <button class="locate-link" data-unblock-uid="${escapeHtml(uid)}">Unhide</button>
             </div>
           `).join("")}
+    `;
+  } else if (state.activeModal === "admin" && canModerate()) {
+    const reports = state.adminReports || [];
+    const artists = state.adminArtists || [];
+    const staffMembers = state.staffMembers || [];
+    const staffByUid = new Map(staffMembers.map((m) => [m.userId || m.id, m]));
+    const strokesByUid = new Map();
+    for (const s of state.mergedCloudStrokes) {
+      if (!s.userId) continue;
+      strokesByUid.set(s.userId, (strokesByUid.get(s.userId) || 0) + 1);
+    }
+    const q = String(state.adminSearch || "").trim().toLowerCase();
+    const filteredArtists = q
+      ? artists.filter((a) => String(a.artistName || "").toLowerCase().includes(q) || String(a.userId || "").toLowerCase().includes(q))
+      : artists;
+    const bucket = currentHourBucket();
+    const reasonLabels = {
+      hate_or_harassment: "Hate speech or harassment",
+      explicit_content: "Explicit or adult imagery",
+      spam_or_vandalism: "Spam or vandalism",
+      other: "Other guideline violation"
+    };
+
+    let tabHtml = "";
+    if (state.adminTab === "reports") {
+      tabHtml = reports.length === 0
+        ? `<div class="metric-card"><span class="medium-name" style="color:var(--sage);">✓ All clear</span><span class="metric-foot">No open community reports on the wall right now.</span></div>`
+        : reports.map((r) => {
+            const sec = parseSector(r.chunkId);
+            const secLabel = sec ? `Sector (${sec[0]}, ${sec[1]})` : String(r.chunkId || "c_0_0");
+            const rLabel = reasonLabels[r.reason] || String(r.reason || "Report");
+            return `
+              <div class="admin-card report">
+                <div class="admin-card-head">
+                  <span class="badge" style="background:rgba(184,74,50,0.14);color:var(--terracotta);">${escapeHtml(rLabel)}</span>
+                  <span style="font-size:11.5px;color:var(--muted);">${escapeHtml(secLabel)}</span>
+                </div>
+                <div class="medium-name">Artist: ${escapeHtml(r.reportedAuthorName || "Wall Artist")}</div>
+                ${r.details ? `<div class="medium-desc">"${escapeHtml(r.details)}"</div>` : ""}
+                <div style="font-size:11px;color:var(--muted);">Stroke ${escapeHtml(String(r.strokeId || "").slice(0, 12))}… · UID ${escapeHtml(String(r.reportedUserId || "").slice(0, 8))}…</div>
+                <div class="admin-chip-row">
+                  <button class="quota-step-btn" data-admin-jump-report="${escapeHtml(r.id)}">Jump to Spot</button>
+                  <button class="quota-step-btn accent" data-admin-delete-resolve="${escapeHtml(r.id)}">Delete Stroke &amp; Resolve</button>
+                  <button class="quiet-action-link" data-admin-dismiss-report="${escapeHtml(r.id)}">Dismiss</button>
+                </div>
+              </div>
+            `;
+          }).join("");
+    } else if (state.adminTab === "artists") {
+      tabHtml = `
+        <input class="text-input" id="admin-artist-search" maxlength="60" value="${escapeHtml(state.adminSearch || "")}" placeholder="Search artist name or UID" />
+        ${filteredArtists.length === 0
+          ? `<div class="metric-card"><span class="metric-foot">No matching artists found.</span></div>`
+          : filteredArtists.map((a) => {
+              const uid = a.userId || a.id;
+              const isSelf = state.user && uid === state.user.uid;
+              const staffRec = staffByUid.get(uid);
+              const dRole = staffRec ? String(staffRec.role || "").toLowerCase() : "none";
+              const bonus = Math.max(0, Math.min(MAX_EXTRA_HOURLY_QUOTA, Math.floor(Number(a.extraHourlyQuota || 0))));
+              const maxHr = MAX_STROKES_PER_HOUR + bonus;
+              const used = a.hourBucket === bucket ? Math.min(maxHr, Number(a.strokesThisHour || 0)) : 0;
+              const liveCount = strokesByUid.get(uid) || 0;
+              return `
+                <div class="admin-card ${isSelf ? "self" : ""}">
+                  <div class="admin-card-head">
+                    <div class="admin-chip-row">
+                      <span class="medium-name">${escapeHtml(a.artistName || "Wall Artist")}</span>
+                      ${isSelf ? `<span class="badge ochre">YOU</span>` : ""}
+                      ${dRole === "admin" ? `<span class="badge" style="background:var(--ink);color:var(--ochre-soft);">ADMIN</span>` : ""}
+                      ${dRole === "moderator" ? `<span class="badge" style="background:var(--terracotta);color:#FFF;">MOD</span>` : ""}
+                    </div>
+                    <strong style="font-size:13px;color:${bonus > 0 ? "var(--terracotta)" : "var(--ink)"};">${used}/${maxHr} hr</strong>
+                  </div>
+                  <div class="medium-desc">${Number(a.totalStrokes || 0)} total strokes${bonus > 0 ? ` · +${bonus}/hr bonus` : ""} · UID ${escapeHtml(uid.slice(0, 8))}…</div>
+                  ${isAdminUser() ? `
+                    <div class="admin-chip-row">
+                      <button class="quota-step-btn" data-admin-quota-uid="${escapeHtml(uid)}" data-admin-quota-val="${bonus + 15}" data-admin-quota-name="${escapeHtml(a.artistName || "Wall Artist")}">+15</button>
+                      <button class="quota-step-btn" data-admin-quota-uid="${escapeHtml(uid)}" data-admin-quota-val="${bonus + 30}" data-admin-quota-name="${escapeHtml(a.artistName || "Wall Artist")}">+30</button>
+                      <button class="quota-step-btn" data-admin-quota-uid="${escapeHtml(uid)}" data-admin-quota-val="${bonus + 100}" data-admin-quota-name="${escapeHtml(a.artistName || "Wall Artist")}">+100</button>
+                      ${bonus > 0 ? `<button class="quota-step-btn" data-admin-quota-uid="${escapeHtml(uid)}" data-admin-quota-val="0" data-admin-quota-name="${escapeHtml(a.artistName || "Wall Artist")}">Base (${MAX_STROKES_PER_HOUR})</button>` : ""}
+                      ${used > 0 ? `<button class="quota-step-btn accent" data-admin-refill-uid="${escapeHtml(uid)}" data-admin-refill-name="${escapeHtml(a.artistName || "Wall Artist")}">Refill Hr</button>` : ""}
+                    </div>
+                  ` : ""}
+                  <div class="admin-chip-row" style="padding-top:4px;border-top:1px solid rgba(214,207,195,0.6);">
+                    ${liveCount > 0 ? `<button class="locate-link" data-admin-locate-uid="${escapeHtml(uid)}">Locate (${liveCount})</button>` : ""}
+                    <button class="quiet-action-link danger" data-admin-purge-uid="${escapeHtml(uid)}" data-admin-purge-name="${escapeHtml(a.artistName || "Wall Artist")}">Delete Strokes</button>
+                    ${isAdminUser() && !isSelf ? (
+                      dRole === "none"
+                        ? `<button class="quiet-action-link" data-admin-role-uid="${escapeHtml(uid)}" data-admin-role-val="moderator" data-admin-role-name="${escapeHtml(a.artistName || "Wall Artist")}">Make Mod</button>`
+                        : dRole === "moderator"
+                          ? `<button class="quiet-action-link" data-admin-role-uid="${escapeHtml(uid)}" data-admin-role-val="admin" data-admin-role-name="${escapeHtml(a.artistName || "Wall Artist")}">Promote Admin</button>
+                             <button class="quiet-action-link" data-admin-role-uid="${escapeHtml(uid)}" data-admin-role-val="none" data-admin-role-name="${escapeHtml(a.artistName || "Wall Artist")}">Revoke Mod</button>`
+                          : `<button class="quiet-action-link" data-admin-role-uid="${escapeHtml(uid)}" data-admin-role-val="none" data-admin-role-name="${escapeHtml(a.artistName || "Wall Artist")}">Revoke Admin</button>`
+                    ) : ""}
+                  </div>
+                </div>
+              `;
+            }).join("")}
+      `;
+    } else {
+      const alertInfo = state.artistAlertStatus;
+      tabHtml = `
+        <h3 style="margin:0;font-size:15px;">Staff Roster</h3>
+        <div class="sync-card" style="flex-direction:row;align-items:center;justify-content:space-between;">
+          <div>
+            <div style="font-size:13.5px;font-weight:700;">${escapeHtml(BOOTSTRAP_ADMIN_EMAIL)}</div>
+            <div style="font-size:12px;opacity:0.8;">Primary Owner · Permanent Super Admin</div>
+          </div>
+          <span class="badge ochre">OWNER</span>
+        </div>
+        ${staffMembers.length === 0
+          ? `<p class="sheet-subtitle">No delegated moderators or co-admins yet. Use the Quotas tab to appoint any artist.</p>`
+          : staffMembers.map((m) => {
+              const uid = m.userId || m.id;
+              return `
+                <div class="sector-card" style="cursor:default;">
+                  <div>
+                    <div class="medium-name">${escapeHtml(m.artistName || "Staff")} <span class="badge ${m.role === "admin" ? "ochre" : "sage"}" style="margin-left:4px;">${escapeHtml(String(m.role || "mod").toUpperCase())}</span></div>
+                    <div class="medium-desc">UID ${escapeHtml(uid.slice(0, 10))}…</div>
+                  </div>
+                  ${isAdminUser() && state.user && uid !== state.user.uid
+                    ? `<button class="quiet-action-link danger" data-admin-role-uid="${escapeHtml(uid)}" data-admin-role-val="none" data-admin-role-name="${escapeHtml(m.artistName || "Staff")}">Revoke</button>`
+                    : ""}
+                </div>
+              `;
+            }).join("")}
+        ${isAdminUser() ? `
+          <div class="divider"></div>
+          <div class="admin-card" style="border-color:rgba(201,142,52,0.6);">
+            <div class="admin-card-head">
+              <strong style="font-size:14px;">New-Artist Email Alerts</strong>
+              <button class="locate-link" id="btn-refresh-alert-status">Refresh</button>
+            </div>
+            <div class="medium-desc">Recipient: <strong>${escapeHtml(alertInfo?.alertRecipient || BOOTSTRAP_ADMIN_EMAIL)}</strong></div>
+            <div class="medium-desc">${alertInfo
+              ? `Tracked artists: ${alertInfo.notifiedUserIds.length} · Last check: ${escapeHtml(alertInfo.lastCheckedAt || "Pending")}`
+              : "Runs automatically every 15 minutes via GitHub Actions once RESEND_API_KEY (or SMTP_USER + SMTP_PASS) is added to your GitHub repository Secrets."}</div>
+            ${alertInfo?.lastNotifiedArtistName ? `<div style="font-size:12px;color:var(--sage);font-weight:600;">Latest alerted artist: ${escapeHtml(alertInfo.lastNotifiedArtistName)}</div>` : ""}
+          </div>
+        ` : ""}
+      `;
+    }
+
+    inner = `
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title" id="modal-sheet-title">Admin &amp; Mod Console</h2>
+          <p class="sheet-subtitle">Remove strokes, review reports, adjust hourly quotas, and manage staff.</p>
+        </div>
+        <span class="badge" style="background:${isAdminUser() ? "var(--ink)" : "var(--terracotta)"};color:${isAdminUser() ? "var(--ochre-soft)" : "#FFF"};">${isAdminUser() ? "SUPER ADMIN" : "MODERATOR"}</span>
+      </div>
+      <div class="admin-stat-strip">
+        <div class="metric-card"><span class="metric-label">Reports</span><span class="metric-value" style="color:${reports.length ? "var(--terracotta)" : "var(--sage)"}">${reports.length}</span></div>
+        <div class="metric-card"><span class="metric-label">Artists</span><span class="metric-value">${artists.length}</span></div>
+        <div class="metric-card"><span class="metric-label">Staff</span><span class="metric-value" style="color:var(--ochre)">${staffMembers.length + 1}</span></div>
+      </div>
+      <div class="admin-tab-row">
+        <button class="admin-tab-btn ${state.adminTab === "reports" ? "active" : ""}" data-admin-tab="reports">Reports (${reports.length})</button>
+        <button class="admin-tab-btn ${state.adminTab === "artists" ? "active" : ""}" data-admin-tab="artists">Quotas (${artists.length})</button>
+        <button class="admin-tab-btn ${state.adminTab === "staff" ? "active" : ""}" data-admin-tab="staff">Staff &amp; Alerts</button>
+      </div>
+      ${tabHtml}
+      <button class="btn full" id="btn-close-modal">Close</button>
+    `;
+  } else if (state.activeModal === "mod_delete_stroke" && state.modDeleteStrokeTarget) {
+    const t = state.modDeleteStrokeTarget;
+    inner = `
+      <div class="sheet-handle"></div>
+      <h2 class="sheet-title" id="modal-sheet-title">Delete this stroke?</h2>
+      <p class="sheet-subtitle">This permanently removes the selected stroke by ${escapeHtml(t.authorName || "Wall Artist")} from the live public wall for everyone.</p>
+      <div class="btn-row">
+        <button class="btn" id="btn-close-modal">Cancel</button>
+        <button class="btn terracotta" id="btn-confirm-mod-delete-stroke">Delete Stroke</button>
+      </div>
+    `;
+  } else if (state.activeModal === "mod_purge_artist" && state.modPurgeArtistTarget) {
+    const t = state.modPurgeArtistTarget;
+    inner = `
+      <div class="sheet-handle"></div>
+      <h2 class="sheet-title" id="modal-sheet-title">Delete recent strokes by ${escapeHtml(t.artistName || "Wall Artist")}?</h2>
+      <p class="sheet-subtitle">This permanently removes up to 50 public strokes authored by ${escapeHtml(t.artistName || "Wall Artist")} from the live wall.</p>
+      <div class="btn-row">
+        <button class="btn" id="btn-close-modal">Cancel</button>
+        <button class="btn terracotta" id="btn-confirm-mod-purge">Delete Strokes</button>
+      </div>
     `;
   } else if (state.activeModal === "guidelines") {
     inner = `
@@ -2988,7 +3325,7 @@ function renderModal() {
       <ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.6;">
         <li>Keep artwork PG-13 and respectful — no hate speech, harassment, slurs, or explicit imagery.</li>
         <li>Share the space fairly — 30 strokes per hour keeps a friendly pace for every artist.</li>
-        <li>Report inappropriate drawings or block artists anytime from Wall Safety or by tapping any stroke in Pan / Wall Gazer mode.</li>
+        <li>Report inappropriate drawings or hide artists anytime from Wall Safety or by tapping any stroke in Pan / Wall Gazer mode.</li>
       </ul>
       <div class="btn-row">
         <button class="btn" id="btn-guidelines-signout">Sign Out</button>
@@ -3009,7 +3346,7 @@ function renderModal() {
       </select>
       <textarea class="text-input" id="report-details-input" rows="3" maxlength="300" aria-label="Optional report details" placeholder="Optional details (max 300 chars)"></textarea>
       <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
-        <input type="checkbox" id="report-also-block" checked /> Also block this artist &amp; hide their strokes
+        <input type="checkbox" id="report-also-block" checked /> Also hide this artist's strokes from my wall
       </label>
       <div class="btn-row">
         <button class="btn" id="btn-close-modal">Cancel</button>
@@ -3020,11 +3357,11 @@ function renderModal() {
     const t = state.blockTarget;
     inner = `
       <div class="sheet-handle"></div>
-      <h2 class="sheet-title" id="modal-sheet-title">Block ${escapeHtml(t.authorName || "Wall Artist")}?</h2>
-      <p class="sheet-subtitle">Their drawings will be hidden from your wall. You can unblock them anytime in Wall Safety &amp; Moderation.</p>
+      <h2 class="sheet-title" id="modal-sheet-title">Hide ${escapeHtml(t.authorName || "Wall Artist")}?</h2>
+      <p class="sheet-subtitle">Their drawings will be hidden from your view of the wall. You can unhide them anytime in Wall Safety.</p>
       <div class="btn-row">
         <button class="btn" id="btn-close-modal">Cancel</button>
-        <button class="btn terracotta" id="btn-confirm-block">Block Artist</button>
+        <button class="btn primary" id="btn-confirm-block">Hide Artist</button>
       </div>
     `;
   } else if (state.activeModal === "clear") {
@@ -3130,6 +3467,13 @@ function renderModal() {
     const archiveBtn = document.getElementById("btn-open-archive");
     if (archiveBtn) archiveBtn.onclick = () => openModal("archive");
 
+    const adminBtn = document.getElementById("btn-open-admin");
+    if (adminBtn) adminBtn.onclick = () => {
+      state.adminTab = state.adminReports.length > 0 ? "reports" : "artists";
+      if (isAdminUser()) refreshArtistAlertStatus();
+      openModal("admin");
+    };
+
     const safetyBtn = document.getElementById("btn-open-safety");
     if (safetyBtn) safetyBtn.onclick = () => openModal("safety");
 
@@ -3140,6 +3484,11 @@ function renderModal() {
       state.user = null;
       state.cloudProfile = null;
       state.cloudBookmarks = [];
+      state.staffRole = "none";
+      state.adminReports = [];
+      state.adminArtists = [];
+      state.staffMembers = [];
+      state.artistAlertStatus = null;
       state.inspectedArtist = null;
       state.inspectedStroke = null;
       rebuildAdmireIndices(state.admires);
@@ -3171,6 +3520,12 @@ function renderModal() {
     if (postcardBtn) postcardBtn.onclick = () => { closeModal(); exportViewportPostcard(); };
     const archiveBtn = document.getElementById("atlas-archive");
     if (archiveBtn) archiveBtn.onclick = () => openModal("archive");
+    const atlasAdminBtn = document.getElementById("atlas-admin");
+    if (atlasAdminBtn) atlasAdminBtn.onclick = () => {
+      state.adminTab = state.adminReports.length > 0 ? "reports" : "artists";
+      if (isAdminUser()) refreshArtistAlertStatus();
+      openModal("admin");
+    };
     const safetyBtn = document.getElementById("atlas-safety");
     if (safetyBtn) safetyBtn.onclick = () => openModal("safety");
 
@@ -3290,6 +3645,129 @@ function renderModal() {
     modalRoot.querySelectorAll("[data-unblock-uid]").forEach((btn) => {
       btn.onclick = () => unblockArtist(btn.dataset.unblockUid);
     });
+  } else if (state.activeModal === "admin" && canModerate()) {
+    modalRoot.querySelectorAll("[data-admin-tab]").forEach((btn) => {
+      btn.onclick = () => {
+        state.adminTab = btn.dataset.adminTab;
+        if (state.adminTab === "staff" && isAdminUser()) refreshArtistAlertStatus();
+        renderModal();
+      };
+    });
+    const searchInput = document.getElementById("admin-artist-search");
+    if (searchInput) {
+      searchInput.oninput = (e) => {
+        state.adminSearch = e.target.value;
+        const pos = e.target.selectionStart;
+        renderModal();
+        const reFocused = document.getElementById("admin-artist-search");
+        if (reFocused) {
+          reFocused.focus();
+          try { reFocused.setSelectionRange(pos, pos); } catch {}
+        }
+      };
+    }
+    const reportsById = new Map((state.adminReports || []).map((r) => [r.id, r]));
+    modalRoot.querySelectorAll("[data-admin-jump-report]").forEach((btn) => {
+      btn.onclick = () => {
+        const rep = reportsById.get(btn.dataset.adminJumpReport);
+        if (!rep) return;
+        closeModal();
+        const match = state.mergedCloudStrokes.find((s) => s.id === rep.strokeId);
+        if (match) {
+          const cx = (match.minX + match.maxX) * 0.5;
+          const cy = (match.minY + match.maxY) * 0.5;
+          state.mode = "pan";
+          state.inspectedIsSelf = Boolean(state.user && match.userId === state.user.uid);
+          state.inspectedStroke = match;
+          state.inspectedToolName = toolById(match.toolId).displayName;
+          state.inspectedArtist = {
+            userId: match.userId,
+            authorName: sanitizeCustomArtistName(match.authorName, "Wall Artist"),
+            latestStrokeId: match.id,
+            latestChunkId: match.chunkId,
+            strokeCount: state.mergedCloudStrokes.filter((s) => s.userId === match.userId).length,
+            isInCurrentSector: true,
+            previewStrokes: [],
+            focusCenterX: cx,
+            focusCenterY: cy
+          };
+          glideCameraTo(cx, cy, 1.3);
+        } else {
+          const sec = parseSector(rep.chunkId);
+          if (sec) glideCameraTo((sec[0] + 0.5) * WALL_SECTOR_SIZE, (sec[1] + 0.5) * WALL_SECTOR_SIZE, 0.85);
+        }
+      };
+    });
+    modalRoot.querySelectorAll("[data-admin-delete-resolve]").forEach((btn) => {
+      btn.onclick = () => {
+        const rep = reportsById.get(btn.dataset.adminDeleteResolve);
+        if (rep) handleModResolveReport(rep, true);
+      };
+    });
+    modalRoot.querySelectorAll("[data-admin-dismiss-report]").forEach((btn) => {
+      btn.onclick = () => {
+        const rep = reportsById.get(btn.dataset.adminDismissReport);
+        if (rep) handleModResolveReport(rep, false);
+      };
+    });
+    modalRoot.querySelectorAll("[data-admin-quota-uid]").forEach((btn) => {
+      btn.onclick = () => handleAdminAdjustQuota(btn.dataset.adminQuotaUid, Number(btn.dataset.adminQuotaVal), btn.dataset.adminQuotaName);
+    });
+    modalRoot.querySelectorAll("[data-admin-refill-uid]").forEach((btn) => {
+      btn.onclick = () => handleAdminRefillHour(btn.dataset.adminRefillUid, btn.dataset.adminRefillName);
+    });
+    modalRoot.querySelectorAll("[data-admin-locate-uid]").forEach((btn) => {
+      btn.onclick = () => {
+        const uid = btn.dataset.adminLocateUid;
+        const list = state.mergedCloudStrokes.filter((s) => s.userId === uid);
+        const latest = list[list.length - 1];
+        if (!latest) return;
+        closeModal();
+        const cx = (latest.minX + latest.maxX) * 0.5;
+        const cy = (latest.minY + latest.maxY) * 0.5;
+        state.mode = "pan";
+        state.inspectedIsSelf = Boolean(state.user && uid === state.user.uid);
+        state.inspectedStroke = latest;
+        state.inspectedToolName = toolById(latest.toolId).displayName;
+        state.inspectedArtist = {
+          userId: uid,
+          authorName: sanitizeCustomArtistName(latest.authorName, "Wall Artist"),
+          latestStrokeId: latest.id,
+          latestChunkId: latest.chunkId,
+          strokeCount: list.length,
+          isInCurrentSector: true,
+          previewStrokes: [],
+          focusCenterX: cx,
+          focusCenterY: cy
+        };
+        glideCameraTo(cx, cy, 1.25);
+      };
+    });
+    modalRoot.querySelectorAll("[data-admin-purge-uid]").forEach((btn) => {
+      btn.onclick = () => {
+        state.modPurgeArtistTarget = { userId: btn.dataset.adminPurgeUid, artistName: btn.dataset.adminPurgeName };
+        openModal("mod_purge_artist");
+      };
+    });
+    modalRoot.querySelectorAll("[data-admin-role-uid]").forEach((btn) => {
+      btn.onclick = () => handleAdminSetStaffRole(btn.dataset.adminRoleUid, btn.dataset.adminRoleName, btn.dataset.adminRoleVal);
+    });
+    const refreshAlertBtn = document.getElementById("btn-refresh-alert-status");
+    if (refreshAlertBtn) refreshAlertBtn.onclick = refreshArtistAlertStatus;
+  } else if (state.activeModal === "mod_delete_stroke" && state.modDeleteStrokeTarget) {
+    document.getElementById("btn-confirm-mod-delete-stroke").onclick = async () => {
+      const target = state.modDeleteStrokeTarget;
+      state.modDeleteStrokeTarget = null;
+      closeModal();
+      await handleModDeleteStroke(target.id, target.authorName);
+    };
+  } else if (state.activeModal === "mod_purge_artist" && state.modPurgeArtistTarget) {
+    document.getElementById("btn-confirm-mod-purge").onclick = async () => {
+      const target = state.modPurgeArtistTarget;
+      state.modPurgeArtistTarget = null;
+      closeModal();
+      await handleModPurgeArtistStrokes(target.userId, target.artistName);
+    };
   } else if (state.activeModal === "guidelines") {
     document.getElementById("btn-guidelines-accept").onclick = async () => {
       if (state.user) {
@@ -3304,6 +3782,11 @@ function renderModal() {
       state.user = null;
       state.cloudProfile = null;
       state.cloudBookmarks = [];
+      state.staffRole = "none";
+      state.adminReports = [];
+      state.adminArtists = [];
+      state.staffMembers = [];
+      state.artistAlertStatus = null;
       rebuildAdmireIndices(state.admires);
       syncWallSubscription();
       syncAdmiresSubscription();
@@ -3430,7 +3913,7 @@ async function syncUnpublishedLocalStrokes() {
   for (const s of pending) {
     const bucket = currentHourBucket();
     const used = runningProfile.hourBucket === bucket ? Number(runningProfile.strokesThisHour || 0) : 0;
-    if (used >= MAX_STROKES_PER_HOUR) break;
+    if (used >= maxStrokesPerHour(runningProfile)) break;
     try {
       await cloud.commitStroke(state.user.uid, runningProfile, s, bucket, utcDateString(), yesterdayUtcDateString());
       localStore.publishedIds.push(s.id);
@@ -3510,6 +3993,11 @@ async function initOptionalFirebase() {
         cloud.detachListeners();
         state.cloudProfile = null;
         state.cloudBookmarks = [];
+        state.staffRole = "none";
+        state.adminReports = [];
+        state.adminArtists = [];
+        state.staffMembers = [];
+        state.artistAlertStatus = null;
         rebuildAdmireIndices(state.admires);
         syncWallSubscription();
         syncAdmiresSubscription();
@@ -3563,6 +4051,7 @@ async function initOptionalFirebase() {
           }
           renderCanvas();
           renderHUD();
+          if (state.activeModal === "studio") renderModal();
         },
         (err) => {
           showNotice(err?.message || "Unable to sync artist profile.");
@@ -3576,6 +4065,37 @@ async function initOptionalFirebase() {
         },
         () => {}
       );
+      cloud.subscribeMyStaffRole(user, (role) => {
+        const changed = state.staffRole !== role;
+        state.staffRole = role;
+        cloud.detachStaffListeners();
+        if (role === "admin" || role === "moderator") {
+          cloud.subscribeAllReports((reports) => {
+            state.adminReports = reports;
+            if (state.activeModal === "admin" || state.activeModal === "studio" || state.activeModal === "atlas") renderModal();
+          }, () => {});
+          cloud.subscribeAllUsers(user.uid, (users) => {
+            state.adminArtists = users;
+            if (state.activeModal === "admin") renderModal();
+          }, () => {});
+          cloud.subscribeStaffMembers((members) => {
+            state.staffMembers = members;
+            if (state.activeModal === "admin") renderModal();
+          }, () => {});
+          if (role === "admin") {
+            refreshArtistAlertStatus();
+          }
+        } else {
+          state.adminReports = [];
+          state.adminArtists = [];
+          state.staffMembers = [];
+          state.artistAlertStatus = null;
+        }
+        if (changed) {
+          renderHUD();
+          if (state.activeModal === "studio" || state.activeModal === "atlas" || state.activeModal === "admin") renderModal();
+        }
+      });
       syncWallSubscription();
       syncAdmiresSubscription();
     });

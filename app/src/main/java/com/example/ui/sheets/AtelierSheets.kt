@@ -107,6 +107,7 @@ fun ArtistStudioSheet(
     onUpdatePerformanceSettings: (PerformanceSettings) -> Unit,
     onOpenSafety: () -> Unit,
     onOpenArchive: () -> Unit,
+    onOpenAdminDashboard: (() -> Unit)? = null,
     onOpenGuidelines: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     onRequestDeleteAccount: () -> Unit,
@@ -211,10 +212,15 @@ fun ArtistStudioSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val bonusFootnote = if (uiState.profile.extraHourlyQuota > 0L) {
+                        "+${uiState.profile.extraHourlyQuota} boost · ${QuotaClock.formatCountdown(uiState.secondsUntilQuotaReset)}"
+                    } else {
+                        "Resets ${QuotaClock.formatCountdown(uiState.secondsUntilQuotaReset)}"
+                    }
                     StudioMetricCard(
                         title = stringResource(R.string.studio_hourly_quota),
-                        value = "${uiState.strokesRemainingThisHour}/$MAX_STROKES_PER_HOUR",
-                        footnote = "Resets ${QuotaClock.formatCountdown(uiState.secondsUntilQuotaReset)}",
+                        value = "${uiState.strokesRemainingThisHour}/${uiState.maxStrokesPerHour}",
+                        footnote = bonusFootnote,
                         accent = if (uiState.isQuotaExhausted) MaterialTheme.colorScheme.error else TerracottaPrimary,
                         modifier = Modifier.weight(1f)
                     )
@@ -470,6 +476,41 @@ fun ArtistStudioSheet(
                         )
                     }
 
+                    if (uiState.staffRole.canModerate && onOpenAdminDashboard != null) {
+                        Button(
+                            onClick = {
+                                onDismiss()
+                                onOpenAdminDashboard()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = EspressoInk,
+                                contentColor = LimestonePaperLight
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("open_admin_from_studio_button")
+                        ) {
+                            Icon(
+                                imageVector = PubWallIcons.Gavel,
+                                contentDescription = null,
+                                tint = OchreContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            val reportCount = uiState.adminReports.size
+                            Text(
+                                text = if (reportCount > 0) {
+                                    "${stringResource(R.string.admin_console_action)} ($reportCount)"
+                                } else {
+                                    stringResource(R.string.admin_console_action)
+                                },
+                                color = LimestonePaperLight
+                            )
+                        }
+                    }
+
                     OutlinedButton(
                         onClick = {
                             onDismiss()
@@ -489,10 +530,10 @@ fun ArtistStudioSheet(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        val blockedCount = uiState.profile.blockedUserIds.size
+                        val hiddenCount = uiState.profile.blockedUserIds.size
                         Text(
-                            text = if (blockedCount > 0) {
-                                "${stringResource(R.string.safety_open_action)} ($blockedCount blocked)"
+                            text = if (hiddenCount > 0) {
+                                "${stringResource(R.string.safety_open_action)} ($hiddenCount hidden)"
                             } else {
                                 stringResource(R.string.safety_open_action)
                             },
@@ -745,7 +786,9 @@ fun WallAtlasSheet(
     onShareSpot: (() -> Unit)? = null,
     onExportPostcard: (() -> Unit)? = null,
     onOpenArchive: (() -> Unit)? = null,
-    onOpenSafety: (() -> Unit)? = null
+    onOpenSafety: (() -> Unit)? = null,
+    openReportCount: Int = 0,
+    onOpenAdminDashboard: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showPinComposer by remember { mutableStateOf(false) }
@@ -969,6 +1012,41 @@ fun WallAtlasSheet(
                         Text(
                             text = stringResource(R.string.archive_action),
                             color = EspressoInk
+                        )
+                    }
+                }
+            }
+
+            if (onOpenAdminDashboard != null) {
+                item {
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            onOpenAdminDashboard()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EspressoInk,
+                            contentColor = LimestonePaperLight
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("atlas_open_admin_button")
+                    ) {
+                        Icon(
+                            imageVector = PubWallIcons.Gavel,
+                            contentDescription = null,
+                            tint = OchreContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (openReportCount > 0) {
+                                "${stringResource(R.string.admin_console_action)} ($openReportCount)"
+                            } else {
+                                stringResource(R.string.admin_console_action)
+                            },
+                            color = LimestonePaperLight
                         )
                     }
                 }

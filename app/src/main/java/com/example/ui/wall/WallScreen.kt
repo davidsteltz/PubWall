@@ -103,9 +103,11 @@ import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
 import com.example.ui.canvas.WallMinimap
+import com.example.ui.sheets.AdminDashboardSheet
 import com.example.ui.sheets.ArtistStudioSheet
 import com.example.ui.sheets.CommunityGuidelinesDialog
 import com.example.ui.sheets.ConfirmBlockArtistDialog
+import com.example.ui.sheets.ConfirmModDeleteStrokeDialog
 import com.example.ui.sheets.DeleteAccountConfirmDialog
 import com.example.ui.sheets.PrivacyPolicySheet
 import com.example.ui.sheets.ReportArtworkDialog
@@ -206,6 +208,7 @@ fun WallScreen(
     var showAtlasSheet by remember { mutableStateOf(false) }
     var showArchiveSheet by remember { mutableStateOf(false) }
     var showSafetySheet by remember { mutableStateOf(false) }
+    var showAdminSheet by remember { mutableStateOf(false) }
     var showMuseSheet by remember { mutableStateOf(false) }
     var showGuidelinesViewer by remember { mutableStateOf(false) }
     var showPrivacyPolicySheet by remember { mutableStateOf(false) }
@@ -219,6 +222,7 @@ fun WallScreen(
     var inspectedIsSelf by remember { mutableStateOf(false) }
     var directReportTarget by remember { mutableStateOf<ArtistWallEntry?>(null) }
     var directBlockTarget by remember { mutableStateOf<ArtistWallEntry?>(null) }
+    var directModDeleteStroke by remember { mutableStateOf<WallStroke?>(null) }
     val tipStore = remember(context) { LocalDeviceWallStore(context) }
     var showNavTip by remember(tipStore) { mutableStateOf(!tipStore.isNavTipDismissed()) }
 
@@ -459,7 +463,7 @@ fun WallScreen(
                                     )
                                 }
                                 Text(
-                                    text = "${uiState.strokesRemainingThisHour}/$MAX_STROKES_PER_HOUR",
+                                    text = "${uiState.strokesRemainingThisHour}/${uiState.maxStrokesPerHour}",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = if (uiState.isQuotaExhausted) {
                                         MaterialTheme.colorScheme.onErrorContainer
@@ -681,7 +685,8 @@ fun WallScreen(
 
             // Transient Status Notice / Quota Info Banner
             val bannerText = uiState.statusNotice ?: if (uiState.isQuotaExhausted) {
-                "Hourly limit reached ($MAX_STROKES_PER_HOUR/$MAX_STROKES_PER_HOUR). Recharges in ${QuotaClock.formatCountdown(uiState.secondsUntilQuotaReset)}."
+                val maxHourly = uiState.maxStrokesPerHour
+                "Hourly limit reached ($maxHourly/$maxHourly). Recharges in ${QuotaClock.formatCountdown(uiState.secondsUntilQuotaReset)}."
             } else {
                 null
             }
@@ -1107,39 +1112,66 @@ fun WallScreen(
                                     }
                                 }
                             }
-                            if (!inspectedIsSelf) {
+                            val showModDelete = uiState.staffRole.canModerate && inspectedStroke != null
+                            if (!inspectedIsSelf || showModDelete) {
                                 HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.7f))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    TextButton(
-                                        onClick = { directReportTarget = target },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.testTag("inspector_report_button")
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.safety_report_action),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                    if (showModDelete) {
+                                        TextButton(
+                                            onClick = { directModDeleteStroke = inspectedStroke },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier.testTag("inspector_mod_delete_stroke_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = PubWallIcons.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = stringResource(R.string.admin_delete_stroke_action),
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    } else {
+                                        Spacer(modifier = Modifier.width(1.dp))
                                     }
-                                    Text(
-                                        text = "·",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    TextButton(
-                                        onClick = { directBlockTarget = target },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.testTag("inspector_block_button")
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.safety_block_action),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                    if (!inspectedIsSelf) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            TextButton(
+                                                onClick = { directReportTarget = target },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.testTag("inspector_report_button")
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.safety_report_action),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Text(
+                                                text = "·",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            TextButton(
+                                                onClick = { directBlockTarget = target },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.testTag("inspector_block_button")
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.safety_block_action),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1371,6 +1403,14 @@ fun WallScreen(
             },
             onOpenSafety = { showSafetySheet = true },
             onOpenArchive = { showArchiveSheet = true },
+            onOpenAdminDashboard = if (uiState.staffRole.canModerate) {
+                {
+                    if (uiState.staffRole.isAdmin) viewModel.refreshArtistAlertStatus()
+                    showAdminSheet = true
+                }
+            } else {
+                null
+            },
             onOpenGuidelines = { showGuidelinesViewer = true },
             onOpenPrivacyPolicy = { showPrivacyPolicySheet = true },
             onRequestDeleteAccount = { showDeleteAccountDialog = true },
@@ -1415,7 +1455,98 @@ fun WallScreen(
                 )
             },
             onOpenArchive = { showArchiveSheet = true },
-            onOpenSafety = { showSafetySheet = true }
+            onOpenSafety = { showSafetySheet = true },
+            openReportCount = uiState.adminReports.size,
+            onOpenAdminDashboard = if (uiState.staffRole.canModerate) {
+                {
+                    if (uiState.staffRole.isAdmin) viewModel.refreshArtistAlertStatus()
+                    showAdminSheet = true
+                }
+            } else {
+                null
+            }
+        )
+    }
+
+    if (showAdminSheet && uiState.staffRole.canModerate) {
+        AdminDashboardSheet(
+            currentUserId = currentUserId,
+            staffRole = uiState.staffRole,
+            currentHourBucket = uiState.currentHourBucket,
+            reports = uiState.adminReports,
+            artists = uiState.adminArtists,
+            staffMembers = uiState.staffMembers,
+            allStrokes = strokes,
+            artistAlertStatus = uiState.artistAlertStatus,
+            isBusy = uiState.isPerformingModAction,
+            onDismiss = { showAdminSheet = false },
+            onJumpToReport = { report ->
+                val matching = strokes.firstOrNull { it.id == report.strokeId }
+                if (matching != null) {
+                    val cx = ((matching.minX + matching.maxX) * 0.5).toFloat()
+                    val cy = ((matching.minY + matching.maxY) * 0.5).toFloat()
+                    viewModel.selectMode(InteractionMode.PAN)
+                    viewModel.jumpToWorldPoint(cx, cy, 1.3f)
+                    inspectedIsSelf = matching.userId == currentUserId
+                    inspectedStroke = matching
+                    inspectedStrokeTool = matching.tool
+                    inspectedArtist = ArtistWallEntry(
+                        userId = matching.userId,
+                        authorName = WallRepository.sanitizeArtistName(matching.authorName),
+                        latestStrokeId = matching.id,
+                        latestChunkId = matching.chunkId,
+                        strokeCount = strokes.count { it.userId == matching.userId },
+                        isInCurrentSector = true,
+                        focusCenterX = cx,
+                        focusCenterY = cy
+                    )
+                } else {
+                    val sec = WallSectorMath.parseSector(report.chunkId)
+                    if (sec != null) {
+                        viewModel.jumpToSector(sec.first, sec.second)
+                    }
+                }
+            },
+            onResolveReport = { report, alsoDeleteStroke ->
+                viewModel.moderatorResolveReport(report, alsoDeleteStroke)
+            },
+            onLocateArtist = { uid ->
+                val latest = strokes.lastOrNull { it.userId == uid }
+                if (latest != null) {
+                    val cx = ((latest.minX + latest.maxX) * 0.5).toFloat()
+                    val cy = ((latest.minY + latest.maxY) * 0.5).toFloat()
+                    viewModel.selectMode(InteractionMode.PAN)
+                    viewModel.jumpToWorldPoint(cx, cy, 1.25f)
+                    inspectedIsSelf = latest.userId == currentUserId
+                    inspectedStroke = latest
+                    inspectedStrokeTool = latest.tool
+                    inspectedArtist = ArtistWallEntry(
+                        userId = latest.userId,
+                        authorName = WallRepository.sanitizeArtistName(latest.authorName),
+                        latestStrokeId = latest.id,
+                        latestChunkId = latest.chunkId,
+                        strokeCount = strokes.count { it.userId == latest.userId },
+                        isInCurrentSector = true,
+                        focusCenterX = cx,
+                        focusCenterY = cy
+                    )
+                }
+            },
+            onPurgeArtistStrokes = { uid, name ->
+                viewModel.moderatorPurgeArtistStrokes(uid, name)
+            },
+            onAdjustUserExtraQuota = { uid, newExtra, name ->
+                viewModel.adminAdjustUserExtraQuota(uid, newExtra, name)
+            },
+            onRefillUserHour = { uid, name ->
+                viewModel.adminRefillUserHour(uid, name)
+            },
+            onSetUserStaffRole = { uid, name, role ->
+                viewModel.adminSetUserStaffRole(uid, name, role)
+            },
+            onRefreshAlertStatus = {
+                viewModel.refreshArtistAlertStatus()
+            }
         )
     }
 
@@ -1473,6 +1604,22 @@ fun WallScreen(
                 inspectedArtist = null
                 inspectedStroke = null
                 directBlockTarget = null
+            }
+        )
+    }
+
+    directModDeleteStroke?.let { stroke ->
+        ConfirmModDeleteStrokeDialog(
+            authorName = stroke.authorName,
+            isBusy = uiState.isPerformingModAction,
+            onDismiss = { directModDeleteStroke = null },
+            onConfirm = {
+                viewModel.moderatorDeleteStroke(stroke.id, stroke.authorName)
+                if (inspectedStroke?.id == stroke.id) {
+                    inspectedArtist = null
+                    inspectedStroke = null
+                }
+                directModDeleteStroke = null
             }
         )
     }

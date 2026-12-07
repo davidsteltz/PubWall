@@ -1684,7 +1684,109 @@ textarea:focus-visible,
   }
 }
 
+/* Admin & Moderator Console */
+.admin-stat-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.admin-tab-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.admin-tab-btn {
+  border: 1px solid var(--limestone-border);
+  background: var(--limestone-canvas);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-tab-btn.active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.admin-card {
+  background: var(--limestone-canvas);
+  border: 1px solid var(--limestone-border);
+  border-radius: 16px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-card.self {
+  border: 1.5px solid var(--ochre);
+  background: rgba(201, 142, 52, 0.08);
+}
+
+.admin-card.report {
+  border-color: rgba(184, 74, 50, 0.38);
+}
+
+.admin-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.admin-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.quota-step-btn {
+  border: 1px solid rgba(35, 29, 25, 0.3);
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 9px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.quota-step-btn:hover {
+  background: rgba(35, 29, 25, 0.08);
+}
+
+.quota-step-btn.accent {
+  background: rgba(184, 74, 50, 0.12);
+  border-color: rgba(184, 74, 50, 0.4);
+  color: var(--terracotta);
+}
+
+.quiet-action-link.danger {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.inspector-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(214, 207, 195, 0.7);
+}
+
 .hidden {
   display: none !important;
 }
+
 

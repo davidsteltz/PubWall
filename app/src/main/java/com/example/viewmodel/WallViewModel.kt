@@ -3,9 +3,11 @@ package com.example.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ArtistAlertStatus
 import com.example.data.ArtistWallEntry
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
+import com.example.data.MAX_EXTRA_HOURLY_QUOTA
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PendingTrialStroke
 import com.example.data.PerformanceSettings
@@ -13,10 +15,13 @@ import com.example.data.QuotaClock
 import com.example.data.ReportReason
 import com.example.data.SavedCorner
 import com.example.data.SectorSummary
+import com.example.data.StaffMember
+import com.example.data.StaffRole
 import com.example.data.StrokeBlendMode
 import com.example.data.StrokePoint
 import com.example.data.UserProfile
 import com.example.data.WallAdmire
+import com.example.data.WallReportItem
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
@@ -92,8 +97,17 @@ data class WallUiState(
     val myAdmiredStrokeIds: Set<String> = emptySet(),
     val totalAdmiresReceived: Int = 0,
     val newlyUnlockedTool: DrawingTool? = null,
+    val staffRole: StaffRole = StaffRole.NONE,
+    val adminReports: List<WallReportItem> = emptyList(),
+    val adminArtists: List<UserProfile> = emptyList(),
+    val staffMembers: List<StaffMember> = emptyList(),
+    val artistAlertStatus: ArtistAlertStatus? = null,
+    val isPerformingModAction: Boolean = false,
     val statusNotice: String? = null
 ) {
+    val maxStrokesPerHour: Int
+        get() = profile.maxStrokesPerHour
+
     val strokesUsedThisHour: Int
         get() = profile.effectiveStrokesInBucket(currentHourBucket)
 
@@ -211,10 +225,12 @@ class WallViewModel(
     private var viewportSyncJob: Job? = null
     private var noticeClearJob: Job? = null
     private var cameraGlideJob: Job? = null
+    private var staffCollectionsJob: Job? = null
 
     init {
         initializeArtistSession(initialDisplayName)
         observeArtistProfile()
+        observeStaffRoleAndConsole()
         observeSavedCorners()
         observeWallAdmires()
         observeFrontierSpawnReadiness()
@@ -222,6 +238,49 @@ class WallViewModel(
         startQuotaClockTicker()
         if (!initialPerformanceSettings.liveWallStream) {
             manualRefreshWall(silent = true)
+        }
+    }
+
+    private fun observeStaffRoleAndConsole() {
+        viewModelScope.launch {
+            repository.observeMyStaffRole(currentUserId)
+                .distinctUntilChanged()
+                .collect { role ->
+                    _uiState.update { it.copy(staffRole = role) }
+                    staffCollectionsJob?.cancel()
+                    staffCollectionsJob = null
+                    if (role.canModerate) {
+                        staffCollectionsJob = viewModelScope.launch {
+                            launch {
+                                repository.observeAllWallReports().collect { reports ->
+                                    _uiState.update { it.copy(adminReports = reports) }
+                                }
+                            }
+                            launch {
+                                repository.observeAllArtistProfiles().collect { artists ->
+                                    _uiState.update { it.copy(adminArtists = artists) }
+                                }
+                            }
+                            launch {
+                                repository.observeStaffRoles().collect { staff ->
+                                    _uiState.update { it.copy(staffMembers = staff) }
+                                }
+                            }
+                            if (role.isAdmin) {
+                                refreshArtistAlertStatus()
+                            }
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                adminReports = emptyList(),
+                                adminArtists = emptyList(),
+                                staffMembers = emptyList(),
+                                artistAlertStatus = null
+                            )
+                        }
+                    }
+                }
         }
     }
 
@@ -753,8 +812,9 @@ class WallViewModel(
             return
         }
         if (state.isQuotaExhausted) {
+            val maxHourly = state.maxStrokesPerHour
             showNotice(
-                "Hourly limit reached ($MAX_STROKES_PER_HOUR/$MAX_STROKES_PER_HOUR). " +
+                "Hourly limit reached ($maxHourly/$maxHourly). " +
                     "Resets in ${QuotaClock.formatCountdown(state.secondsUntilQuotaReset)}."
             )
             return
@@ -1123,9 +1183,9 @@ class WallViewModel(
         viewModelScope.launch {
             val result = repository.updateBlockedUsers(currentUserId, updatedList)
             result.onSuccess {
-                showNotice("Blocked $displayName — their strokes are now hidden.")
+                showNotice("Hid $displayName — their drawings are hidden from your wall.")
             }.onFailure { err ->
-                showNotice(err.localizedMessage ?: "Unable to block artist.")
+                showNotice(err.localizedMessage ?: "Unable to hide artist.")
             }
         }
     }
@@ -1135,9 +1195,9 @@ class WallViewModel(
         viewModelScope.launch {
             val result = repository.updateBlockedUsers(currentUserId, updatedList)
             result.onSuccess {
-                showNotice("Artist unblocked — their strokes are visible again.")
+                showNotice("Artist unhidden — their drawings are visible again.")
             }.onFailure { err ->
-                showNotice(err.localizedMessage ?: "Unable to unblock artist.")
+                showNotice(err.localizedMessage ?: "Unable to unhide artist.")
             }
         }
     }
@@ -1169,13 +1229,164 @@ class WallViewModel(
             reportResult.onSuccess {
                 showNotice(
                     if (alsoBlock) {
-                        "Report submitted & $displayName blocked."
+                        "Report submitted & $displayName hidden."
                     } else {
                         "Report submitted for moderation review. Thank you."
                     }
                 )
             }.onFailure { err ->
                 showNotice(err.localizedMessage ?: "Unable to submit report.")
+            }
+        }
+    }
+
+    fun moderatorDeleteStroke(strokeId: String, authorName: String) {
+        if (!_uiState.value.staffRole.canModerate || strokeId.isBlank()) return
+        if (_uiState.value.isPerformingModAction) return
+        val displayName = WallRepository.sanitizeArtistName(authorName)
+        _uiState.update { it.copy(isPerformingModAction = true) }
+        viewModelScope.launch {
+            val res = repository.moderatorDeleteStroke(strokeId)
+            _uiState.update { it.copy(isPerformingModAction = false) }
+            res.onSuccess {
+                deletedStrokeIdsFlow.update { it + strokeId }
+                sectorCacheFlow.update { cache ->
+                    cache.mapValues { (_, list) -> list.filterNot { it.id == strokeId } }
+                }
+                if (!_uiState.value.performanceSettings.liveWallStream) {
+                    manualWallStrokes.update { list -> list.filterNot { it.id == strokeId } }
+                }
+                showNotice("Deleted stroke by $displayName.")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Unable to delete stroke.")
+            }
+        }
+    }
+
+    fun moderatorResolveReport(report: WallReportItem, alsoDeleteStroke: Boolean) {
+        if (!_uiState.value.staffRole.canModerate || report.id.isBlank()) return
+        if (_uiState.value.isPerformingModAction) return
+        _uiState.update { it.copy(isPerformingModAction = true) }
+        viewModelScope.launch {
+            if (alsoDeleteStroke && report.strokeId.isNotBlank()) {
+                val delRes = repository.moderatorDeleteStroke(report.strokeId)
+                if (delRes.isSuccess) {
+                    deletedStrokeIdsFlow.update { it + report.strokeId }
+                    sectorCacheFlow.update { cache ->
+                        cache.mapValues { (_, list) -> list.filterNot { it.id == report.strokeId } }
+                    }
+                    if (!_uiState.value.performanceSettings.liveWallStream) {
+                        manualWallStrokes.update { list -> list.filterNot { it.id == report.strokeId } }
+                    }
+                }
+            }
+            val dismissRes = repository.moderatorDismissReport(report.id)
+            _uiState.update { it.copy(isPerformingModAction = false) }
+            dismissRes.onSuccess {
+                showNotice(
+                    if (alsoDeleteStroke) {
+                        "Stroke removed & report resolved."
+                    } else {
+                        "Report dismissed."
+                    }
+                )
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Unable to resolve report.")
+            }
+        }
+    }
+
+    fun moderatorPurgeArtistStrokes(targetUserId: String, artistName: String) {
+        if (!_uiState.value.staffRole.canModerate || targetUserId.isBlank()) return
+        if (_uiState.value.isPerformingModAction) return
+        val displayName = WallRepository.sanitizeArtistName(artistName)
+        _uiState.update { it.copy(isPerformingModAction = true) }
+        viewModelScope.launch {
+            val res = repository.moderatorDeleteArtistStrokes(targetUserId, maxCount = 50)
+            _uiState.update { it.copy(isPerformingModAction = false) }
+            res.onSuccess { deletedIds ->
+                if (deletedIds.isEmpty()) {
+                    showNotice("No public strokes found for $displayName.")
+                } else {
+                    val deletedSet = deletedIds.toSet()
+                    deletedStrokeIdsFlow.update { it + deletedSet }
+                    sectorCacheFlow.update { cache ->
+                        cache.mapValues { (_, list) -> list.filterNot { it.id in deletedSet } }
+                    }
+                    if (!_uiState.value.performanceSettings.liveWallStream) {
+                        manualWallStrokes.update { list -> list.filterNot { it.id in deletedSet } }
+                    }
+                    showNotice("Removed ${deletedIds.size} stroke${if (deletedIds.size == 1) "" else "s"} by $displayName.")
+                }
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Unable to remove artist's strokes.")
+            }
+        }
+    }
+
+    fun adminAdjustUserExtraQuota(targetUserId: String, newExtraQuota: Long, artistName: String) {
+        if (!_uiState.value.staffRole.isAdmin || targetUserId.isBlank()) return
+        val clamped = newExtraQuota.coerceIn(0L, MAX_EXTRA_HOURLY_QUOTA.toLong())
+        val displayName = WallRepository.sanitizeArtistName(artistName)
+        viewModelScope.launch {
+            val res = repository.adminUpdateUserQuota(
+                targetUserId = targetUserId,
+                extraHourlyQuota = clamped,
+                resetCurrentHour = false
+            )
+            res.onSuccess {
+                val totalCap = MAX_STROKES_PER_HOUR + clamped.toInt()
+                showNotice("$displayName hourly quota set to $totalCap/hr (+$clamped bonus).")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Unable to update quota.")
+            }
+        }
+    }
+
+    fun adminRefillUserHour(targetUserId: String, artistName: String) {
+        if (!_uiState.value.staffRole.isAdmin || targetUserId.isBlank()) return
+        val displayName = WallRepository.sanitizeArtistName(artistName)
+        viewModelScope.launch {
+            val res = repository.adminUpdateUserQuota(
+                targetUserId = targetUserId,
+                extraHourlyQuota = null,
+                resetCurrentHour = true
+            )
+            res.onSuccess {
+                showNotice("Refilled $displayName's current hourly stroke counter to 0.")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Unable to refill hourly strokes.")
+            }
+        }
+    }
+
+    fun adminSetUserStaffRole(targetUserId: String, artistName: String, role: StaffRole) {
+        if (!_uiState.value.staffRole.isAdmin || targetUserId.isBlank()) return
+        val displayName = WallRepository.sanitizeArtistName(artistName)
+        viewModelScope.launch {
+            val res = repository.adminSetStaffRole(
+                targetUserId = targetUserId,
+                artistName = displayName,
+                role = role
+            )
+            res.onSuccess {
+                val msg = when (role) {
+                    StaffRole.ADMIN -> "$displayName promoted to Admin."
+                    StaffRole.MODERATOR -> "$displayName appointed as Moderator."
+                    StaffRole.NONE -> "Removed staff role from $displayName."
+                }
+                showNotice(msg)
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Unable to update staff role.")
+            }
+        }
+    }
+
+    fun refreshArtistAlertStatus() {
+        if (!_uiState.value.staffRole.isAdmin) return
+        viewModelScope.launch {
+            repository.fetchArtistAlertStatus().onSuccess { status ->
+                _uiState.update { it.copy(artistAlertStatus = status) }
             }
         }
     }

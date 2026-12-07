@@ -511,8 +511,9 @@ class WallRepository(
             val nowMillis = System.currentTimeMillis()
             val currentBucket = QuotaClock.currentHourBucket(nowMillis)
             val currentHourlyCount = profile.effectiveStrokesInBucket(currentBucket)
-            require(currentHourlyCount < MAX_STROKES_PER_HOUR) {
-                "Hourly stroke limit ($MAX_STROKES_PER_HOUR/hr) reached."
+            val maxHourly = profile.maxStrokesPerHour
+            require(currentHourlyCount < maxHourly) {
+                "Hourly stroke limit ($maxHourly/hr) reached."
             }
 
             val points = StrokeSimplifier.prepareForPersistence(rawPoints)
@@ -832,7 +833,298 @@ class WallRepository(
         }
     }
 
+    /**
+     * Observes the signed-in user's server-authorized staff role.
+     * Bootstrap super-admin email (verified via Google Sign-In) is always ADMIN;
+     * otherwise listens to /staff_roles/{uid}.
+     */
+    fun observeMyStaffRole(userId: String): Flow<StaffRole> = flow {
+        val currentUser = auth.currentUser
+        if (currentUser == null || currentUser.uid != userId) {
+            emit(StaffRole.NONE)
+            return@flow
+        }
+        val isBootstrapAdmin = currentUser.email.equals(BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) &&
+            currentUser.isEmailVerified
+        if (isBootstrapAdmin) {
+            emit(StaffRole.ADMIN)
+            return@flow
+        }
+        emitAll(
+            db.collection("staff_roles").document(userId)
+                .snapshots()
+                .map { snap ->
+                    if (!snap.exists()) StaffRole.NONE
+                    else StaffRole.fromId(snap.getString("role"))
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    emit(StaffRole.NONE)
+                }
+        )
+    }
+
+    fun observeAllWallReports(): Flow<List<WallReportItem>> = flow {
+        val uid = requireUserId()
+        val path = "wall_reports"
+        emitAll(
+            db.collection("wall_reports")
+                .limit(200L)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        WallReportItem::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    emit(emptyList())
+                }
+        )
+    }
+
+    fun observeAllArtistProfiles(): Flow<List<UserProfile>> = flow {
+        val uid = requireUserId()
+        val path = "users"
+        emitAll(
+            db.collection("users")
+                .limit(200L)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        UserProfile::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).map { profile ->
+                        profile.copy(
+                            userId = profile.userId.ifBlank { profile.id },
+                            artistName = sanitizeArtistName(profile.artistName)
+                        )
+                    }.sortedWith(
+                        compareByDescending<UserProfile> { it.userId == uid }
+                            .thenByDescending { it.totalStrokes }
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    emit(emptyList())
+                }
+        )
+    }
+
+    fun observeStaffRoles(): Flow<List<StaffMember>> = flow {
+        val uid = requireUserId()
+        val path = "staff_roles"
+        emitAll(
+            db.collection("staff_roles")
+                .limit(100L)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        StaffMember::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedBy { it.artistName.lowercase() }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    emit(emptyList())
+                }
+        )
+    }
+
+    suspend fun fetchArtistAlertStatus(): Result<ArtistAlertStatus?> {
+        val path = "wall_meta/artist_alerts"
+        return try {
+            requireUserId()
+            val snap = db.collection("wall_meta").document("artist_alerts").get().await()
+            if (!snap.exists()) {
+                Result.success(null)
+            } else {
+                val rawList = (snap.get("notifiedUserIds") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    .orEmpty()
+                Result.success(
+                    ArtistAlertStatus(
+                        id = snap.id,
+                        notifiedUserIds = rawList,
+                        lastCheckedAt = snap.getString("lastCheckedAt").orEmpty(),
+                        lastNotifiedArtistName = snap.getString("lastNotifiedArtistName").orEmpty(),
+                        alertRecipient = snap.getString("alertRecipient").orEmpty()
+                            .ifBlank { BOOTSTRAP_ADMIN_EMAIL }
+                    )
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun moderatorDeleteStroke(strokeId: String): Result<Unit> {
+        val path = "wall_strokes/$strokeId"
+        return try {
+            requireUserId()
+            require(strokeId.isNotBlank()) { "Stroke ID must not be blank." }
+            db.collection("wall_strokes").document(strokeId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun moderatorDeleteArtistStrokes(
+        targetUserId: String,
+        maxCount: Int = 50
+    ): Result<List<String>> {
+        val path = "wall_strokes"
+        return try {
+            requireUserId()
+            require(targetUserId.isNotBlank()) { "Target user ID is required." }
+            val querySnap = db.collection("wall_strokes")
+                .whereEqualTo("visibility", "public")
+                .whereEqualTo("userId", targetUserId)
+                .limit(maxCount.toLong().coerceIn(1L, 100L))
+                .get()
+                .await()
+            val deletedIds = querySnap.documents.map { it.id }
+            if (deletedIds.isNotEmpty()) {
+                val batch = db.batch()
+                for (doc in querySnap.documents) {
+                    batch.delete(doc.reference)
+                }
+                batch.commit().await()
+            }
+            Result.success(deletedIds)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun moderatorDismissReport(reportId: String): Result<Unit> {
+        val path = "wall_reports/$reportId"
+        return try {
+            requireUserId()
+            require(reportId.isNotBlank()) { "Report ID must not be blank." }
+            db.collection("wall_reports").document(reportId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminUpdateUserQuota(
+        targetUserId: String,
+        extraHourlyQuota: Long? = null,
+        resetCurrentHour: Boolean = false
+    ): Result<Unit> {
+        val path = "users/$targetUserId"
+        return try {
+            requireUserId()
+            require(targetUserId.isNotBlank()) { "Target user ID is required." }
+            val updates = mutableMapOf<String, Any>(
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (extraHourlyQuota != null) {
+                updates["extraHourlyQuota"] = extraHourlyQuota.coerceIn(0L, MAX_EXTRA_HOURLY_QUOTA.toLong())
+            }
+            if (resetCurrentHour) {
+                updates["hourBucket"] = QuotaClock.currentHourBucket()
+                updates["strokesThisHour"] = 0L
+            }
+            db.collection("users").document(targetUserId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminSetStaffRole(
+        targetUserId: String,
+        artistName: String,
+        role: StaffRole
+    ): Result<Unit> {
+        val path = "staff_roles/$targetUserId"
+        return try {
+            val adminUid = requireUserId()
+            require(targetUserId.isNotBlank()) { "Target user ID is required." }
+            val ref = db.collection("staff_roles").document(targetUserId)
+            if (role == StaffRole.NONE) {
+                ref.delete().await()
+            } else {
+                val existing = ref.get().await()
+                val cleanName = sanitizeArtistName(artistName)
+                if (existing.exists()) {
+                    ref.update(
+                        mapOf(
+                            "role" to role.id,
+                            "artistName" to cleanName,
+                            "grantedBy" to adminUid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else {
+                    ref.set(
+                        mapOf(
+                            "userId" to targetUserId,
+                            "role" to role.id,
+                            "artistName" to cleanName,
+                            "grantedBy" to adminUid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (role == StaffRole.NONE) OperationType.DELETE else OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     companion object {
+        const val BOOTSTRAP_ADMIN_EMAIL = "davidsteltz@gmail.com"
+
         fun formatDefaultGoogleName(raw: String?): String {
             return ArtistNameFormatter.toFirstNameLastInitial(raw, fallback = "Wall Artist")
         }

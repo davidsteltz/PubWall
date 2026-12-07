@@ -1,0 +1,59 @@
+name: PubWall New Artist Email Alert
+
+on:
+  schedule:
+    # Checks the live wall every 15 minutes for first-time artists
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      send_test_email:
+        description: "Send a test email immediately even if no new artists joined"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pubwall-new-artist-alert
+  cancel-in-progress: false
+
+jobs:
+  check-new-artists:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install optional SMTP mailer (only when using Gmail/SMTP instead of Resend)
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+        run: |
+          if [ -z "$RESEND_API_KEY" ] && [ -n "$SMTP_USER" ] && [ -n "$SMTP_PASS" ]; then
+            mkdir -p /tmp/pubwall-mailer
+            npm install --prefix /tmp/pubwall-mailer nodemailer
+          else
+            echo "Skipping nodemailer install (Resend or no SMTP secrets configured)."
+          fi
+
+      - name: Check live wall & send new-artist alert email
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+          ALERT_EMAIL_FROM: ${{ secrets.ALERT_EMAIL_FROM }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_MODULE_DIR: /tmp/pubwall-mailer
+          SEND_TEST_EMAIL: ${{ github.event_name == 'workflow_dispatch' && inputs.send_test_email || 'false' }}
+        run: node scripts/notify-new-artists.mjs

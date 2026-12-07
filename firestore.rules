@@ -13,6 +13,30 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isBootstrapAdmin() {
+      return isSignedIn() &&
+        request.auth.token.get('email', '') == 'davidsteltz@gmail.com' &&
+        request.auth.token.get('email_verified', false) == true;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() ||
+        (isSignedIn() &&
+          exists(/databases/$(database)/documents/staff_roles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/staff_roles/$(request.auth.uid)).data.role == 'admin');
+    }
+
+    function isModerator() {
+      return isAdmin() ||
+        (isSignedIn() &&
+          exists(/databases/$(database)/documents/staff_roles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/staff_roles/$(request.auth.uid)).data.role == 'moderator');
+    }
+
+    function effectiveMaxHourlyQuota(data) {
+      return 30 + (('extraHourlyQuota' in data && data.extraHourlyQuota is int) ? data.extraHourlyQuota : 0);
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -66,20 +90,31 @@ service cloud.firestore {
              data.lastActiveDay is string &&
              data.lastActiveDay.size() <= 10 &&
              (data.lastActiveDay == '' || data.lastActiveDay.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')) &&
-             data.hourBucket is int &&
-             data.hourBucket >= 0 &&
-             data.strokesThisHour is int &&
-             data.strokesThisHour >= 0 && data.strokesThisHour <= 30 &&
-             isValidToolId(data.selectedTool) &&
-             data.selectedColor is int &&
-             data.lastViewportX is number &&
-             data.lastViewportX >= -1000000 && data.lastViewportX <= 1000000 &&
-             data.lastViewportY is number &&
-             data.lastViewportY >= -1000000 && data.lastViewportY <= 1000000 &&
-             data.lastViewportZoom is number &&
-             data.lastViewportZoom >= 0.15 && data.lastViewportZoom <= 8.0 &&
-             (!('blockedUserIds' in data) || (data.blockedUserIds is list && data.blockedUserIds.size() <= 200)) &&
-             (!('guidelinesAccepted' in data) || data.guidelinesAccepted is bool);
+              data.hourBucket is int &&
+              data.hourBucket >= 0 &&
+              (!('extraHourlyQuota' in data) || (data.extraHourlyQuota is int && data.extraHourlyQuota >= 0 && data.extraHourlyQuota <= 500)) &&
+              data.strokesThisHour is int &&
+              data.strokesThisHour >= 0 && data.strokesThisHour <= effectiveMaxHourlyQuota(data) &&
+              isValidToolId(data.selectedTool) &&
+              data.selectedColor is int &&
+              data.lastViewportX is number &&
+              data.lastViewportX >= -1000000 && data.lastViewportX <= 1000000 &&
+              data.lastViewportY is number &&
+              data.lastViewportY >= -1000000 && data.lastViewportY <= 1000000 &&
+              data.lastViewportZoom is number &&
+              data.lastViewportZoom >= 0.15 && data.lastViewportZoom <= 8.0 &&
+              (!('blockedUserIds' in data) || (data.blockedUserIds is list && data.blockedUserIds.size() <= 200)) &&
+              (!('guidelinesAccepted' in data) || data.guidelinesAccepted is bool);
+    }
+
+    function isValidStaffRole(data) {
+      return data.userId is string &&
+             isValidId(data.userId) &&
+             data.role in ['admin', 'moderator'] &&
+             data.artistName is string &&
+             data.artistName.size() >= 1 && data.artistName.size() <= 40 &&
+             data.grantedBy is string &&
+             data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128;
     }
 
     function isValidSavedCorner(data) {
@@ -161,10 +196,11 @@ service cloud.firestore {
     }
 
     // --- COLLECTION: /users/{userId} ---
-    // Strictly owner-isolated private profile, hourly quota, progression, and synced viewport
+    // Owner-isolated profile, hourly quota, progression, and synced viewport;
+    // Admins/Moderators can view profiles for moderation, and Admins can adjust extraHourlyQuota.
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
-      allow list: if false;
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isModerator());
+      allow list: if isModerator();
 
       allow create: if isSignedIn() &&
         isValidId(userId) &&
@@ -199,50 +235,61 @@ service cloud.firestore {
 
       allow update: if isSignedIn() &&
         isValidId(userId) &&
-        request.auth.uid == userId &&
         isValidUserProfile(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt is timestamp &&
         incoming().updatedAt <= request.time &&
         (
-          // Action 1: Record a new stroke or undo stroke quota/progression update
           (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'totalStrokes', 'activeDays', 'currentStreak', 'longestStreak',
-              'lastActiveDay', 'hourBucket', 'strokesThisHour', 'updatedAt'
-            ]) &&
-            incoming().totalStrokes <= existing().totalStrokes + 1 &&
-            incoming().totalStrokes >= existing().totalStrokes - 1 &&
-            incoming().activeDays <= existing().activeDays + 1 &&
-            incoming().activeDays >= existing().activeDays
+            request.auth.uid == userId &&
+            (
+              // Action 1: Record a new stroke or undo stroke quota/progression update
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'totalStrokes', 'activeDays', 'currentStreak', 'longestStreak',
+                  'lastActiveDay', 'hourBucket', 'strokesThisHour', 'updatedAt'
+                ]) &&
+                incoming().totalStrokes <= existing().totalStrokes + 1 &&
+                incoming().totalStrokes >= existing().totalStrokes - 1 &&
+                incoming().activeDays <= existing().activeDays + 1 &&
+                incoming().activeDays >= existing().activeDays
+              ) ||
+              // Action 2: Sync studio preferences, tool selection, artist name, and explored viewport
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'artistName', 'selectedTool', 'selectedColor',
+                  'lastViewportX', 'lastViewportY', 'lastViewportZoom', 'updatedAt'
+                ]) &&
+                isToolUnlockedForProfile(incoming().selectedTool, existing())
+              ) ||
+              // Action 3: Combined stroke log + viewport sync in one atomic commit
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'totalStrokes', 'activeDays', 'currentStreak', 'longestStreak',
+                  'lastActiveDay', 'hourBucket', 'strokesThisHour',
+                  'selectedTool', 'selectedColor',
+                  'lastViewportX', 'lastViewportY', 'lastViewportZoom', 'updatedAt'
+                ]) &&
+                incoming().totalStrokes <= existing().totalStrokes + 1 &&
+                incoming().totalStrokes >= existing().totalStrokes - 1 &&
+                incoming().activeDays <= existing().activeDays + 1 &&
+                incoming().activeDays >= existing().activeDays &&
+                isToolUnlockedForProfile(incoming().selectedTool, incoming())
+              ) ||
+              // Action 4: Community guidelines acceptance and hidden artists list update
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'blockedUserIds', 'guidelinesAccepted', 'updatedAt'
+                ])
+              )
+            )
           ) ||
-          // Action 2: Sync studio preferences, tool selection, artist name, and explored viewport
+          // Action 5: Admin-only stroke quota boost or hourly quota refill (for any artist including self)
           (
+            isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'artistName', 'selectedTool', 'selectedColor',
-              'lastViewportX', 'lastViewportY', 'lastViewportZoom', 'updatedAt'
-            ]) &&
-            isToolUnlockedForProfile(incoming().selectedTool, existing())
-          ) ||
-          // Action 3: Combined stroke log + viewport sync in one atomic commit
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'totalStrokes', 'activeDays', 'currentStreak', 'longestStreak',
-              'lastActiveDay', 'hourBucket', 'strokesThisHour',
-              'selectedTool', 'selectedColor',
-              'lastViewportX', 'lastViewportY', 'lastViewportZoom', 'updatedAt'
-            ]) &&
-            incoming().totalStrokes <= existing().totalStrokes + 1 &&
-            incoming().totalStrokes >= existing().totalStrokes - 1 &&
-            incoming().activeDays <= existing().activeDays + 1 &&
-            incoming().activeDays >= existing().activeDays &&
-            isToolUnlockedForProfile(incoming().selectedTool, incoming())
-          ) ||
-          // Action 4: Community guidelines acceptance and blocked artists list update
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'blockedUserIds', 'guidelinesAccepted', 'updatedAt'
+              'extraHourlyQuota', 'strokesThisHour', 'hourBucket', 'updatedAt'
             ])
           )
         );
@@ -302,11 +349,13 @@ service cloud.firestore {
           incoming().toolId,
           get(/databases/$(database)/documents/users/$(request.auth.uid)).data
         ) &&
-        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.strokesThisHour <= 30;
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.strokesThisHour <=
+          effectiveMaxHourlyQuota(getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data);
 
       allow update: if false;
 
-      allow delete: if isSignedIn() && isValidId(strokeId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(strokeId) &&
+        (existing().userId == request.auth.uid || isModerator());
     }
 
     // --- COLLECTION: /wall_admires/{admireId} ---
@@ -338,11 +387,13 @@ service cloud.firestore {
     }
 
     // --- COLLECTION: /wall_reports/{reportId} ---
-    // Owner-isolated UGC moderation reports (reporter can create, view own, and delete during account deletion)
+    // Reporter can create, view own, and delete own reports; Admins & Moderators can review and resolve all reports.
     match /wall_reports/{reportId} {
-      allow get: if isSignedIn() && isValidId(reportId) && existing().reporterId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(reportId) &&
+        (existing().reporterId == request.auth.uid || isModerator());
 
-      allow list: if isSignedIn() && existing().reporterId == request.auth.uid;
+      allow list: if isSignedIn() &&
+        (existing().reporterId == request.auth.uid || isModerator());
 
       allow create: if isSignedIn() &&
         isValidId(reportId) &&
@@ -362,7 +413,47 @@ service cloud.firestore {
 
       allow update: if false;
 
-      allow delete: if isSignedIn() && isValidId(reportId) && existing().reporterId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(reportId) &&
+        (existing().reporterId == request.auth.uid || isModerator());
+    }
+
+    // --- COLLECTION: /staff_roles/{userId} ---
+    // Delegated Admin and Moderator roles managed exclusively by Admins.
+    match /staff_roles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isModerator());
+      allow list: if isModerator();
+
+      allow create: if isAdmin() &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'role', 'artistName', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'role', 'artistName', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        incoming().userId == userId &&
+        incoming().grantedBy == request.auth.uid &&
+        incoming().createdAt is timestamp &&
+        incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp &&
+        incoming().updatedAt <= request.time &&
+        isValidStaffRole(incoming());
+
+      allow update: if isAdmin() &&
+        isValidId(userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().grantedBy == request.auth.uid &&
+        incoming().updatedAt is timestamp &&
+        incoming().updatedAt <= request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'artistName', 'grantedBy', 'updatedAt']) &&
+        isValidStaffRole(incoming());
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // --- COLLECTION: /wall_meta/{docId} ---
+    // Internal admin operational metadata (e.g., new-artist email alert tracker).
+    match /wall_meta/{docId} {
+      allow get: if isAdmin() && isValidId(docId);
+      allow list: if false;
+      allow create, update, delete: if isAdmin() && isValidId(docId);
     }
   }
 }

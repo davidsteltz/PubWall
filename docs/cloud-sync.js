@@ -9,6 +9,8 @@ import {
 } from "./renderer.js";
 
 const FB_VERSION = "11.1.0";
+export const BOOTSTRAP_ADMIN_EMAIL = "davidsteltz@gmail.com";
+export const MAX_EXTRA_HOURLY_QUOTA = 500;
 
 export class CloudWallBridge {
   constructor() {
@@ -23,6 +25,10 @@ export class CloudWallBridge {
     this.activeSectorKey = null;
     this.unsubBookmarks = null;
     this.unsubAdmires = null;
+    this.unsubStaffRole = null;
+    this.unsubAllReports = null;
+    this.unsubAllUsers = null;
+    this.unsubStaffMembers = null;
   }
 
   async init(onAuthStateChange) {
@@ -86,9 +92,17 @@ export class CloudWallBridge {
     if (this.unsubAdmires) { this.unsubAdmires(); this.unsubAdmires = null; }
   }
 
+  detachStaffListeners() {
+    if (this.unsubAllReports) { this.unsubAllReports(); this.unsubAllReports = null; }
+    if (this.unsubAllUsers) { this.unsubAllUsers(); this.unsubAllUsers = null; }
+    if (this.unsubStaffMembers) { this.unsubStaffMembers(); this.unsubStaffMembers = null; }
+  }
+
   detachListeners() {
     if (this.unsubProfile) { this.unsubProfile(); this.unsubProfile = null; }
     if (this.unsubBookmarks) { this.unsubBookmarks(); this.unsubBookmarks = null; }
+    if (this.unsubStaffRole) { this.unsubStaffRole(); this.unsubStaffRole = null; }
+    this.detachStaffListeners();
     this.detachWallListener();
     this.detachAdmiresListener();
   }
@@ -391,8 +405,10 @@ export class CloudWallBridge {
 
   async commitStroke(uid, profile, strokeData, hourBucket, todayUtc, yesterdayUtc) {
     const usedThisHour = profile.hourBucket === hourBucket ? Number(profile.strokesThisHour || 0) : 0;
-    if (usedThisHour >= MAX_STROKES_PER_HOUR) {
-      throw new Error("Hourly limit reached (30/30).");
+    const extraQuota = Math.max(0, Math.min(MAX_EXTRA_HOURLY_QUOTA, Math.floor(Number(profile.extraHourlyQuota || 0))));
+    const maxHourly = MAX_STROKES_PER_HOUR + extraQuota;
+    if (usedThisHour >= maxHourly) {
+      throw new Error(`Hourly limit reached (${maxHourly}/${maxHourly}).`);
     }
 
     const strokeId = `w_${Date.now()}_${Math.floor(10000 + Math.random() * 89999)}`;
@@ -518,6 +534,176 @@ export class CloudWallBridge {
     await this.sdk.deleteDoc(this.sdk.doc(this.db, "users", uid));
     if (this.auth && this.auth.currentUser) {
       await this.sdk.deleteUser(this.auth.currentUser);
+    }
+  }
+
+  // --- Admin & Moderator Subscriptions & Actions ---
+  subscribeMyStaffRole(user, onRole) {
+    if (!this.configured || !this.initialized || !user) {
+      onRole("none");
+      return;
+    }
+    if (this.unsubStaffRole) { this.unsubStaffRole(); this.unsubStaffRole = null; }
+    const email = String(user.email || "").trim().toLowerCase();
+    if (email === BOOTSTRAP_ADMIN_EMAIL && user.emailVerified) {
+      onRole("admin");
+      return;
+    }
+    const ref = this.sdk.doc(this.db, "staff_roles", user.uid);
+    this.unsubStaffRole = this.sdk.onSnapshot(
+      ref,
+      (snap) => {
+        if (!snap.exists()) {
+          onRole("none");
+        } else {
+          const r = String(snap.data()?.role || "").toLowerCase();
+          onRole(r === "admin" || r === "moderator" ? r : "none");
+        }
+      },
+      () => onRole("none")
+    );
+  }
+
+  subscribeAllReports(onReports, onError) {
+    if (!this.configured || !this.initialized) return;
+    if (this.unsubAllReports) { this.unsubAllReports(); this.unsubAllReports = null; }
+    const q = this.sdk.query(this.sdk.collection(this.db, "wall_reports"), this.sdk.limit(200));
+    this.unsubAllReports = this.sdk.onSnapshot(
+      q,
+      (qs) => {
+        const list = [];
+        qs.forEach((d) => list.push({ id: d.id, ...(d.data() || {}) }));
+        list.sort((a, b) => this._strokeTimestampMs(b) - this._strokeTimestampMs(a));
+        onReports(list);
+      },
+      (err) => { if (onError) onError(err); }
+    );
+  }
+
+  subscribeAllUsers(myUid, onUsers, onError) {
+    if (!this.configured || !this.initialized) return;
+    if (this.unsubAllUsers) { this.unsubAllUsers(); this.unsubAllUsers = null; }
+    const q = this.sdk.query(this.sdk.collection(this.db, "users"), this.sdk.limit(200));
+    this.unsubAllUsers = this.sdk.onSnapshot(
+      q,
+      (qs) => {
+        const list = [];
+        qs.forEach((d) => {
+          const data = d.data() || {};
+          list.push({
+            id: d.id,
+            ...data,
+            userId: data.userId || d.id,
+            artistName: sanitizeCustomArtistName(data.artistName, "Wall Artist")
+          });
+        });
+        list.sort((a, b) => {
+          if (a.userId === myUid) return -1;
+          if (b.userId === myUid) return 1;
+          return Number(b.totalStrokes || 0) - Number(a.totalStrokes || 0);
+        });
+        onUsers(list);
+      },
+      (err) => { if (onError) onError(err); }
+    );
+  }
+
+  subscribeStaffMembers(onMembers, onError) {
+    if (!this.configured || !this.initialized) return;
+    if (this.unsubStaffMembers) { this.unsubStaffMembers(); this.unsubStaffMembers = null; }
+    const q = this.sdk.query(this.sdk.collection(this.db, "staff_roles"), this.sdk.limit(100));
+    this.unsubStaffMembers = this.sdk.onSnapshot(
+      q,
+      (qs) => {
+        const list = [];
+        qs.forEach((d) => list.push({ id: d.id, ...(d.data() || {}) }));
+        list.sort((a, b) => String(a.artistName || "").localeCompare(String(b.artistName || "")));
+        onMembers(list);
+      },
+      (err) => { if (onError) onError(err); }
+    );
+  }
+
+  async fetchArtistAlertStatus() {
+    if (!this.configured || !this.initialized) return null;
+    const snap = await this.sdk.getDoc(this.sdk.doc(this.db, "wall_meta", "artist_alerts"));
+    if (!snap.exists()) return null;
+    const data = snap.data() || {};
+    return {
+      notifiedUserIds: Array.isArray(data.notifiedUserIds) ? data.notifiedUserIds : [],
+      lastCheckedAt: String(data.lastCheckedAt || ""),
+      lastNotifiedArtistName: String(data.lastNotifiedArtistName || ""),
+      alertRecipient: String(data.alertRecipient || BOOTSTRAP_ADMIN_EMAIL)
+    };
+  }
+
+  async moderatorDeleteStroke(strokeId) {
+    if (!strokeId) throw new Error("Stroke ID is required.");
+    await this.sdk.deleteDoc(this.sdk.doc(this.db, "wall_strokes", strokeId));
+  }
+
+  async moderatorDeleteArtistStrokes(targetUid, maxCount = 50) {
+    if (!targetUid) throw new Error("Target artist UID is required.");
+    const q = this.sdk.query(
+      this.sdk.collection(this.db, "wall_strokes"),
+      this.sdk.where("visibility", "==", "public"),
+      this.sdk.where("userId", "==", targetUid),
+      this.sdk.limit(Math.max(1, Math.min(100, Number(maxCount) || 50)))
+    );
+    const qs = await this.sdk.getDocs(q);
+    const deletedIds = qs.docs.map((d) => d.id);
+    if (deletedIds.length > 0) {
+      const batch = this.sdk.writeBatch(this.db);
+      qs.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+    return deletedIds;
+  }
+
+  async moderatorDismissReport(reportId) {
+    if (!reportId) throw new Error("Report ID is required.");
+    await this.sdk.deleteDoc(this.sdk.doc(this.db, "wall_reports", reportId));
+  }
+
+  async adminUpdateUserQuota(targetUid, { extraHourlyQuota = null, resetCurrentHour = false } = {}) {
+    if (!targetUid) throw new Error("Target artist UID is required.");
+    const patch = { updatedAt: this.sdk.serverTimestamp() };
+    if (extraHourlyQuota !== null && extraHourlyQuota !== undefined) {
+      patch.extraHourlyQuota = Math.max(0, Math.min(MAX_EXTRA_HOURLY_QUOTA, Math.floor(Number(extraHourlyQuota) || 0)));
+    }
+    if (resetCurrentHour) {
+      patch.hourBucket = Math.floor(Date.now() / 3600000);
+      patch.strokesThisHour = 0;
+    }
+    await this.sdk.updateDoc(this.sdk.doc(this.db, "users", targetUid), patch);
+  }
+
+  async adminSetStaffRole(adminUid, targetUid, artistName, role) {
+    if (!targetUid) throw new Error("Target artist UID is required.");
+    const ref = this.sdk.doc(this.db, "staff_roles", targetUid);
+    if (!role || role === "none") {
+      await this.sdk.deleteDoc(ref);
+      return;
+    }
+    const cleanRole = role === "admin" ? "admin" : "moderator";
+    const cleanName = sanitizeCustomArtistName(artistName, "Wall Artist");
+    const existing = await this.sdk.getDoc(ref);
+    if (existing.exists()) {
+      await this.sdk.updateDoc(ref, {
+        role: cleanRole,
+        artistName: cleanName,
+        grantedBy: adminUid,
+        updatedAt: this.sdk.serverTimestamp()
+      });
+    } else {
+      await this.sdk.setDoc(ref, {
+        userId: targetUid,
+        role: cleanRole,
+        artistName: cleanName,
+        grantedBy: adminUid,
+        createdAt: this.sdk.serverTimestamp(),
+        updatedAt: this.sdk.serverTimestamp()
+      });
     }
   }
 }

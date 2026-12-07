@@ -401,7 +401,7 @@ fun WallSafetySheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Blocked Artist (${blockedId.take(8)}…)",
+                                text = "Hidden Artist (${blockedId.take(8)}…)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = EspressoInk
                             )
@@ -473,10 +473,13 @@ internal fun ConfirmBlockArtistDialog(
         confirmButton = {
             Button(
                 onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                colors = ButtonDefaults.buttonColors(containerColor = EspressoInk),
                 modifier = Modifier.testTag("confirm_block_artist_button")
             ) {
-                Text(stringResource(R.string.safety_block_confirm_action))
+                Text(
+                    text = stringResource(R.string.safety_block_confirm_action),
+                    color = LimestonePaperLight
+                )
             }
         },
         dismissButton = {

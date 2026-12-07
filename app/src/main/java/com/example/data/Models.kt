@@ -25,6 +25,7 @@ data class UserProfile(
     val lastActiveDay: String = "",
     val hourBucket: Long = 0L,
     val strokesThisHour: Long = 0L,
+    val extraHourlyQuota: Long = 0L,
     val selectedTool: String = DrawingTool.GRAPHITE_PENCIL.id,
     val selectedColor: Long = AtelierPalette.defaultColorArgb,
     val lastViewportX: Double = 0.0,
@@ -35,18 +36,80 @@ data class UserProfile(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    val maxStrokesPerHour: Int
+        get() = MAX_STROKES_PER_HOUR + extraHourlyQuota.toInt().coerceIn(0, MAX_EXTRA_HOURLY_QUOTA)
+
     fun effectiveStrokesInBucket(currentBucket: Long): Int {
-        return if (hourBucket == currentBucket) strokesThisHour.toInt().coerceIn(0, MAX_STROKES_PER_HOUR) else 0
+        return if (hourBucket == currentBucket) strokesThisHour.toInt().coerceIn(0, maxStrokesPerHour) else 0
     }
 
     fun remainingStrokesInBucket(currentBucket: Long): Int {
-        return (MAX_STROKES_PER_HOUR - effectiveStrokesInBucket(currentBucket)).coerceAtLeast(0)
+        return (maxStrokesPerHour - effectiveStrokesInBucket(currentBucket)).coerceAtLeast(0)
     }
 
     fun unlockedTools(): List<DrawingTool> {
         return DrawingTool.entries.filter { it.isUnlocked(totalStrokes, activeDays) }
     }
 }
+
+const val MAX_EXTRA_HOURLY_QUOTA = 500
+
+enum class StaffRole(val id: String, val label: String) {
+    NONE("none", "Artist"),
+    MODERATOR("moderator", "Moderator"),
+    ADMIN("admin", "Admin");
+
+    val canModerate: Boolean get() = this == MODERATOR || this == ADMIN
+    val isAdmin: Boolean get() = this == ADMIN
+
+    companion object {
+        fun fromId(raw: String?): StaffRole = when (raw?.trim()?.lowercase(Locale.US)) {
+            "admin" -> ADMIN
+            "moderator" -> MODERATOR
+            else -> NONE
+        }
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StaffMember(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val role: String = StaffRole.MODERATOR.id,
+    val artistName: String = "Staff",
+    val grantedBy: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val staffRole: StaffRole get() = StaffRole.fromId(role)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class WallReportItem(
+    @DocumentId val id: String = "",
+    val reporterId: String = "",
+    val reportedUserId: String = "",
+    val reportedAuthorName: String = "Wall Artist",
+    val strokeId: String = "",
+    val chunkId: String = "c_0_0",
+    val reason: String = ReportReason.OTHER.id,
+    val details: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val reportReason: ReportReason
+        get() = ReportReason.entries.firstOrNull { it.id == reason } ?: ReportReason.OTHER
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ArtistAlertStatus(
+    @DocumentId val id: String = "",
+    val notifiedUserIds: List<String> = emptyList(),
+    val lastCheckedAt: String = "",
+    val lastNotifiedArtistName: String = "",
+    val alertRecipient: String = "davidsteltz@gmail.com"
+)
 
 @Keep
 @IgnoreExtraProperties
