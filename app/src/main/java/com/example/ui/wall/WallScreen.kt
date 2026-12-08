@@ -308,6 +308,10 @@ fun WallScreen(
 
     val zoomPercent = (uiState.camera.zoom * 100f).roundToInt()
 
+    val highlightedStrokeIds = remember(inspectedStroke?.id, strokes.size) {
+        inspectedStroke?.let { StrokeHitTester.findContiguousStrokeIds(it, strokes) } ?: emptySet()
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideScreen = maxWidth >= 680.dp
 
@@ -328,7 +332,7 @@ fun WallScreen(
             } else {
                 uiState.interactionMode
             },
-            highlightedUserId = inspectedArtist?.userId,
+            highlightedStrokeIds = highlightedStrokeIds,
             richSurfaceGrain = uiState.performanceSettings.richSurfaceGrain,
             onInspectTap = { worldPoint ->
                 val hit = StrokeHitTester.findNearestStroke(

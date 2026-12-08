@@ -659,6 +659,10 @@ fun GuestWallScreen(
         )
     }
 
+    val highlightedStrokeIds = remember(inspectedStroke?.id, displayedWallStrokes.size) {
+        inspectedStroke?.let { StrokeHitTester.findContiguousStrokeIds(it, displayedWallStrokes) } ?: emptySet()
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideScreen = maxWidth >= 680.dp
 
@@ -678,7 +682,7 @@ fun GuestWallScreen(
             } else {
                 interactionMode
             },
-            highlightedUserId = inspectedStroke?.userId,
+            highlightedStrokeIds = highlightedStrokeIds,
             richSurfaceGrain = performanceSettings.richSurfaceGrain,
             onInspectTap = { worldPoint ->
                 inspectedStroke = StrokeHitTester.findNearestStroke(

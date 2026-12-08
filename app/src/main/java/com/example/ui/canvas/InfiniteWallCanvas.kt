@@ -68,7 +68,7 @@ fun InfiniteWallCanvas(
     strokeOpacity: Float = selectedTool.defaultOpacity,
     strokeBlendMode: StrokeBlendMode = StrokeBlendMode.NORMAL,
     spatialIndex: SpatialStrokeIndex? = null,
-    highlightedUserId: String? = null,
+    highlightedStrokeIds: Set<String> = emptySet(),
     onInspectTap: ((StrokePoint) -> Unit)? = null,
     richSurfaceGrain: Boolean = true
 ) {
@@ -253,10 +253,10 @@ fun InfiniteWallCanvas(
             worldBottom = camera.centerY + halfH / camera.zoom + worldPad
         )
 
-        // 2. Highlight glow underlay for an inspected/located artist's strokes
-        if (!highlightedUserId.isNullOrBlank()) {
+        // 2. Highlight glow underlay for an inspected stroke and its contiguous drawing cluster
+        if (highlightedStrokeIds.isNotEmpty()) {
             for (stroke in visibleStrokes) {
-                if (stroke.userId != highlightedUserId) continue
+                if (stroke.id !in highlightedStrokeIds) continue
                 val count = min(stroke.pointsX.size, stroke.pointsY.size)
                 if (count == 0) continue
                 val screenW = (stroke.strokeWidth.toFloat() * camera.zoom).coerceAtLeast(3f)

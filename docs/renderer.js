@@ -529,8 +529,142 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
   ctx.restore();
 }
 
-export function drawHighlightHalo(ctx, strokes, highlightedUserId, w, h, camera) {
-  if (!highlightedUserId) return;
+function distToSegmentSq(px, py, ax, ay, bx, by) {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  if (lenSq < 0.0001) {
+    const dx = px - ax;
+    const dy = py - ay;
+    return dx * dx + dy * dy;
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+  const dx = px - (ax + t * abx);
+  const dy = py - (ay + t * aby);
+  return dx * dx + dy * dy;
+}
+
+function segmentsIntersect(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) {
+  const d1 = (bx2 - bx1) * (ay1 - by1) - (by2 - by1) * (ax1 - bx1);
+  const d2 = (bx2 - bx1) * (ay2 - by1) - (by2 - by1) * (ax2 - bx1);
+  const d3 = (ax2 - ax1) * (by1 - ay1) - (ay2 - ay1) * (bx1 - ax1);
+  const d4 = (ax2 - ax1) * (by2 - ay1) - (ay2 - ay1) * (bx2 - ax1);
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+}
+
+function segmentsDistanceSq(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) {
+  if (segmentsIntersect(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2)) return 0;
+  let best = distToSegmentSq(ax1, ay1, bx1, by1, bx2, by2);
+  const d2 = distToSegmentSq(ax2, ay2, bx1, by1, bx2, by2);
+  if (d2 < best) best = d2;
+  const d3 = distToSegmentSq(bx1, by1, ax1, ay1, ax2, ay2);
+  if (d3 < best) best = d3;
+  const d4 = distToSegmentSq(bx2, by2, ax1, ay1, ax2, ay2);
+  if (d4 < best) best = d4;
+  return best;
+}
+
+function areStrokesNear(a, b, maxDist) {
+  const countA = Math.min(a.pointsX?.length || 0, a.pointsY?.length || 0);
+  const countB = Math.min(b.pointsX?.length || 0, b.pointsY?.length || 0);
+  if (countA === 0 || countB === 0) return false;
+  const maxDistSq = maxDist * maxDist;
+
+  if (countA === 1 && countB === 1) {
+    const dx = a.pointsX[0] - b.pointsX[0];
+    const dy = a.pointsY[0] - b.pointsY[0];
+    return dx * dx + dy * dy <= maxDistSq;
+  }
+  if (countA === 1) {
+    const px = a.pointsX[0], py = a.pointsY[0];
+    for (let j = 0; j < countB - 1; j++) {
+      if (distToSegmentSq(px, py, b.pointsX[j], b.pointsY[j], b.pointsX[j + 1], b.pointsY[j + 1]) <= maxDistSq) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (countB === 1) {
+    const px = b.pointsX[0], py = b.pointsY[0];
+    for (let i = 0; i < countA - 1; i++) {
+      if (distToSegmentSq(px, py, a.pointsX[i], a.pointsY[i], a.pointsX[i + 1], a.pointsY[i + 1]) <= maxDistSq) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const stepA = Math.max(1, Math.floor((countA - 1) / 36));
+  const stepB = Math.max(1, Math.floor((countB - 1) / 36));
+  for (let i = 0; i < countA - 1; ) {
+    const nextI = Math.min(countA - 1, i + stepA);
+    const ax1 = a.pointsX[i], ay1 = a.pointsY[i];
+    const ax2 = a.pointsX[nextI], ay2 = a.pointsY[nextI];
+    const segAMinX = Math.min(ax1, ax2) - maxDist;
+    const segAMaxX = Math.max(ax1, ax2) + maxDist;
+    const segAMinY = Math.min(ay1, ay2) - maxDist;
+    const segAMaxY = Math.max(ay1, ay2) + maxDist;
+
+    if (segAMaxX >= b.minX && segAMinX <= b.maxX && segAMaxY >= b.minY && segAMinY <= b.maxY) {
+      for (let j = 0; j < countB - 1; ) {
+        const nextJ = Math.min(countB - 1, j + stepB);
+        const bx1 = b.pointsX[j], by1 = b.pointsY[j];
+        const bx2 = b.pointsX[nextJ], by2 = b.pointsY[nextJ];
+        if (
+          Math.max(bx1, bx2) >= segAMinX &&
+          Math.min(bx1, bx2) <= segAMaxX &&
+          Math.max(by1, by2) >= segAMinY &&
+          Math.min(by1, by2) <= segAMaxY
+        ) {
+          if (segmentsDistanceSq(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) <= maxDistSq) {
+            return true;
+          }
+        }
+        j = nextJ;
+      }
+    }
+    i = nextI;
+  }
+  return false;
+}
+
+/**
+ * Finds the contiguous cluster of strokes by the same artist connected to `seedStroke`
+ * (touching, intersecting, or within `maxGapWorld` world units).
+ */
+export function findContiguousStrokeIds(seedStroke, strokes, maxGapWorld = 34, maxClusterSize = 60) {
+  if (!seedStroke || !seedStroke.id) return new Set();
+  const sameArtist = strokes.filter((s) => s.userId === seedStroke.userId && s.id);
+  const visited = new Set([seedStroke.id]);
+  if (sameArtist.length <= 1) return visited;
+
+  const queue = [seedStroke];
+  let head = 0;
+  while (head < queue.length && visited.size < maxClusterSize) {
+    const current = queue[head++];
+    for (const candidate of sameArtist) {
+      if (visited.has(candidate.id)) continue;
+      const pad = maxGapWorld + ((Number(current.strokeWidth || 4) + Number(candidate.strokeWidth || 4)) * 0.5);
+      if (
+        current.maxX + pad < candidate.minX ||
+        candidate.maxX + pad < current.minX ||
+        current.maxY + pad < candidate.minY ||
+        candidate.maxY + pad < current.minY
+      ) {
+        continue;
+      }
+      if (areStrokesNear(current, candidate, pad)) {
+        visited.add(candidate.id);
+        queue.push(candidate);
+        if (visited.size >= maxClusterSize) break;
+      }
+    }
+  }
+  return visited;
+}
+
+export function drawHighlightHalo(ctx, strokes, highlightedStrokeIds, w, h, camera) {
+  if (!highlightedStrokeIds || highlightedStrokeIds.size === 0) return;
   const halfW = w * 0.5;
   const halfH = h * 0.5;
   const zoom = camera.zoom;
@@ -539,18 +673,28 @@ export function drawHighlightHalo(ctx, strokes, highlightedUserId, w, h, camera)
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.strokeStyle = "rgba(201, 142, 52, 0.45)";
+  ctx.fillStyle = "rgba(201, 142, 52, 0.45)";
 
   for (const s of strokes) {
-    if (s.userId !== highlightedUserId) continue;
+    if (!highlightedStrokeIds.has(s.id)) continue;
     const count = Math.min(s.pointsX.length, s.pointsY.length);
-    if (count < 2) continue;
-    ctx.lineWidth = Math.max(3, s.strokeWidth * zoom) + 12;
-    ctx.beginPath();
-    ctx.moveTo(halfW + (s.pointsX[0] - camera.centerX) * zoom, halfH + (s.pointsY[0] - camera.centerY) * zoom);
-    for (let i = 1; i < count; i++) {
-      ctx.lineTo(halfW + (s.pointsX[i] - camera.centerX) * zoom, halfH + (s.pointsY[i] - camera.centerY) * zoom);
+    if (count === 0) continue;
+    const screenW = Math.max(3, s.strokeWidth * zoom);
+    if (count === 1) {
+      const sx = halfW + (s.pointsX[0] - camera.centerX) * zoom;
+      const sy = halfH + (s.pointsY[0] - camera.centerY) * zoom;
+      ctx.beginPath();
+      ctx.arc(sx, sy, screenW + 8, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.lineWidth = screenW + 12;
+      ctx.beginPath();
+      ctx.moveTo(halfW + (s.pointsX[0] - camera.centerX) * zoom, halfH + (s.pointsY[0] - camera.centerY) * zoom);
+      for (let i = 1; i < count; i++) {
+        ctx.lineTo(halfW + (s.pointsX[i] - camera.centerX) * zoom, halfH + (s.pointsY[i] - camera.centerY) * zoom);
+      }
+      ctx.stroke();
     }
-    ctx.stroke();
   }
   ctx.restore();
 }

@@ -549,6 +549,150 @@ object StrokeHitTester {
         val dy = py - cy
         return dx * dx + dy * dy
     }
+
+    /**
+     * Finds the contiguous cluster of strokes by the same artist connected to [seedStroke]
+     * (touching, intersecting, or within [maxGapWorld] world units of each other).
+     */
+    fun findContiguousStrokeIds(
+        seedStroke: WallStroke,
+        strokes: List<WallStroke>,
+        maxGapWorld: Float = 34f,
+        maxClusterSize: Int = 60
+    ): Set<String> {
+        if (seedStroke.id.isBlank()) return emptySet()
+        val sameArtist = strokes.filter { it.userId == seedStroke.userId && it.id.isNotBlank() }
+        if (sameArtist.size <= 1) return setOf(seedStroke.id)
+
+        val visited = LinkedHashSet<String>(minOf(sameArtist.size, maxClusterSize))
+        val queue = ArrayDeque<WallStroke>()
+        visited.add(seedStroke.id)
+        queue.addLast(seedStroke)
+
+        while (queue.isNotEmpty() && visited.size < maxClusterSize) {
+            val current = queue.removeFirst()
+            for (candidate in sameArtist) {
+                if (candidate.id in visited) continue
+                val pad = maxGapWorld + ((current.strokeWidth + candidate.strokeWidth) * 0.5).toFloat()
+                if (current.maxX + pad < candidate.minX || candidate.maxX + pad < current.minX ||
+                    current.maxY + pad < candidate.minY || candidate.maxY + pad < current.minY
+                ) {
+                    continue
+                }
+                if (areStrokesNear(current, candidate, pad)) {
+                    visited.add(candidate.id)
+                    queue.addLast(candidate)
+                    if (visited.size >= maxClusterSize) break
+                }
+            }
+        }
+        return visited
+    }
+
+    private fun areStrokesNear(a: WallStroke, b: WallStroke, maxDist: Float): Boolean {
+        val countA = minOf(a.pointsX.size, a.pointsY.size)
+        val countB = minOf(b.pointsX.size, b.pointsY.size)
+        if (countA == 0 || countB == 0) return false
+        val maxDistSq = maxDist * maxDist
+
+        if (countA == 1 && countB == 1) {
+            val dx = a.pointsX[0].toFloat() - b.pointsX[0].toFloat()
+            val dy = a.pointsY[0].toFloat() - b.pointsY[0].toFloat()
+            return dx * dx + dy * dy <= maxDistSq
+        }
+        if (countA == 1) {
+            val px = a.pointsX[0].toFloat()
+            val py = a.pointsY[0].toFloat()
+            for (j in 0 until countB - 1) {
+                if (distToSegmentSq(
+                        px, py,
+                        b.pointsX[j].toFloat(), b.pointsY[j].toFloat(),
+                        b.pointsX[j + 1].toFloat(), b.pointsY[j + 1].toFloat()
+                    ) <= maxDistSq
+                ) return true
+            }
+            return false
+        }
+        if (countB == 1) {
+            val px = b.pointsX[0].toFloat()
+            val py = b.pointsY[0].toFloat()
+            for (i in 0 until countA - 1) {
+                if (distToSegmentSq(
+                        px, py,
+                        a.pointsX[i].toFloat(), a.pointsY[i].toFloat(),
+                        a.pointsX[i + 1].toFloat(), a.pointsY[i + 1].toFloat()
+                    ) <= maxDistSq
+                ) return true
+            }
+            return false
+        }
+
+        // Subsample very dense polylines modestly while always keeping endpoints
+        val stepA = maxOf(1, (countA - 1) / 36)
+        val stepB = maxOf(1, (countB - 1) / 36)
+        var i = 0
+        while (i < countA - 1) {
+            val nextI = minOf(countA - 1, i + stepA)
+            val ax1 = a.pointsX[i].toFloat()
+            val ay1 = a.pointsY[i].toFloat()
+            val ax2 = a.pointsX[nextI].toFloat()
+            val ay2 = a.pointsY[nextI].toFloat()
+            val segAMinX = minOf(ax1, ax2) - maxDist
+            val segAMaxX = maxOf(ax1, ax2) + maxDist
+            val segAMinY = minOf(ay1, ay2) - maxDist
+            val segAMaxY = maxOf(ay1, ay2) + maxDist
+
+            if (segAMaxX >= b.minX && segAMinX <= b.maxX && segAMaxY >= b.minY && segAMinY <= b.maxY) {
+                var j = 0
+                while (j < countB - 1) {
+                    val nextJ = minOf(countB - 1, j + stepB)
+                    val bx1 = b.pointsX[j].toFloat()
+                    val by1 = b.pointsY[j].toFloat()
+                    val bx2 = b.pointsX[nextJ].toFloat()
+                    val by2 = b.pointsY[nextJ].toFloat()
+                    if (maxOf(bx1, bx2) >= segAMinX && minOf(bx1, bx2) <= segAMaxX &&
+                        maxOf(by1, by2) >= segAMinY && minOf(by1, by2) <= segAMaxY
+                    ) {
+                        if (segmentsDistanceSq(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) <= maxDistSq) {
+                            return true
+                        }
+                    }
+                    j = nextJ
+                }
+            }
+            i = nextI
+        }
+        return false
+    }
+
+    private fun segmentsDistanceSq(
+        ax1: Float, ay1: Float, ax2: Float, ay2: Float,
+        bx1: Float, by1: Float, bx2: Float, by2: Float
+    ): Float {
+        if (segmentsIntersect(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2)) return 0f
+        var best = distToSegmentSq(ax1, ay1, bx1, by1, bx2, by2)
+        val d2 = distToSegmentSq(ax2, ay2, bx1, by1, bx2, by2)
+        if (d2 < best) best = d2
+        val d3 = distToSegmentSq(bx1, by1, ax1, ay1, ax2, ay2)
+        if (d3 < best) best = d3
+        val d4 = distToSegmentSq(bx2, by2, ax1, ay1, ax2, ay2)
+        if (d4 < best) best = d4
+        return best
+    }
+
+    private fun segmentsIntersect(
+        ax1: Float, ay1: Float, ax2: Float, ay2: Float,
+        bx1: Float, by1: Float, bx2: Float, by2: Float
+    ): Boolean {
+        val d1 = cross(bx2 - bx1, by2 - by1, ax1 - bx1, ay1 - by1)
+        val d2 = cross(bx2 - bx1, by2 - by1, ax2 - bx1, ay2 - by1)
+        val d3 = cross(ax2 - ax1, ay2 - ay1, bx1 - ax1, by1 - ay1)
+        val d4 = cross(ax2 - ax1, ay2 - ay1, bx2 - ax1, by2 - ay1)
+        return ((d1 > 0f && d2 < 0f) || (d1 < 0f && d2 > 0f)) &&
+            ((d3 > 0f && d4 < 0f) || (d3 < 0f && d4 > 0f))
+    }
+
+    private fun cross(ax: Float, ay: Float, bx: Float, by: Float): Float = ax * by - ay * bx
 }
 
 object QuotaClock {

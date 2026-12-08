@@ -1,5 +1,5 @@
-import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=18";
-import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=18";
+import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=19";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=19";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -16,6 +16,7 @@ import {
   drawInfiniteWallSurface,
   drawMinimap,
   drawStrokeTactile,
+  findContiguousStrokeIds,
   findNearestStroke,
   isMasterPaletteUnlocked,
   isMasterPigment,
@@ -26,7 +27,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=18";
+} from "./renderer.js?v=19";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -668,6 +669,18 @@ function screenToWorld(sx, sy) {
   };
 }
 
+let highlightClusterCache = { strokeId: "", count: -1, ids: new Set() };
+function getHighlightedStrokeIds(strokes) {
+  const seed = state.inspectedStroke;
+  if (!seed || !seed.id) return null;
+  if (highlightClusterCache.strokeId === seed.id && highlightClusterCache.count === strokes.length) {
+    return highlightClusterCache.ids;
+  }
+  const ids = findContiguousStrokeIds(seed, strokes);
+  highlightClusterCache = { strokeId: seed.id, count: strokes.length, ids };
+  return ids;
+}
+
 function renderCanvas() {
   const richGrain = perfSettings().richSurfaceGrain;
   drawInfiniteWallSurface(ctx, viewW, viewH, state.camera, richGrain);
@@ -684,8 +697,9 @@ function renderCanvas() {
     state.camera.centerY + halfWorldH + worldPad
   );
 
-  if (state.inspectedArtist) {
-    drawHighlightHalo(ctx, visibleStrokes, state.inspectedArtist.userId, viewW, viewH, state.camera);
+  if (state.inspectedStroke) {
+    const highlightedIds = getHighlightedStrokeIds(strokes);
+    drawHighlightHalo(ctx, visibleStrokes, highlightedIds, viewW, viewH, state.camera);
   }
 
   for (const s of visibleStrokes) {
@@ -3942,7 +3956,9 @@ function locateArtist(entry) {
   closeModal();
   state.mode = "pan";
   state.inspectedIsSelf = false;
-  state.inspectedToolName = entry.previewStrokes.length ? toolById(entry.previewStrokes[entry.previewStrokes.length - 1].toolId).displayName : "";
+  const anchorStroke = entry.previewStrokes.length ? entry.previewStrokes[entry.previewStrokes.length - 1] : null;
+  state.inspectedStroke = anchorStroke;
+  state.inspectedToolName = anchorStroke ? toolById(anchorStroke.toolId).displayName : "";
   state.inspectedArtist = entry;
   glideCameraTo(entry.focusCenterX, entry.focusCenterY, 1.25);
 }
