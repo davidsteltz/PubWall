@@ -7,7 +7,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
@@ -19,7 +18,6 @@ import android.graphics.Typeface
 import androidx.compose.ui.unit.IntSize
 import androidx.core.content.FileProvider
 import com.example.data.StrokeBlendMode
-import com.example.data.WALL_SECTOR_SIZE
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
 import com.example.viewmodel.CameraState
@@ -29,7 +27,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.PI
-import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -173,28 +170,7 @@ object PostcardExporter {
         val worldTop = camera.centerY - halfH / scale
         val worldBottom = camera.centerY + halfH / scale
 
-        // Subtle drafting grid
-        val sectorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#C7BCA8")
-            alpha = 140
-            strokeWidth = 2f
-            style = Paint.Style.STROKE
-            pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
-        }
-        var sxW = floor(worldLeft / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE
-        while (sxW <= worldRight) {
-            val sx = (sxW - camera.centerX) * scale + halfW
-            canvas.drawLine(sx, 0f, sx, artH, sectorPaint)
-            sxW += WALL_SECTOR_SIZE
-        }
-        var syW = floor(worldTop / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE
-        while (syW <= worldBottom) {
-            val sy = (syW - camera.centerY) * scale + halfH
-            canvas.drawLine(0f, sy, artW, sy, sectorPaint)
-            syW += WALL_SECTOR_SIZE
-        }
-
-        // Draw visible strokes
+        // Draw visible strokes on clean limestone surface (no grid on postcards)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeJoin = Paint.Join.ROUND

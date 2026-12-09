@@ -416,7 +416,7 @@ export const GRID_STYLES = [
 const HALF_SQRT3 = 0.86602540378;
 const INV_SQRT3 = 0.57735026919;
 
-export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = true, gridStyle = "square") {
+export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = true, gridStyle = "square", showOrigin = true) {
   ctx.fillStyle = "#F6F1E7";
   ctx.fillRect(0, 0, w, h);
 
@@ -564,18 +564,20 @@ export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = tr
   }
   // style === "none": pure sunlit limestone surface with no grid lines or dots
 
-  // Origin crosshair
-  const ox = halfW + (0 - camera.centerX) * zoom;
-  const oy = halfH + (0 - camera.centerY) * zoom;
-  if (ox >= -20 && ox <= w + 20 && oy >= -20 && oy <= h + 20) {
-    ctx.strokeStyle = "rgba(184, 74, 50, 0.36)";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(ox - 12, oy);
-    ctx.lineTo(ox + 12, oy);
-    ctx.moveTo(ox, oy - 12);
-    ctx.lineTo(ox, oy + 12);
-    ctx.stroke();
+  if (showOrigin) {
+    // Origin crosshair
+    const ox = halfW + (0 - camera.centerX) * zoom;
+    const oy = halfH + (0 - camera.centerY) * zoom;
+    if (ox >= -20 && ox <= w + 20 && oy >= -20 && oy <= h + 20) {
+      ctx.strokeStyle = "rgba(184, 74, 50, 0.36)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(ox - 12, oy);
+      ctx.lineTo(ox + 12, oy);
+      ctx.moveTo(ox, oy - 12);
+      ctx.lineTo(ox, oy + 12);
+      ctx.stroke();
+    }
   }
 }
 

@@ -35,7 +35,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=25";
+} from "./renderer.js?v=26";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -2943,7 +2943,7 @@ function exportViewportPostcard() {
       zoom: postZoom
     };
 
-    drawInfiniteWallSurface(octx, artW, artH, postCamera);
+    drawInfiniteWallSurface(octx, artW, artH, postCamera, true, "none", false);
     for (const s of activeStrokes()) {
       drawStrokeTactile(octx, s, artW, artH, postCamera, 1.8);
     }
