@@ -1,10 +1,11 @@
-import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=20";
-import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=20";
+import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=22";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=22";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
   BLEND_MODES,
   DRAWING_TOOLS,
+  GRID_STYLES,
   MASTER_PIGMENTS,
   MAX_STROKES_PER_HOUR,
   SpatialStrokeIndex,
@@ -27,7 +28,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=20";
+} from "./renderer.js?v=22";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -40,6 +41,7 @@ const WEB_BUNDLE_REV = (() => {
 const STORAGE_KEY = "pubwall_web_state_v1";
 const NAV_TIP_KEY = "pubwall_nav_tip_dismissed_v1";
 const MINIMAP_POS_KEY = "pubwall_minimap_pos_v1";
+const GRID_STYLE_KEY = "pubwall_grid_style_v1";
 const COOKIE_NAME = "pubwall_device_id";
 const MAX_LOCAL_STROKES = 400;
 const MIN_ZOOM = 0.2;
@@ -306,6 +308,14 @@ const state = {
   exporting4k: false,
   showNavTip: (() => {
     try { return localStorage.getItem(NAV_TIP_KEY) !== "1"; } catch { return true; }
+  })(),
+  gridStyle: (() => {
+    try {
+      const saved = localStorage.getItem(GRID_STYLE_KEY);
+      return GRID_STYLES.some((g) => g.id === saved) ? saved : "square";
+    } catch {
+      return "square";
+    }
   })()
 };
 
@@ -622,6 +632,7 @@ const elSyncDot = document.getElementById("sync-dot");
 const elRefreshWallBtn = document.getElementById("btn-refresh-wall");
 const elStudioBtn = document.getElementById("btn-studio");
 const elQuotaBtn = document.getElementById("btn-quota");
+const elQuotaLabel = document.getElementById("quota-label");
 const elUndoBtn = document.getElementById("btn-undo");
 const elGazerBtn = document.getElementById("btn-gazer");
 const elSignInBtn = document.getElementById("btn-signin");
@@ -632,6 +643,7 @@ const elUnlockBanner = document.getElementById("unlock-banner");
 const elFreshInkPill = document.getElementById("fresh-ink-pill");
 const elZoomReadout = document.getElementById("zoom-readout");
 const elMinimapToggle = document.getElementById("btn-minimap-toggle");
+const elGridToggle = document.getElementById("btn-grid-toggle");
 const elNavTipCard = document.getElementById("nav-tip-card");
 const elInspector = document.getElementById("inspector-card");
 const elPigmentDrawer = document.getElementById("pigment-drawer");
@@ -684,7 +696,7 @@ function getHighlightedStrokeIds(strokes) {
 
 function renderCanvas() {
   const richGrain = perfSettings().richSurfaceGrain;
-  drawInfiniteWallSurface(ctx, viewW, viewH, state.camera, richGrain);
+  drawInfiniteWallSurface(ctx, viewW, viewH, state.camera, richGrain, state.gridStyle);
   const strokes = activeStrokes();
   const spatialIndex = getSpatialIndex(strokes);
 
@@ -1907,9 +1919,14 @@ function renderHUD() {
   const exhausted = rem <= 0;
   elQuotaBtn.classList.toggle("hidden", state.wallGazer);
   elQuotaBtn.classList.toggle("quota-empty", exhausted);
-  elQuotaBtn.textContent = exhausted
+  const quotaText = exhausted
     ? `0/${maxHr} · ${formatCountdown(secondsUntilNextHour())}`
     : `${rem}/${maxHr}`;
+  if (elQuotaLabel) {
+    elQuotaLabel.textContent = quotaText;
+  } else {
+    elQuotaBtn.textContent = quotaText;
+  }
 
   const myId = state.user ? state.user.uid : localStore.deviceId;
   const hasMyStroke = activeStrokes().some((s) => s.userId === myId);
@@ -1928,6 +1945,18 @@ function renderHUD() {
   // Minimap visibility
   minimapCard.classList.toggle("hidden", !state.showMinimap);
   elMinimapToggle.classList.toggle("map-active", state.showMinimap);
+
+  // Background grid switcher icon & label
+  if (elGridToggle) {
+    const gridMeta = GRID_STYLES.find((g) => g.id === state.gridStyle) || GRID_STYLES[0];
+    elGridToggle.title = `Background grid: ${gridMeta.label}`;
+    elGridToggle.setAttribute("aria-label", `Switch background grid (${gridMeta.label})`);
+    elGridToggle.classList.toggle("grid-off", gridMeta.id === "none");
+    if (elGridToggle.dataset.gridIcon !== gridMeta.id) {
+      elGridToggle.dataset.gridIcon = gridMeta.id;
+      elGridToggle.innerHTML = gridStyleSvg(gridMeta.id);
+    }
+  }
 
   // Unlock celebration banner
   if (state.newlyUnlockedTool) {
@@ -4241,7 +4270,7 @@ async function initOptionalFirebase() {
 }
 
 // --- Static Control Wiring ---
-elStudioBtn.onclick = () => openModal("studio");
+if (elStudioBtn) elStudioBtn.onclick = () => openModal("studio");
 elQuotaBtn.onclick = () => openModal("studio");
 elAtlasBtn.onclick = () => { state.showPinComposer = false; openModal("atlas"); };
 if (elRefreshWallBtn) elRefreshWallBtn.onclick = manualRefreshWall;
@@ -4298,6 +4327,19 @@ elFreshInkPill.onclick = () => {
   }
   renderHUD();
 };
+function gridStyleSvg(styleId) {
+  if (styleId === "dots") {
+    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="5" r="1.8"/><circle cx="12" cy="5" r="1.8"/><circle cx="19" cy="5" r="1.8"/><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/><circle cx="5" cy="19" r="1.8"/><circle cx="12" cy="19" r="1.8"/><circle cx="19" cy="19" r="1.8"/></svg>`;
+  }
+  if (styleId === "triangles") {
+    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 3 21.5 19.5 2.5 19.5"/><line x1="7.25" y1="11.25" x2="16.75" y2="11.25"/><line x1="7.25" y1="11.25" x2="12" y2="19.5"/><line x1="16.75" y1="11.25" x2="12" y2="19.5"/></svg>`;
+  }
+  if (styleId === "none") {
+    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h11a1 1 0 0 1 1 1v11"/><path d="M15 21H4a1 1 0 0 1-1-1V9"/><line x1="9" y1="3" x2="9" y2="9"/><line x1="15" y1="3" x2="15" y2="15"/><line x1="3" y1="15" x2="15" y2="15"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`;
+  }
+  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="1"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/></svg>`;
+}
+
 elMinimapToggle.onclick = () => {
   state.showMinimap = !state.showMinimap;
   renderCanvas();
@@ -4307,6 +4349,17 @@ elMinimapToggle.onclick = () => {
     clampActiveMinimapPosition();
   }
 };
+if (elGridToggle) {
+  elGridToggle.onclick = () => {
+    const idx = GRID_STYLES.findIndex((g) => g.id === state.gridStyle);
+    const next = GRID_STYLES[(idx + 1) % GRID_STYLES.length];
+    state.gridStyle = next.id;
+    try { localStorage.setItem(GRID_STYLE_KEY, next.id); } catch {}
+    renderCanvas();
+    showNotice(`Grid: ${next.label}`, 1800);
+    renderHUD();
+  };
+}
 document.getElementById("minimap-close").onclick = () => {
   state.showMinimap = false;
   renderHUD();

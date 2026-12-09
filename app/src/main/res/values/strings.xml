@@ -225,6 +225,9 @@
     <!-- Frontier Spawn -->
     <string name="perf_frontier_spawn_title">Frontier Spawn Every Visit</string>
     <string name="perf_frontier_spawn_desc">First visits drop near an active neighborhood automatically. Turn on to land in a fresh corner every session.</string>
+
+    <!-- Background Grid Switcher -->
+    <string name="action_cycle_grid">Switch background grid (%1$s)</string>
 </resources>
 
 

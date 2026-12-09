@@ -22,16 +22,36 @@ import com.example.ui.theme.LimestoneGridMinor
 import com.example.ui.theme.LimestonePaperLight
 import com.example.ui.theme.TerracottaPrimary
 import com.example.viewmodel.CameraState
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
+
+enum class WallGridStyle(val id: String, val displayName: String) {
+    SQUARE("square", "Square grid"),
+    DOTS("dots", "Dot grid"),
+    TRIANGLES("triangles", "Triangle grid"),
+    NONE("none", "No grid");
+
+    fun next(): WallGridStyle = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun fromId(id: String?): WallGridStyle = entries.firstOrNull { it.id == id } ?: SQUARE
+    }
+}
 
 object TactileStrokeRenderer {
 
+    private const val SQRT3 = 1.7320508f
+    private const val HALF_SQRT3 = 0.8660254f
+    private const val INV_SQRT3 = 0.57735027f
+
     fun DrawScope.drawInfiniteWallSurface(
         camera: CameraState,
-        richSurfaceGrain: Boolean = true
+        richSurfaceGrain: Boolean = true,
+        gridStyle: WallGridStyle = WallGridStyle.SQUARE
     ) {
         // Warm gallery sunlit limestone gradient base
         drawRect(
@@ -51,56 +71,144 @@ object TactileStrokeRenderer {
         val worldTop = camera.centerY - halfH / zoom
         val worldBottom = camera.centerY + halfH / zoom
 
-        // Subtle drafting minor grid (only when zoomed closely enough to avoid moire)
-        if (zoom >= 0.45f) {
-            val minorStep = 120f
-            val minorAlpha = ((zoom - 0.45f) / 0.55f).coerceIn(0f, 1f) * 0.55f
-            val minorColor = LimestoneGridMinor.copy(alpha = minorAlpha)
-            val startX = floor(worldLeft / minorStep) * minorStep
-            val startY = floor(worldTop / minorStep) * minorStep
-
-            var wx = startX
-            while (wx <= worldRight) {
-                val sx = (wx - camera.centerX) * zoom + halfW
-                drawLine(minorColor, Offset(sx, 0f), Offset(sx, size.height), strokeWidth = 1f)
-                wx += minorStep
-            }
-            var wy = startY
-            while (wy <= worldBottom) {
-                val sy = (wy - camera.centerY) * zoom + halfH
-                drawLine(minorColor, Offset(0f, sy), Offset(size.width, sy), strokeWidth = 1f)
-                wy += minorStep
-            }
+        // Adaptive grid spacing so pattern stays crisp and never crowds artwork when zoomed out
+        val minorStep = when {
+            zoom >= 0.42f -> 120f
+            zoom >= 0.16f -> 360f
+            else -> 1200f
+        }
+        val minorAlpha = when {
+            zoom >= 0.42f -> (0.42f + ((zoom - 0.42f) / 0.58f).coerceIn(0f, 1f) * 0.38f)
+            zoom >= 0.16f -> (0.36f + ((zoom - 0.16f) / 0.26f).coerceIn(0f, 1f) * 0.28f)
+            else -> 0.45f
         }
 
-        // Sector boundaries (every 1200 world units) — reinforces infinite expanding atlas
-        val sectorStartX = floor(worldLeft / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE
-        val sectorStartY = floor(worldTop / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE
-        val sectorLineColor = LimestoneGridMajor.copy(alpha = 0.85f)
+        when (gridStyle) {
+            WallGridStyle.SQUARE -> {
+                val minorColor = LimestoneGridMinor.copy(alpha = minorAlpha)
+                val startX = floor(worldLeft / minorStep) * minorStep
+                val startY = floor(worldTop / minorStep) * minorStep
 
-        var sxWorld = sectorStartX
-        while (sxWorld <= worldRight) {
-            val sx = (sxWorld - camera.centerX) * zoom + halfW
-            drawLine(
-                color = sectorLineColor,
-                start = Offset(sx, 0f),
-                end = Offset(sx, size.height),
-                strokeWidth = 1.4f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-            )
-            sxWorld += WALL_SECTOR_SIZE
-        }
-        var syWorld = sectorStartY
-        while (syWorld <= worldBottom) {
-            val sy = (syWorld - camera.centerY) * zoom + halfH
-            drawLine(
-                color = sectorLineColor,
-                start = Offset(0f, sy),
-                end = Offset(size.width, sy),
-                strokeWidth = 1.4f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-            )
-            syWorld += WALL_SECTOR_SIZE
+                var wx = startX
+                while (wx <= worldRight) {
+                    val sx = (wx - camera.centerX) * zoom + halfW
+                    drawLine(minorColor, Offset(sx, 0f), Offset(sx, size.height), strokeWidth = 1.2f)
+                    wx += minorStep
+                }
+                var wy = startY
+                while (wy <= worldBottom) {
+                    val sy = (wy - camera.centerY) * zoom + halfH
+                    drawLine(minorColor, Offset(0f, sy), Offset(size.width, sy), strokeWidth = 1.2f)
+                    wy += minorStep
+                }
+
+                // Sector boundaries (every 1200 world units) — reinforces infinite expanding atlas
+                val sectorStartX = floor(worldLeft / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE
+                val sectorStartY = floor(worldTop / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE
+                val sectorLineColor = LimestoneGridMajor.copy(alpha = 0.92f)
+
+                var sxWorld = sectorStartX
+                while (sxWorld <= worldRight) {
+                    val sx = (sxWorld - camera.centerX) * zoom + halfW
+                    drawLine(
+                        color = sectorLineColor,
+                        start = Offset(sx, 0f),
+                        end = Offset(sx, size.height),
+                        strokeWidth = 1.5f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                    )
+                    sxWorld += WALL_SECTOR_SIZE
+                }
+                var syWorld = sectorStartY
+                while (syWorld <= worldBottom) {
+                    val sy = (syWorld - camera.centerY) * zoom + halfH
+                    drawLine(
+                        color = sectorLineColor,
+                        start = Offset(0f, sy),
+                        end = Offset(size.width, sy),
+                        strokeWidth = 1.5f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                    )
+                    syWorld += WALL_SECTOR_SIZE
+                }
+            }
+
+            WallGridStyle.DOTS -> {
+                val dotColor = Color(0xFF8C7E6B).copy(alpha = (minorAlpha * 0.58f).coerceIn(0.24f, 0.48f))
+                val majorDotColor = TerracottaPrimary.copy(alpha = 0.34f)
+                val dotRadius = (1.55f * zoom.coerceIn(0.75f, 1.35f))
+                val majorDotRadius = dotRadius * 1.45f
+                val startX = floor(worldLeft / minorStep) * minorStep
+                val startY = floor(worldTop / minorStep) * minorStep
+                val maxDotsPerAxis = 70
+
+                val countX = ((worldRight - startX) / minorStep).toInt()
+                val countY = ((worldBottom - startY) / minorStep).toInt()
+                if (countX <= maxDotsPerAxis && countY <= maxDotsPerAxis) {
+                    var wx = startX
+                    while (wx <= worldRight) {
+                        val sx = (wx - camera.centerX) * zoom + halfW
+                        val isMajorX = (wx % WALL_SECTOR_SIZE == 0f)
+                        var wy = startY
+                        while (wy <= worldBottom) {
+                            val sy = (wy - camera.centerY) * zoom + halfH
+                            val isMajor = isMajorX && (wy % WALL_SECTOR_SIZE == 0f)
+                            drawCircle(
+                                color = if (isMajor) majorDotColor else dotColor,
+                                radius = if (isMajor) majorDotRadius else dotRadius,
+                                center = Offset(sx, sy)
+                            )
+                            wy += minorStep
+                        }
+                        wx += minorStep
+                    }
+                }
+            }
+
+            WallGridStyle.TRIANGLES -> {
+                val triColor = LimestoneGridMinor.copy(alpha = (minorAlpha * 0.96f).coerceIn(0.36f, 0.78f))
+                val side = minorStep
+                val rowHeight = side * HALF_SQRT3
+
+                // 1. Horizontal lines: y = k * rowHeight
+                val startRow = floor(worldTop / rowHeight) * rowHeight
+                var wy = startRow
+                while (wy <= worldBottom) {
+                    val sy = (wy - camera.centerY) * zoom + halfH
+                    drawLine(triColor, Offset(0f, sy), Offset(size.width, sy), strokeWidth = 1.15f)
+                    wy += rowHeight
+                }
+
+                // 2. +60° diagonal lines: x = n * side + y / sqrt(3)
+                val minN1 = floor((worldLeft - worldBottom * INV_SQRT3) / side).toInt()
+                val maxN1 = ceil((worldRight - worldTop * INV_SQRT3) / side).toInt()
+                if (maxN1 - minN1 <= 140) {
+                    for (n in minN1..maxN1) {
+                        val xTop = n * side + worldTop * INV_SQRT3
+                        val xBot = n * side + worldBottom * INV_SQRT3
+                        val sxTop = (xTop - camera.centerX) * zoom + halfW
+                        val sxBot = (xBot - camera.centerX) * zoom + halfW
+                        drawLine(triColor, Offset(sxTop, 0f), Offset(sxBot, size.height), strokeWidth = 1.15f)
+                    }
+                }
+
+                // 3. -60° diagonal lines: x = n * side - y / sqrt(3)
+                val minN2 = floor((worldLeft + worldTop * INV_SQRT3) / side).toInt()
+                val maxN2 = ceil((worldRight + worldBottom * INV_SQRT3) / side).toInt()
+                if (maxN2 - minN2 <= 140) {
+                    for (n in minN2..maxN2) {
+                        val xTop = n * side - worldTop * INV_SQRT3
+                        val xBot = n * side - worldBottom * INV_SQRT3
+                        val sxTop = (xTop - camera.centerX) * zoom + halfW
+                        val sxBot = (xBot - camera.centerX) * zoom + halfW
+                        drawLine(triColor, Offset(sxTop, 0f), Offset(sxBot, size.height), strokeWidth = 1.15f)
+                    }
+                }
+            }
+
+            WallGridStyle.NONE -> {
+                // Clean sunlit limestone surface with no grid overlay
+            }
         }
 
         // Tactile deterministic limestone/cotton paper grain specks anchored to world coordinates
@@ -143,7 +251,7 @@ object TactileStrokeRenderer {
         val originY = (0f - camera.centerY) * zoom + halfH
         if (originX in -40f..(size.width + 40f) && originY in -40f..(size.height + 40f)) {
             val cross = 14f * zoom.coerceIn(0.6f, 1.5f)
-            val originColor = TerracottaPrimary.copy(alpha = 0.35f)
+            val originColor = TerracottaPrimary.copy(alpha = 0.38f)
             drawLine(originColor, Offset(originX - cross, originY), Offset(originX + cross, originY), 1.5f)
             drawLine(originColor, Offset(originX, originY - cross), Offset(originX, originY + cross), 1.5f)
             drawCircle(originColor, radius = 3.5f, center = Offset(originX, originY), style = Stroke(1.3f))

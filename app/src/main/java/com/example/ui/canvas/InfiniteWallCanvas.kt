@@ -71,7 +71,8 @@ fun InfiniteWallCanvas(
     highlightedStrokeIds: Set<String> = emptySet(),
     onInspectTap: ((StrokePoint) -> Unit)? = null,
     allowInspectInPan: Boolean = false,
-    richSurfaceGrain: Boolean = true
+    richSurfaceGrain: Boolean = true,
+    gridStyle: WallGridStyle = WallGridStyle.SQUARE
 ) {
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var zoomBoxStart by remember { mutableStateOf<Offset?>(null) }
@@ -254,7 +255,7 @@ fun InfiniteWallCanvas(
             }
     ) {
         // 1. Infinite tactile limestone/cotton wall surface & architectural sector grid
-        drawInfiniteWallSurface(camera, richSurfaceGrain = richSurfaceGrain)
+        drawInfiniteWallSurface(camera, richSurfaceGrain = richSurfaceGrain, gridStyle = gridStyle)
 
         // Query only strokes belonging to visible spatial sectors for O(visible) scaling
         val halfW = size.width * 0.5f

@@ -465,6 +465,10 @@ html, body {
   color: var(--limestone-paper);
 }
 
+.zoom-pill button.grid-off {
+  opacity: 0.52;
+}
+
 /* Bottom Dock Area */
 .hud-bottom {
   position: fixed;
@@ -791,15 +795,27 @@ html, body {
   background: var(--charcoal-elevated);
   color: var(--limestone-paper);
   border-radius: var(--radius-pill);
-  padding: 8px 11px;
+  padding: 7px 11px;
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 700;
   line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
   transition: background 0.12s ease, transform 0.12s ease;
+}
+
+.dock-easel-icon {
+  color: var(--ochre);
+  flex-shrink: 0;
+}
+
+.dock-quota-btn.quota-empty .dock-easel-icon {
+  color: currentColor;
 }
 
 .dock-quota-btn:active {

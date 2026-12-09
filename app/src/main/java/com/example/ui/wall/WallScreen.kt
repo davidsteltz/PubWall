@@ -89,7 +89,6 @@ import com.example.DeepLinkSpot
 import com.example.R
 import com.example.data.PerformanceSettings
 import com.example.data.WallStroke
-import com.example.ai.StudioMuseViewModel
 import com.example.auth.deleteCurrentAuthAccount
 import com.example.auth.signOutUser
 import com.example.data.ArtistNameFormatter
@@ -109,6 +108,7 @@ import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
+import com.example.ui.canvas.WallGridStyle
 import com.example.ui.canvas.WallMinimap
 import com.example.ui.components.ServerQuotaBanner
 import com.example.ui.sheets.AdminDashboardSheet
@@ -119,7 +119,6 @@ import com.example.ui.sheets.ConfirmModDeleteStrokeDialog
 import com.example.ui.sheets.DeleteAccountConfirmDialog
 import com.example.ui.sheets.PrivacyPolicySheet
 import com.example.ui.sheets.ReportArtworkDialog
-import com.example.ui.sheets.StudioMuseSheet
 import com.example.ui.sheets.WallArchiveSheet
 import com.example.ui.sheets.WallAtlasSheet
 import com.example.ui.sheets.WallSafetySheet
@@ -208,10 +207,6 @@ fun WallScreen(
         viewModel.setWallGazerMode(false)
     }
 
-    val museViewModel: StudioMuseViewModel = viewModel()
-    val museStreamState by museViewModel.streamState.collectAsStateWithLifecycle()
-    val musePromptsState by museViewModel.promptsState.collectAsStateWithLifecycle()
-
     var showStudioSheet by remember { mutableStateOf(false) }
     var showAtlasSheet by remember { mutableStateOf(false) }
     var showArchiveSheet by remember { mutableStateOf(false) }
@@ -220,7 +215,6 @@ fun WallScreen(
     LaunchedEffect(showAdminSheet) {
         viewModel.setAdminConsoleOpen(showAdminSheet)
     }
-    var showMuseSheet by remember { mutableStateOf(false) }
     var showGuidelinesViewer by remember { mutableStateOf(false) }
     var showPrivacyPolicySheet by remember { mutableStateOf(false) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
@@ -236,6 +230,16 @@ fun WallScreen(
     var directModDeleteStroke by remember { mutableStateOf<WallStroke?>(null) }
     val tipStore = remember(context) { LocalDeviceWallStore(context) }
     var showNavTip by remember(tipStore) { mutableStateOf(!tipStore.isNavTipDismissed()) }
+    var gridStyle by remember(tipStore) {
+        mutableStateOf(WallGridStyle.fromId(tipStore.loadGridStyleId()))
+    }
+    var gridNotice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(gridNotice) {
+        if (gridNotice != null) {
+            delay(1800L)
+            gridNotice = null
+        }
+    }
 
     val strokes = when (val state = feedState) {
         is WallFeedState.Ready -> state.strokes
@@ -320,7 +324,7 @@ fun WallScreen(
     }
     var spaceReturnMode by remember { mutableStateOf<InteractionMode?>(null) }
     val anyOverlayOpen = showStudioSheet || showAtlasSheet || showSafetySheet || showArchiveSheet ||
-        showAdminSheet || showMuseSheet || showGuidelinesViewer || showPrivacyPolicySheet ||
+        showAdminSheet || showGuidelinesViewer || showPrivacyPolicySheet ||
         showDeleteAccountDialog || directReportTarget != null || directBlockTarget != null ||
         !uiState.profile.guidelinesAccepted
 
@@ -404,6 +408,7 @@ fun WallScreen(
             highlightedStrokeIds = highlightedStrokeIds,
             allowInspectInPan = uiState.wallGazerMode,
             richSurfaceGrain = uiState.performanceSettings.richSurfaceGrain,
+            gridStyle = gridStyle,
             onInspectTap = { worldPoint ->
                 val hit = StrokeHitTester.findNearestStroke(
                     strokes = strokes,
@@ -584,24 +589,6 @@ fun WallScreen(
                             )
                         }
                     }
-
-                    // Artist Studio / Progression Button (Easel Icon)
-                    Surface(
-                        color = EspressoInk,
-                        shape = CircleShape,
-                        shadowElevation = 4.dp
-                    ) {
-                        IconButton(
-                            onClick = { showStudioSheet = true },
-                            modifier = Modifier.testTag("open_studio_button")
-                        ) {
-                            Icon(
-                                imageVector = PubWallIcons.Easel,
-                                contentDescription = stringResource(R.string.action_open_studio),
-                                tint = LimestonePaperLight
-                            )
-                        }
-                    }
                 }
             }
 
@@ -670,7 +657,7 @@ fun WallScreen(
             }
 
             // Transient Status Notice / Quota Info Banner
-            val bannerText = uiState.statusNotice ?: if (uiState.isQuotaExhausted) {
+            val bannerText = gridNotice ?: uiState.statusNotice ?: if (uiState.isQuotaExhausted) {
                 val maxHourly = uiState.maxStrokesPerHour
                 "Hourly limit reached ($maxHourly/$maxHourly). Recharges in ${QuotaClock.formatCountdown(uiState.secondsUntilQuotaReset)}."
             } else {
@@ -758,7 +745,7 @@ fun WallScreen(
                 .graphicsLayer { alpha = hudAlpha }
         )
 
-        // Right-Edge Navigation Rail: Studio Muse AI + Wall Gazer, Zoom Box, Zoom +/-, & Minimap Toggle
+        // Right-Edge Navigation Rail: Wall Gazer, Zoom Box, Zoom +/-, & Minimap Toggle
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -767,24 +754,6 @@ fun WallScreen(
                 .padding(end = 12.dp)
                 .graphicsLayer { alpha = hudAlpha }
         ) {
-            Surface(
-                color = CharcoalPanel,
-                shape = CircleShape,
-                border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.65f)),
-                shadowElevation = 6.dp
-            ) {
-                IconButton(
-                    onClick = { showMuseSheet = true },
-                    modifier = Modifier.testTag("open_studio_muse_button")
-                ) {
-                    Icon(
-                        imageVector = PubWallIcons.AutoAwesome,
-                        contentDescription = stringResource(R.string.muse_open_action),
-                        tint = OchreGold
-                    )
-                }
-            }
-
             Surface(
                 color = LimestonePaperLight.copy(alpha = 0.94f),
                 shape = RoundedCornerShape(24.dp),
@@ -910,6 +879,36 @@ fun WallScreen(
                                     if (showMinimap) R.string.minimap_toggle_hide else R.string.minimap_toggle_show
                                 ),
                                 tint = if (showMinimap) LimestonePaperLight else EspressoInk,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            val next = gridStyle.next()
+                            gridStyle = next
+                            tipStore.saveGridStyleId(next.id)
+                            gridNotice = "Grid: ${next.displayName}"
+                        },
+                        modifier = Modifier.testTag("grid_style_toggle_button")
+                    ) {
+                        val gridIcon = when (gridStyle) {
+                            WallGridStyle.SQUARE -> PubWallIcons.GridSquare
+                            WallGridStyle.DOTS -> PubWallIcons.GridDots
+                            WallGridStyle.TRIANGLES -> PubWallIcons.GridTriangle
+                            WallGridStyle.NONE -> PubWallIcons.GridOff
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color.Transparent)
+                        ) {
+                            Icon(
+                                imageVector = gridIcon,
+                                contentDescription = stringResource(R.string.action_cycle_grid, gridStyle.displayName),
+                                tint = if (gridStyle == WallGridStyle.NONE) EspressoInk.copy(alpha = 0.45f) else EspressoInk,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -1247,6 +1246,27 @@ fun WallScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Surface(
+                                color = CharcoalPanelElevated,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { showStudioSheet = true }
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("open_studio_button")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = PubWallIcons.Easel,
+                                        contentDescription = stringResource(R.string.action_open_studio),
+                                        tint = LimestonePaperLight,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             ModeChip(
                                 label = stringResource(R.string.mode_pan),
                                 icon = PubWallIcons.PanTool,
@@ -1350,7 +1370,7 @@ fun WallScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Hourly Quota Pill
+                    // Artist Studio + Hourly Quota Pill (Easel + 30/30)
                     Surface(
                         color = if (uiState.isQuotaExhausted) {
                             MaterialTheme.colorScheme.errorContainer
@@ -1371,13 +1391,24 @@ fun WallScreen(
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             if (uiState.isSyncingStroke) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(12.dp),
+                                    modifier = Modifier.size(14.dp),
                                     strokeWidth = 2.dp,
                                     color = OchreGold
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = PubWallIcons.Easel,
+                                    contentDescription = stringResource(R.string.action_open_studio),
+                                    tint = if (uiState.isQuotaExhausted) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        OchreGold
+                                    },
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                             Text(
@@ -1751,38 +1782,6 @@ fun WallScreen(
                     showGuidelinesViewer = false
                 }
             }
-        )
-    }
-
-    if (showMuseSheet) {
-        StudioMuseSheet(
-            equippedTool = uiState.selectedTool,
-            streamState = museStreamState,
-            promptsState = musePromptsState,
-            onAnalyzeWallView = {
-                museViewModel.analyzeCurrentWallView(
-                    strokes = strokes,
-                    camera = uiState.camera,
-                    viewportSizePx = viewportSize,
-                    equippedTool = uiState.selectedTool
-                )
-            },
-            onGenerateSketchPrompts = {
-                museViewModel.generateSketchPrompts(uiState.selectedTool)
-            },
-            onAskQuestion = { question ->
-                museViewModel.askStudioMuse(
-                    question = question,
-                    equippedTool = uiState.selectedTool,
-                    visibleStrokeCount = strokes.size
-                )
-            },
-            onApplyPigment = { argb ->
-                if (!uiState.wallGazerMode) {
-                    viewModel.selectColor(argb)
-                }
-            },
-            onDismiss = { showMuseSheet = false }
         )
     }
 

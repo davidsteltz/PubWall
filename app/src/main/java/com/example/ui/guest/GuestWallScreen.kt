@@ -88,7 +88,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.DeepLinkSpot
 import com.example.R
-import com.example.ai.StudioMuseViewModel
 import com.example.auth.onGoogleSignInClicked
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
@@ -113,6 +112,7 @@ import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
+import com.example.ui.canvas.WallGridStyle
 import com.example.ui.canvas.WallMinimap
 import com.example.ui.components.ServerQuotaBanner
 import com.example.ui.components.isServerQuotaExceededError
@@ -120,7 +120,6 @@ import com.example.ui.sheets.ClearLocalDataConfirmDialog
 import com.example.ui.sheets.CommunityGuidelinesDialog
 import com.example.ui.sheets.LocalArtistStudioSheet
 import com.example.ui.sheets.PrivacyPolicySheet
-import com.example.ui.sheets.StudioMuseSheet
 import com.example.ui.sheets.WallArchiveSheet
 import com.example.ui.sheets.WallAtlasSheet
 import com.example.ui.sheets.toolIcon
@@ -213,19 +212,24 @@ fun GuestWallScreen(
     var showNavTip by remember(localStore) { mutableStateOf(!localStore.isNavTipDismissed()) }
     var secondsUntilQuotaReset by remember { mutableIntStateOf(QuotaClock.secondsUntilNextHour()) }
 
-    val museViewModel: StudioMuseViewModel = viewModel()
-    val museStreamState by museViewModel.streamState.collectAsStateWithLifecycle()
-    val musePromptsState by museViewModel.promptsState.collectAsStateWithLifecycle()
-
     var showPigmentDrawer by remember { mutableStateOf(false) }
     var showStudioSheet by remember { mutableStateOf(false) }
     var showAtlasSheet by remember { mutableStateOf(false) }
     var showArchiveSheet by remember { mutableStateOf(false) }
-    var showMuseSheet by remember { mutableStateOf(false) }
     var showGuidelinesViewer by remember { mutableStateOf(false) }
     var showPrivacyPolicySheet by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showMinimap by remember { mutableStateOf(false) }
+    var gridStyle by remember(localStore) {
+        mutableStateOf(WallGridStyle.fromId(localStore.loadGridStyleId()))
+    }
+    var gridNotice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(gridNotice) {
+        if (gridNotice != null) {
+            delay(1800L)
+            gridNotice = null
+        }
+    }
     var isSigningIn by remember { mutableStateOf(false) }
     var newlyUnlockedTool by remember { mutableStateOf<DrawingTool?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -671,7 +675,7 @@ fun GuestWallScreen(
         inspectedStroke?.let { StrokeHitTester.findContiguousStrokeIds(it, displayedWallStrokes) } ?: emptySet()
     }
     var spaceReturnMode by remember { mutableStateOf<InteractionMode?>(null) }
-    val anyOverlayOpen = showStudioSheet || showAtlasSheet || showArchiveSheet || showMuseSheet ||
+    val anyOverlayOpen = showStudioSheet || showAtlasSheet || showArchiveSheet ||
         showGuidelinesViewer || showPrivacyPolicySheet || showClearDataDialog
 
     BoxWithConstraints(
@@ -762,6 +766,7 @@ fun GuestWallScreen(
             highlightedStrokeIds = highlightedStrokeIds,
             allowInspectInPan = isGazer,
             richSurfaceGrain = performanceSettings.richSurfaceGrain,
+            gridStyle = gridStyle,
             onInspectTap = { worldPoint ->
                 inspectedStroke = StrokeHitTester.findNearestStroke(
                     strokes = displayedWallStrokes,
@@ -934,24 +939,6 @@ fun GuestWallScreen(
                             )
                         }
                     }
-
-                    Surface(
-                        color = LimestonePaperLight.copy(alpha = 0.94f),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shadowElevation = 4.dp
-                    ) {
-                        IconButton(
-                            onClick = { showStudioSheet = true },
-                            modifier = Modifier.testTag("local_open_studio_button")
-                        ) {
-                            Icon(
-                                imageVector = PubWallIcons.Easel,
-                                contentDescription = stringResource(R.string.action_open_studio),
-                                tint = EspressoInk
-                            )
-                        }
-                    }
                 }
             }
 
@@ -1000,7 +987,7 @@ fun GuestWallScreen(
             }
 
             // Contextual Banner for Wall Gazer / Hourly Quota / Transient Notice
-            val bannerMessage = notice ?: when {
+            val bannerMessage = gridNotice ?: notice ?: when {
                 isGazer -> stringResource(R.string.gazer_local_banner)
                 isQuotaExhausted -> stringResource(R.string.quota_reached_banner)
                 else -> null
@@ -1102,7 +1089,7 @@ fun GuestWallScreen(
                 .graphicsLayer { alpha = hudAlpha }
         )
 
-        // Right-Edge Navigation Rail: Studio Muse AI + Wall Gazer, Zoom Box, Zoom +/-, & Minimap Toggle
+        // Right-Edge Navigation Rail: Wall Gazer, Zoom Box, Zoom +/-, & Minimap Toggle
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1111,24 +1098,6 @@ fun GuestWallScreen(
                 .padding(end = 12.dp)
                 .graphicsLayer { alpha = hudAlpha }
         ) {
-            Surface(
-                color = CharcoalPanel,
-                shape = CircleShape,
-                border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.65f)),
-                shadowElevation = 6.dp
-            ) {
-                IconButton(
-                    onClick = { showMuseSheet = true },
-                    modifier = Modifier.testTag("guest_open_studio_muse_button")
-                ) {
-                    Icon(
-                        imageVector = PubWallIcons.AutoAwesome,
-                        contentDescription = stringResource(R.string.muse_open_action),
-                        tint = OchreGold
-                    )
-                }
-            }
-
             Surface(
                 color = LimestonePaperLight.copy(alpha = 0.94f),
                 shape = RoundedCornerShape(24.dp),
@@ -1251,6 +1220,36 @@ fun GuestWallScreen(
                                     if (showMinimap) R.string.minimap_toggle_hide else R.string.minimap_toggle_show
                                 ),
                                 tint = if (showMinimap) LimestonePaperLight else EspressoInk,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            val next = gridStyle.next()
+                            gridStyle = next
+                            localStore.saveGridStyleId(next.id)
+                            gridNotice = "Grid: ${next.displayName}"
+                        },
+                        modifier = Modifier.testTag("guest_grid_style_toggle_button")
+                    ) {
+                        val gridIcon = when (gridStyle) {
+                            WallGridStyle.SQUARE -> PubWallIcons.GridSquare
+                            WallGridStyle.DOTS -> PubWallIcons.GridDots
+                            WallGridStyle.TRIANGLES -> PubWallIcons.GridTriangle
+                            WallGridStyle.NONE -> PubWallIcons.GridOff
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color.Transparent)
+                        ) {
+                            Icon(
+                                imageVector = gridIcon,
+                                contentDescription = stringResource(R.string.action_cycle_grid, gridStyle.displayName),
+                                tint = if (gridStyle == WallGridStyle.NONE) EspressoInk.copy(alpha = 0.45f) else EspressoInk,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -1502,6 +1501,27 @@ fun GuestWallScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Surface(
+                                color = CharcoalPanelElevated,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { showStudioSheet = true }
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("local_open_studio_button")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = PubWallIcons.Easel,
+                                        contentDescription = stringResource(R.string.action_open_studio),
+                                        tint = LimestonePaperLight,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             GuestModeChip(
                                 label = stringResource(R.string.mode_pan),
                                 icon = PubWallIcons.PanTool,
@@ -1596,7 +1616,7 @@ fun GuestWallScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Local Quota Pill
+                        // Artist Studio + Local Quota Pill (Easel + 30/30)
                         Surface(
                             color = if (isQuotaExhausted) MaterialTheme.colorScheme.errorContainer else CharcoalPanelElevated,
                             shape = RoundedCornerShape(50),
@@ -1610,16 +1630,27 @@ fun GuestWallScreen(
                                 .minimumInteractiveComponentSize()
                                 .testTag("local_quota_pill")
                         ) {
-                            Text(
-                                text = if (isQuotaExhausted) {
-                                    "0/$MAX_STROKES_PER_HOUR · ${QuotaClock.formatCountdown(secondsUntilQuotaReset)}"
-                                } else {
-                                    "$strokesRemaining/$MAX_STROKES_PER_HOUR"
-                                },
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else LimestonePaperLight,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = PubWallIcons.Easel,
+                                    contentDescription = stringResource(R.string.action_open_studio),
+                                    tint = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else OchreGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (isQuotaExhausted) {
+                                        "0/$MAX_STROKES_PER_HOUR · ${QuotaClock.formatCountdown(secondsUntilQuotaReset)}"
+                                    } else {
+                                        "$strokesRemaining/$MAX_STROKES_PER_HOUR"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else LimestonePaperLight
+                                )
+                            }
                         }
 
                         // Undo Button
@@ -1827,38 +1858,6 @@ fun GuestWallScreen(
         WallArchiveSheet(
             onDismiss = { showArchiveSheet = false },
             preloadThumbnails = performanceSettings.richSurfaceGrain && performanceSettings.liveWallStream
-        )
-    }
-
-    if (showMuseSheet) {
-        StudioMuseSheet(
-            equippedTool = selectedTool,
-            streamState = museStreamState,
-            promptsState = musePromptsState,
-            onAnalyzeWallView = {
-                museViewModel.analyzeCurrentWallView(
-                    strokes = displayedWallStrokes,
-                    camera = camera,
-                    viewportSizePx = viewportSize,
-                    equippedTool = selectedTool
-                )
-            },
-            onGenerateSketchPrompts = {
-                museViewModel.generateSketchPrompts(selectedTool)
-            },
-            onAskQuestion = { question ->
-                museViewModel.askStudioMuse(
-                    question = question,
-                    equippedTool = selectedTool,
-                    visibleStrokeCount = displayedWallStrokes.size
-                )
-            },
-            onApplyPigment = { argb ->
-                if (!isGazer) {
-                    selectAndPersistColor(argb)
-                }
-            },
-            onDismiss = { showMuseSheet = false }
         )
     }
 

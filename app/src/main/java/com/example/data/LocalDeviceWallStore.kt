@@ -212,6 +212,14 @@ class LocalDeviceWallStore(context: Context) {
         prefs.edit().putBoolean(KEY_NAV_TIP_DISMISSED, true).apply()
     }
 
+    fun loadGridStyleId(): String {
+        return prefs.getString(KEY_GRID_STYLE, "square") ?: "square"
+    }
+
+    fun saveGridStyleId(styleId: String) {
+        prefs.edit().putString(KEY_GRID_STYLE, styleId).apply()
+    }
+
     fun hasSavedViewport(): Boolean {
         if (prefs.getBoolean(KEY_HAS_SAVED_VIEWPORT, false)) return true
         val vx = java.lang.Double.longBitsToDouble(
@@ -389,6 +397,7 @@ class LocalDeviceWallStore(context: Context) {
         private const val KEY_PERF_FRONTIER_SPAWN = "perf_frontier_spawn_every_visit"
         private const val KEY_HAS_SAVED_VIEWPORT = "has_saved_viewport"
         private const val KEY_LOCAL_BOOKMARKS_JSON = "local_bookmarks_json"
+        private const val KEY_GRID_STYLE = "wall_grid_style"
 
         private const val DEFAULT_LOCAL_ARTIST_NAME = "Local Artist"
         private const val MAX_STORED_LOCAL_STROKES = 400

@@ -309,7 +309,17 @@ function seededRand(seed) {
   };
 }
 
-export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = true) {
+export const GRID_STYLES = [
+  { id: "square", label: "Square grid" },
+  { id: "dots", label: "Dot grid" },
+  { id: "triangles", label: "Triangle grid" },
+  { id: "none", label: "No grid" }
+];
+
+const HALF_SQRT3 = 0.86602540378;
+const INV_SQRT3 = 0.57735026919;
+
+export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = true, gridStyle = "square") {
   ctx.fillStyle = "#F6F1E7";
   ctx.fillRect(0, 0, w, h);
 
@@ -322,48 +332,146 @@ export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = tr
   const worldTop = camera.centerY - halfH / zoom;
   const worldBottom = camera.centerY + halfH / zoom;
 
-  // Fine architectural dot grid when rich surface grain is enabled and zoomed in enough
-  const dotStep = !richSurfaceGrain ? 0 : zoom >= 0.45 ? 100 : zoom >= 0.12 ? 300 : zoom >= 0.04 ? 1200 : 0;
-  if (dotStep > 0 && dotStep * zoom >= 12) {
-    const startDotX = Math.floor(worldLeft / dotStep) * dotStep;
-    const startDotY = Math.floor(worldTop / dotStep) * dotStep;
+  const style = gridStyle || "square";
 
-    ctx.fillStyle = "rgba(35, 29, 25, 0.11)";
-    for (let wx = startDotX; wx <= worldRight; wx += dotStep) {
-      const sx = halfW + (wx - camera.centerX) * zoom;
-      for (let wy = startDotY; wy <= worldBottom; wy += dotStep) {
+  // Adaptive spacing so grid remains crisp and legible across zoom levels without crowding
+  const step = zoom >= 0.42 ? 100 : zoom >= 0.14 ? 300 : zoom >= 0.04 ? 1200 : 0;
+  const stepScreen = step * zoom;
+
+  if (style === "square") {
+    if (step > 0 && stepScreen >= 12) {
+      const startX = Math.floor(worldLeft / step) * step;
+      const startY = Math.floor(worldTop / step) * step;
+      const alpha = zoom >= 0.42 ? 0.155 : 0.13;
+
+      ctx.strokeStyle = `rgba(92, 78, 62, ${alpha})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let wx = startX; wx <= worldRight; wx += step) {
+        const sx = halfW + (wx - camera.centerX) * zoom;
+        ctx.moveTo(sx, 0);
+        ctx.lineTo(sx, h);
+      }
+      for (let wy = startY; wy <= worldBottom; wy += step) {
         const sy = halfH + (wy - camera.centerY) * zoom;
-        ctx.fillRect(sx - 1, sy - 1, 2, 2);
+        ctx.moveTo(0, sy);
+        ctx.lineTo(w, sy);
+      }
+      ctx.stroke();
+    }
+
+    // Subtle sector boundary lines (stride automatically when zoomed far out)
+    const sectorStride = Math.max(1, Math.ceil(64 / Math.max(0.0001, WALL_SECTOR_SIZE * zoom)));
+    const gridStep = WALL_SECTOR_SIZE * sectorStride;
+    const startSecX = Math.floor(worldLeft / gridStep) * gridStep;
+    const startSecY = Math.floor(worldTop / gridStep) * gridStep;
+
+    ctx.strokeStyle = "rgba(184, 74, 50, 0.19)";
+    ctx.lineWidth = 1.15;
+    ctx.beginPath();
+    for (let wx = startSecX; wx <= worldRight; wx += gridStep) {
+      const sx = halfW + (wx - camera.centerX) * zoom;
+      ctx.moveTo(sx, 0);
+      ctx.lineTo(sx, h);
+    }
+    for (let wy = startSecY; wy <= worldBottom; wy += gridStep) {
+      const sy = halfH + (wy - camera.centerY) * zoom;
+      ctx.moveTo(0, sy);
+      ctx.lineTo(w, sy);
+    }
+    ctx.stroke();
+  } else if (style === "dots") {
+    if (step > 0 && stepScreen >= 12) {
+      const startDotX = Math.floor(worldLeft / step) * step;
+      const startDotY = Math.floor(worldTop / step) * step;
+      const dotR = Math.max(1.2, Math.min(1.85, 1.35 * Math.sqrt(Math.max(0.5, zoom))));
+      const majorDotR = dotR * 1.45;
+      const countX = Math.ceil((worldRight - startDotX) / step);
+      const countY = Math.ceil((worldBottom - startDotY) / step);
+
+      if (countX <= 120 && countY <= 120) {
+        ctx.fillStyle = "rgba(74, 62, 50, 0.24)";
+        ctx.beginPath();
+        for (let wx = startDotX; wx <= worldRight; wx += step) {
+          const sx = halfW + (wx - camera.centerX) * zoom;
+          const isMajorX = wx % WALL_SECTOR_SIZE === 0;
+          for (let wy = startDotY; wy <= worldBottom; wy += step) {
+            if (isMajorX && wy % WALL_SECTOR_SIZE === 0) continue;
+            const sy = halfH + (wy - camera.centerY) * zoom;
+            ctx.moveTo(sx + dotR, sy);
+            ctx.arc(sx, sy, dotR, 0, Math.PI * 2);
+          }
+        }
+        ctx.fill();
+
+        // Subtle terracotta accent dots at major sector intersections
+        const startSecX = Math.floor(worldLeft / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE;
+        const startSecY = Math.floor(worldTop / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE;
+        ctx.fillStyle = "rgba(184, 74, 50, 0.34)";
+        ctx.beginPath();
+        for (let wx = startSecX; wx <= worldRight; wx += WALL_SECTOR_SIZE) {
+          const sx = halfW + (wx - camera.centerX) * zoom;
+          for (let wy = startSecY; wy <= worldBottom; wy += WALL_SECTOR_SIZE) {
+            const sy = halfH + (wy - camera.centerY) * zoom;
+            ctx.moveTo(sx + majorDotR, sy);
+            ctx.arc(sx, sy, majorDotR, 0, Math.PI * 2);
+          }
+        }
+        ctx.fill();
       }
     }
-  }
+  } else if (style === "triangles") {
+    if (step > 0 && stepScreen >= 12) {
+      const side = step;
+      const rowHeight = side * HALF_SQRT3;
+      const alpha = zoom >= 0.42 ? 0.155 : 0.13;
 
-  // Subtle sector boundary lines (stride automatically when zoomed far out so grid never crowds artwork)
-  const sectorStride = Math.max(1, Math.ceil(64 / Math.max(0.0001, WALL_SECTOR_SIZE * zoom)));
-  const gridStep = WALL_SECTOR_SIZE * sectorStride;
-  const startSecX = Math.floor(worldLeft / gridStep) * gridStep;
-  const startSecY = Math.floor(worldTop / gridStep) * gridStep;
+      ctx.strokeStyle = `rgba(92, 78, 62, ${alpha})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
 
-  ctx.strokeStyle = "rgba(184, 74, 50, 0.12)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let wx = startSecX; wx <= worldRight; wx += gridStep) {
-    const sx = halfW + (wx - camera.centerX) * zoom;
-    ctx.moveTo(sx, 0);
-    ctx.lineTo(sx, h);
+      // 1. Horizontal lines: y = k * rowHeight
+      const startRow = Math.floor(worldTop / rowHeight) * rowHeight;
+      for (let wy = startRow; wy <= worldBottom; wy += rowHeight) {
+        const sy = halfH + (wy - camera.centerY) * zoom;
+        ctx.moveTo(0, sy);
+        ctx.lineTo(w, sy);
+      }
+
+      // 2. +60 deg diagonals: x = n * side + y / sqrt(3)
+      const minN1 = Math.floor((worldLeft - worldBottom * INV_SQRT3) / side);
+      const maxN1 = Math.ceil((worldRight - worldTop * INV_SQRT3) / side);
+      if (maxN1 - minN1 <= 160) {
+        for (let n = minN1; n <= maxN1; n++) {
+          const xTop = n * side + worldTop * INV_SQRT3;
+          const xBot = n * side + worldBottom * INV_SQRT3;
+          ctx.moveTo(halfW + (xTop - camera.centerX) * zoom, 0);
+          ctx.lineTo(halfW + (xBot - camera.centerX) * zoom, h);
+        }
+      }
+
+      // 3. -60 deg diagonals: x = n * side - y / sqrt(3)
+      const minN2 = Math.floor((worldLeft + worldTop * INV_SQRT3) / side);
+      const maxN2 = Math.ceil((worldRight + worldBottom * INV_SQRT3) / side);
+      if (maxN2 - minN2 <= 160) {
+        for (let n = minN2; n <= maxN2; n++) {
+          const xTop = n * side - worldTop * INV_SQRT3;
+          const xBot = n * side - worldBottom * INV_SQRT3;
+          ctx.moveTo(halfW + (xTop - camera.centerX) * zoom, 0);
+          ctx.lineTo(halfW + (xBot - camera.centerX) * zoom, h);
+        }
+      }
+
+      ctx.stroke();
+    }
   }
-  for (let wy = startSecY; wy <= worldBottom; wy += gridStep) {
-    const sy = halfH + (wy - camera.centerY) * zoom;
-    ctx.moveTo(0, sy);
-    ctx.lineTo(w, sy);
-  }
-  ctx.stroke();
+  // style === "none": pure sunlit limestone surface with no grid lines or dots
 
   // Origin crosshair
   const ox = halfW + (0 - camera.centerX) * zoom;
   const oy = halfH + (0 - camera.centerY) * zoom;
   if (ox >= -20 && ox <= w + 20 && oy >= -20 && oy <= h + 20) {
-    ctx.strokeStyle = "rgba(184, 74, 50, 0.32)";
+    ctx.strokeStyle = "rgba(184, 74, 50, 0.36)";
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(ox - 12, oy);
