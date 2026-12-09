@@ -1,4 +1,4 @@
-import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=29";
+import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=31";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
 import {
   ALL_PIGMENTS,
@@ -36,7 +36,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=29";
+} from "./renderer.js?v=31";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -691,35 +691,129 @@ function lockIconSvg(size = 14) {
   return `<svg class="tool-chip-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
 }
 
+function isLightPigmentArgb(argb) {
+  const n = Number(argb) >>> 0;
+  const r = (n >>> 16) & 255;
+  const g = (n >>> 8) & 255;
+  const b = n & 255;
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.72;
+}
+
+function toolSwatchSvg(toolId, colorArgb, opacity = 1) {
+  const op = Math.max(0.42, Math.min(1, Number(opacity) || 1));
+  const c = (alpha = 1) => argbToRgba(colorArgb, op * alpha);
+  const lightPigment = isLightPigmentArgb(colorArgb);
+  const grooveLight = lightPigment ? "rgba(255, 255, 255, 0.34)" : "rgba(255, 253, 248, 0.9)";
+  const attrs = `viewBox="0 0 64 26" preserveAspectRatio="xMidYMid meet" fill="none" aria-hidden="true"`;
+
+  switch (toolId) {
+    case "stone_scratch":
+      // Crisp incised chisel scratch with sunlit limestone groove ridge + tiny stone chips
+      return `<svg ${attrs}>
+        <path d="M8 19 L21 12 L29 16 L43 8 L56 12" stroke="${grooveLight}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" transform="translate(0.9, 1.1)"/>
+        <path d="M8 19 L21 12 L29 16 L43 8 L56 12" stroke="${c(0.95)}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16 20 L25 15.5 M35 15 L47 10.5" stroke="${c(0.55)}" stroke-width="0.9" stroke-linecap="round"/>
+        <circle cx="24" cy="9" r="0.85" fill="${c(0.6)}"/>
+        <circle cx="48" cy="15.5" r="0.8" fill="${c(0.55)}"/>
+      </svg>`;
+    case "graphite_pencil":
+      // Fine architectural pencil curve with layered tooth + delicate cross-hatch strokes
+      return `<svg ${attrs}>
+        <path d="M8 17.5 C19 9.5, 31 19, 44 11 C49 8.5, 53 9, 57 10.5" stroke="${c(0.82)}" stroke-width="1.5" stroke-linecap="round"/>
+        <path d="M8.6 18.2 C19.5 10.4, 31.5 19.7, 44.5 11.7 C49.4 9.2, 53.3 9.6, 57 11.1" stroke="${c(0.36)}" stroke-width="1.05" stroke-linecap="round" stroke-dasharray="3.5 2"/>
+        <path d="M17 16 L20.5 11.5 M21.5 16.5 L25 12 M37 16 L40.5 11.5 M41.5 15 L44.5 10.5" stroke="${c(0.34)}" stroke-width="0.9" stroke-linecap="round"/>
+      </svg>`;
+    case "vine_charcoal":
+      // Soft powdery charcoal smudge wave with layered dry grain & dust speckles
+      return `<svg ${attrs}>
+        <path d="M9 17 C20 9, 34 20, 55 10" stroke="${c(0.34)}" stroke-width="8.5" stroke-linecap="round"/>
+        <path d="M10 16.5 C21 9.5, 34 19, 54 10.5" stroke="${c(0.58)}" stroke-width="4.8" stroke-linecap="round"/>
+        <path d="M11 16 C22 10.2, 34 18.5, 53 11" stroke="${c(0.45)}" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="2.2 2.4"/>
+        <circle cx="15" cy="9.5" r="1.2" fill="${c(0.48)}"/>
+        <circle cx="24" cy="19.5" r="1.35" fill="${c(0.42)}"/>
+        <circle cx="33" cy="9" r="1.05" fill="${c(0.44)}"/>
+        <circle cx="42" cy="19.5" r="1.2" fill="${c(0.46)}"/>
+        <circle cx="49" cy="7.5" r="1.1" fill="${c(0.38)}"/>
+        <circle cx="56" cy="15.5" r="1.0" fill="${c(0.4)}"/>
+      </svg>`;
+    case "felt_marker":
+      // Bold flat chisel-nib felt marker stroke with crisp square caps
+      return `<svg ${attrs}>
+        <path d="M10 17 L24 10 L39 16 L54 9.5" stroke="${c(0.92)}" stroke-width="6.4" stroke-linecap="square" stroke-linejoin="miter"/>
+      </svg>`;
+    case "sumi_brush":
+      // Expressive velocity-tapered calligraphy S-flourish with fine ink ends
+      return `<svg ${attrs}>
+        <path d="M7 18.5 C14 14.5, 22 6.5, 32 10.5 C40 13.8, 47 16, 57 9 C48 19, 38 19.5, 29 14.5 C21 10.5, 14 17.5, 7 18.5 Z" fill="${c(0.95)}"/>
+        <circle cx="55.5" cy="16.5" r="1.3" fill="${c(0.75)}"/>
+      </svg>`;
+    case "gouache_paint":
+      // Thick creamy impasto gouache sweep with soft sunlit highlight ridge
+      return `<svg ${attrs}>
+        <path d="M10 16.5 C21 8.5, 37 19.5, 54 11" stroke="${c(0.98)}" stroke-width="9.2" stroke-linecap="round"/>
+        <path d="M12.5 14.2 C22.5 7.4, 37.5 16.8, 52 9.4" stroke="rgba(255, 252, 245, 0.42)" stroke-width="2.4" stroke-linecap="round"/>
+      </svg>`;
+    case "spray_fine":
+      // Tight focused fine-cap aerosol line with fine mist edge dots
+      return `<svg ${attrs}>
+        <path d="M10 15.5 C24 10.5, 40 16.5, 54 11.5" stroke="${c(0.32)}" stroke-width="5.2" stroke-linecap="round"/>
+        <path d="M10 15.5 C24 10.5, 40 16.5, 54 11.5" stroke="${c(0.88)}" stroke-width="1.9" stroke-linecap="round"/>
+        <circle cx="17" cy="10.5" r="0.85" fill="${c(0.65)}"/>
+        <circle cx="29" cy="16.8" r="0.85" fill="${c(0.65)}"/>
+        <circle cx="41" cy="10.2" r="0.9" fill="${c(0.65)}"/>
+        <circle cx="49" cy="16.4" r="0.85" fill="${c(0.6)}"/>
+      </svg>`;
+    case "spray_mist":
+      // Wide airy translucent aerosol mist cloud
+      return `<svg ${attrs}>
+        <ellipse cx="32" cy="13" rx="22" ry="8.5" fill="${c(0.18)}"/>
+        <ellipse cx="32" cy="13" rx="14" ry="5.5" fill="${c(0.28)}"/>
+        <circle cx="14" cy="10" r="1.05" fill="${c(0.45)}"/>
+        <circle cx="19" cy="16.5" r="1.15" fill="${c(0.55)}"/>
+        <circle cx="24" cy="8.5" r="1.2" fill="${c(0.55)}"/>
+        <circle cx="30" cy="13.5" r="1.35" fill="${c(0.68)}"/>
+        <circle cx="36" cy="11" r="1.25" fill="${c(0.65)}"/>
+        <circle cx="42" cy="16.5" r="1.15" fill="${c(0.52)}"/>
+        <circle cx="47" cy="9.5" r="1.1" fill="${c(0.48)}"/>
+        <circle cx="52" cy="14.5" r="1.0" fill="${c(0.42)}"/>
+      </svg>`;
+    case "spray_fat":
+      // Heavy bold fat-cap graffiti flare with dense splatter halo & paint drip
+      return `<svg ${attrs}>
+        <path d="M13 13.5 C25 9.5, 39 16, 51 11.5" stroke="${c(0.26)}" stroke-width="14" stroke-linecap="round"/>
+        <path d="M14 13.5 C25 10, 39 15.5, 50 11.8" stroke="${c(0.74)}" stroke-width="7.5" stroke-linecap="round"/>
+        <path d="M36 16.5 L36 22.2" stroke="${c(0.84)}" stroke-width="2.1" stroke-linecap="round"/>
+        <circle cx="10.5" cy="9" r="1.25" fill="${c(0.65)}"/>
+        <circle cx="21" cy="20" r="1.35" fill="${c(0.62)}"/>
+        <circle cx="44" cy="6.5" r="1.3" fill="${c(0.62)}"/>
+        <circle cx="54.5" cy="16.5" r="1.3" fill="${c(0.65)}"/>
+      </svg>`;
+    default:
+      return `<svg ${attrs}><path d="M10 16 C22 9, 42 17, 54 10" stroke="${c(0.9)}" stroke-width="2.5" stroke-linecap="round"/></svg>`;
+  }
+}
+
 function toolIconSvg(toolId, size = 15) {
   const attrs = `class="tool-chip-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"`;
   switch (toolId) {
     case "stone_scratch":
-      // Carving / etching knife with handle, bolster, and sharp curved blade
       return `<svg ${attrs}><path d="M19.8 4.2a2 2 0 0 0-2.8 0L11.8 9.4l2.8 2.8 5.2-5.2a2 2 0 0 0 0-2.8z"/><path d="M11.8 9.4L3 19.6c4.4.1 8.5-1.7 11.6-7.4"/></svg>`;
     case "graphite_pencil":
-      // Classic wooden pencil
       return `<svg ${attrs}><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/><path d="M14 6l4 4"/></svg>`;
     case "vine_charcoal":
-      // Organic tilted charcoal stick with soft charcoal dust dots
       return `<svg ${attrs}><path d="M15.8 3.2l5 5-9.6 9.6-5-5 9.6-9.6z"/><path d="M6.2 12.8l-2 5.4 5.4-2"/><circle cx="17.5" cy="18.5" r="1" fill="currentColor" stroke="none"/><circle cx="20" cy="16" r="0.85" fill="currentColor" stroke="none"/></svg>`;
     case "felt_marker":
-      // Broad chisel-tip felt marker
       return `<svg ${attrs}><path d="M14.5 3.5l6 6-8.5 8.5-5.5.5.5-5.5 7.5-9.5z"/><path d="M12 6.5l5.5 5.5"/><path d="M5 19.5l3-3"/></svg>`;
     case "sumi_brush":
-      // Calligraphy sumi ink brush with flowing tapered bristle tip
       return `<svg ${attrs}><path d="M19.5 3.5c.8.8.8 2 0 2.8l-6.8 6.8-2.8-2.8 6.8-6.8c.8-.8 2-.8 2.8 0z"/><path d="M9.9 10.3c-2.2.4-3.7 1.9-4.1 4.1-.3 1.7-1.2 2.8-2.3 3.4 2.3.9 5.5.7 7.3-1.1 1.4-1.4 1.6-3.3 1.1-4.8z"/></svg>`;
     case "gouache_paint":
-      // Wide flat painter's brush with ferrule & bristles
       return `<svg ${attrs}><path d="M16 3l5 5-5.5 5.5-5-5L16 3z"/><path d="M10.5 8.5l5 5"/><path d="M10.5 8.5L5.2 13.8a3.2 3.2 0 0 0 0 4.5l.5.5a3.2 3.2 0 0 0 4.5 0l5.3-5.3"/><path d="M7.5 16.5l2-2"/></svg>`;
     case "spray_fine":
-      // Precision fine-cap spray can with tight focused jet
       return `<svg ${attrs}><rect x="5" y="10" width="9" height="11" rx="1.8"/><path d="M7.5 10V7.5h4V10"/><path d="M9.5 7.5V5.5"/><path d="M14.5 6.5h4.5"/><circle cx="20.5" cy="6.5" r="0.9" fill="currentColor" stroke="none"/></svg>`;
     case "spray_mist":
-      // Soft mist spray can with airy wide cloud dots
       return `<svg ${attrs}><rect x="4.5" y="10" width="9" height="11" rx="1.8"/><path d="M7 10V7.5h4V10"/><path d="M9 7.5V5.5"/><circle cx="15.5" cy="6.5" r="0.9" fill="currentColor" stroke="none"/><circle cx="18.2" cy="4.8" r="0.95" fill="currentColor" stroke="none"/><circle cx="18.5" cy="8.2" r="0.95" fill="currentColor" stroke="none"/><circle cx="21" cy="6.5" r="0.85" fill="currentColor" stroke="none"/></svg>`;
     case "spray_fat":
-      // Fat-cap spray can with wide bold fan mist
       return `<svg ${attrs}><rect x="4" y="10" width="9.5" height="11" rx="1.8"/><path d="M6.5 10V7.5h4.5V10"/><path d="M8.75 7.5V5.5"/><path d="M14.5 6.5l5.5-2.5"/><path d="M14.5 6.5h6"/><path d="M14.5 6.5l5.5 2.5"/></svg>`;
     default:
       return `<svg ${attrs}><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`;
@@ -2560,8 +2654,11 @@ function renderHUD() {
   elDock.classList.toggle("hidden", state.wallGazer);
   elPigmentDrawer.classList.toggle("hidden", state.wallGazer || !state.showPigments);
   elPigmentToggle.classList.toggle("open", state.showPigments);
+  const swatchBgClass = isLightPigmentArgb(state.selectedColor) ? "dark-bg" : "light-bg";
   if (elActiveToolIcon) {
-    elActiveToolIcon.innerHTML = toolIconSvg(state.selectedTool.id, 15);
+    elActiveToolIcon.classList.toggle("dark-bg", swatchBgClass === "dark-bg");
+    elActiveToolIcon.classList.toggle("light-bg", swatchBgClass === "light-bg");
+    elActiveToolIcon.innerHTML = toolSwatchSvg(state.selectedTool.id, state.selectedColor, state.strokeOpacity);
   }
   if (elActiveToolLabel) {
     elActiveToolLabel.textContent = state.selectedTool.shortName;
@@ -2658,8 +2755,13 @@ function renderHUD() {
   elToolRow.innerHTML = toolsToShow.map((tool) => {
     const unlocked = isToolUnlocked(tool, profile.totalStrokes, profile.activeDays);
     const selected = state.selectedTool.id === tool.id;
-    return `<button class="tool-chip ${selected ? "selected" : ""} ${unlocked ? "" : "locked"}" data-tool="${tool.id}">
-      ${unlocked ? toolIconSvg(tool.id, 15) : lockIconSvg(14)}<span>${escapeHtml(tool.shortName)}</span>
+    const ariaLabel = unlocked ? tool.displayName : `${tool.displayName} (locked)`;
+    return `<button class="tool-chip ${selected ? "selected" : ""} ${unlocked ? "" : "locked"}" data-tool="${tool.id}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${selected ? "true" : "false"}" title="${escapeHtml(ariaLabel)}">
+      <span class="tool-swatch-card ${swatchBgClass}" aria-hidden="true">
+        ${toolSwatchSvg(tool.id, state.selectedColor, state.strokeOpacity)}
+        ${unlocked ? "" : `<span class="tool-swatch-lock">${lockIconSvg(10)}</span>`}
+      </span>
+      <span class="tool-chip-label">${escapeHtml(tool.shortName)}</span>
     </button>`;
   }).join("");
   elToolRow.querySelectorAll(".tool-chip").forEach((btn) => {
@@ -5047,7 +5149,7 @@ function dismissNavTip() {
 document.getElementById("btn-nav-tip-pan").onclick = () => {
   dismissNavTip();
   state.mode = "select";
-  showNotice("Select mode — tap any drawing to inspect, admire, or hide.");
+  showNotice("Select mode — click a drawing or drag a box to select an area.");
   renderCanvas();
   renderHUD();
 };
@@ -5145,6 +5247,16 @@ if (elOpacitySlider && elOpacityLabel) {
     state.strokeOpacity = Math.max(0.15, Math.min(1, Number(e.target.value)));
     elOpacityLabel.textContent = `OPACITY ${Math.round(state.strokeOpacity * 100)}%`;
     elPigmentDot.style.background = argbToRgba(state.selectedColor, state.strokeOpacity);
+    if (elActiveToolIcon) {
+      elActiveToolIcon.innerHTML = toolSwatchSvg(state.selectedTool.id, state.selectedColor, state.strokeOpacity);
+    }
+    elToolRow.querySelectorAll(".tool-chip").forEach((btn) => {
+      const card = btn.querySelector(".tool-swatch-card");
+      const oldSvg = card?.querySelector("svg:not(.tool-chip-icon)");
+      if (card && oldSvg) {
+        oldSvg.outerHTML = toolSwatchSvg(btn.dataset.tool, state.selectedColor, state.strokeOpacity);
+      }
+    });
   };
 }
 function setInteractionMode(nextMode, announce = true) {
@@ -5160,6 +5272,8 @@ function setInteractionMode(nextMode, announce = true) {
   if (state.mode === "draw") {
     state.inspectedArtist = null;
     state.inspectedStroke = null;
+    state.selectedArea = null;
+    state.selectionBox = null;
   }
   if (changed && announce) {
     if (resolved === "pan") {
@@ -5167,7 +5281,7 @@ function setInteractionMode(nextMode, announce = true) {
       showNotice("Pan mode — drag freely to explore without selecting strokes.");
     } else if (resolved === "select") {
       dismissNavTip();
-      showNotice("Select mode — tap any drawing to inspect, admire, or hide.");
+      showNotice("Select mode — click a drawing or drag a box to select an area.");
     } else if (resolved === "zoom") {
       showNotice("Zoom Box — drag a rectangle to zoom right into a spot.");
     } else if (resolved === "draw") {

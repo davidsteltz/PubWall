@@ -83,6 +83,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -120,6 +122,7 @@ import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
 import com.example.ui.canvas.SelectedAreaInspectorCard
 import com.example.ui.canvas.SelectedWallArea
+import com.example.ui.canvas.ToolTextureSwatch
 import com.example.ui.canvas.WallGridStyle
 import com.example.ui.canvas.WallMinimap
 import com.example.ui.components.ServerQuotaBanner
@@ -1894,11 +1897,13 @@ fun GuestWallScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = toolIcon(selectedTool),
-                                    contentDescription = selectedTool.displayName,
-                                    tint = LimestonePaperLight,
-                                    modifier = Modifier.size(16.dp)
+                                ToolTextureSwatch(
+                                    tool = selectedTool,
+                                    colorArgb = selectedColorArgb,
+                                    opacity = strokeOpacity,
+                                    modifier = Modifier
+                                        .size(width = 28.dp, height = 18.dp)
+                                        .semantics { contentDescription = selectedTool.displayName }
                                 )
                                 if (isWideScreen) {
                                     Text(

@@ -54,7 +54,6 @@ import com.example.data.DrawingTool
 import com.example.data.StencilMask
 import com.example.data.StencilShape
 import com.example.data.StrokeBlendMode
-import com.example.ui.sheets.toolIcon
 import com.example.ui.theme.CharcoalPanel
 import com.example.ui.theme.CharcoalPanelElevated
 import com.example.ui.theme.EspressoInk
@@ -199,66 +198,15 @@ fun PigmentCraftDrawer(
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = if (streetKitUnlocked && showingStreetTab) OchreGold else LimestonePaperLight.copy(alpha = 0.72f)
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    toolsToShow.forEach { tool ->
-                        val unlocked = tool.isUnlocked(totalStrokes, activeDays)
-                        val selected = selectedTool == tool
-                        Surface(
-                            onClick = { onSelectTool(tool) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = when {
-                                selected -> TerracottaPrimary
-                                unlocked -> CharcoalPanelElevated
-                                else -> CharcoalPanelElevated.copy(alpha = 0.45f)
-                            },
-                            border = BorderStroke(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = when {
-                                    selected -> OchreGold
-                                    unlocked -> LimestonePaperLight.copy(alpha = 0.14f)
-                                    else -> LimestonePaperLight.copy(alpha = 0.08f)
-                                }
-                            ),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("tool_chip_${tool.id}")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (unlocked) toolIcon(tool) else Icons.Filled.Lock,
-                                    contentDescription = tool.displayName,
-                                    tint = when {
-                                        selected -> LimestonePaperLight
-                                        unlocked -> LimestonePaperLight.copy(alpha = 0.9f)
-                                        else -> LimestonePaperLight.copy(alpha = 0.45f)
-                                    },
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = tool.shortName,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    ),
-                                    color = when {
-                                        selected -> LimestonePaperLight
-                                        unlocked -> LimestonePaperLight.copy(alpha = 0.92f)
-                                        else -> LimestonePaperLight.copy(alpha = 0.5f)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
+                ToolTextureGrid(
+                    tools = toolsToShow,
+                    selectedTool = selectedTool,
+                    selectedColorArgb = selectedColorArgb,
+                    strokeOpacity = strokeOpacity,
+                    totalStrokes = totalStrokes,
+                    activeDays = activeDays,
+                    onSelectTool = onSelectTool
+                )
 
                 // Stencils Row (only shown in Street Kit tab once unlocked at 1,000 strokes)
                 if (streetKitUnlocked && showingStreetTab && onSelectStencilShape != null) {

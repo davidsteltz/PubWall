@@ -6,7 +6,7 @@ import {
   formatPublicArtistName,
   maskRawGoogleNameIfUnchanged,
   sanitizeCustomArtistName
-} from "./renderer.js";
+} from "./renderer.js?v=31";
 
 const FB_VERSION = "11.1.0";
 export const BOOTSTRAP_ADMIN_EMAIL = "davidsteltz@gmail.com";

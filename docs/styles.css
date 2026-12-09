@@ -981,10 +981,28 @@ html, body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 15px;
-  height: 15px;
+  width: 24px;
+  height: 16px;
+  border-radius: 5px;
+  overflow: hidden;
   flex-shrink: 0;
-  opacity: 0.94;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.active-tool-icon.light-bg {
+  background: var(--limestone-paper);
+  border-color: rgba(35, 29, 25, 0.24);
+}
+
+.active-tool-icon.dark-bg {
+  background: #231D19;
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.active-tool-icon svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 @media (max-width: 460px) {
@@ -1002,39 +1020,102 @@ html, body {
 }
 
 .tool-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
 }
 
-.tool-row::-webkit-scrollbar { display: none; }
-
 .tool-chip {
-  border: none;
+  position: relative;
+  border: 1px solid rgba(255, 255, 255, 0.12);
   background: var(--charcoal-elevated);
   color: var(--limestone-paper);
-  border-radius: 14px;
-  padding: 9px 12px;
+  border-radius: 13px;
+  padding: 5px 5px 6px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 11.5px;
   font-weight: 600;
-  line-height: 1;
-  display: inline-flex;
+  line-height: 1.15;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 5px;
   cursor: pointer;
-  flex-shrink: 0;
+  min-width: 0;
+  transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.tool-chip:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+}
+
+.tool-chip:active {
+  transform: scale(0.97);
 }
 
 .tool-chip.selected {
   background: var(--limestone-paper);
   color: var(--espresso);
+  border-color: var(--ochre);
+  box-shadow: 0 0 0 1px var(--ochre);
 }
 
 .tool-chip.locked {
-  opacity: 0.45;
+  opacity: 0.68;
+}
+
+.tool-swatch-card {
+  position: relative;
+  width: 100%;
+  height: 26px;
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(35, 29, 25, 0.16);
+}
+
+.tool-swatch-card.light-bg {
+  background: linear-gradient(180deg, #F8F4EB 0%, #EFE8D9 100%);
+}
+
+.tool-swatch-card.dark-bg {
+  background: linear-gradient(180deg, #2D2622 0%, #201B18 100%);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.tool-swatch-card svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.tool-chip.locked .tool-swatch-card svg {
+  opacity: 0.42;
+}
+
+.tool-swatch-lock {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: rgba(35, 29, 25, 0.84);
+  color: var(--ochre);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tool-chip-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: 0.01em;
 }
 
 .tool-chip-icon {
