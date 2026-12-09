@@ -1,5 +1,5 @@
-import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=22";
-import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=22";
+import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=23";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=23";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -28,7 +28,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=22";
+} from "./renderer.js?v=23";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -634,6 +634,10 @@ const elStudioBtn = document.getElementById("btn-studio");
 const elQuotaBtn = document.getElementById("btn-quota");
 const elQuotaLabel = document.getElementById("quota-label");
 const elUndoBtn = document.getElementById("btn-undo");
+const IS_MAC_PLATFORM = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+if (elUndoBtn) {
+  elUndoBtn.title = IS_MAC_PLATFORM ? "Undo last stroke (⌘Z)" : "Undo last stroke (Ctrl+Z)";
+}
 const elGazerBtn = document.getElementById("btn-gazer");
 const elSignInBtn = document.getElementById("btn-signin");
 const elServerQuotaBar = document.getElementById("server-quota-bar");
@@ -1225,41 +1229,48 @@ async function finishDraftStroke() {
   renderHUD();
 }
 
+let undoInFlight = false;
 async function undoLastStroke() {
-  const bucket = currentHourBucket();
-  if (state.user && state.cloudProfile) {
-    const myLatest = [...state.mergedCloudStrokes].reverse().find((s) => s.userId === state.user.uid);
-    if (!myLatest) return;
-    try {
-      await cloud.undoStroke(state.user.uid, state.cloudProfile, myLatest.id, bucket);
-      state.deletedCloudStrokeIds.add(myLatest.id);
-      for (const [k, list] of state.sectorCache.entries()) {
-        if (list.some((s) => s.id === myLatest.id)) {
-          state.sectorCache.set(k, list.filter((s) => s.id !== myLatest.id));
+  if (undoInFlight) return;
+  undoInFlight = true;
+  try {
+    const bucket = currentHourBucket();
+    if (state.user && state.cloudProfile) {
+      const myLatest = [...state.mergedCloudStrokes].reverse().find((s) => s.userId === state.user.uid);
+      if (!myLatest) return;
+      try {
+        await cloud.undoStroke(state.user.uid, state.cloudProfile, myLatest.id, bucket);
+        state.deletedCloudStrokeIds.add(myLatest.id);
+        for (const [k, list] of state.sectorCache.entries()) {
+          if (list.some((s) => s.id === myLatest.id)) {
+            state.sectorCache.set(k, list.filter((s) => s.id !== myLatest.id));
+          }
         }
+        state.activeSectorStrokes = state.activeSectorStrokes.filter((s) => s.id !== myLatest.id);
+        if (!perfSettings().liveWallStream) {
+          state.cloudStrokes = state.cloudStrokes.filter((s) => s.id !== myLatest.id);
+        }
+        rebuildMergedCloudStrokes();
+        showNotice("Undid last stroke and refunded quota.");
+      } catch (err) {
+        showNotice(err?.message || "Could not undo stroke.");
       }
-      state.activeSectorStrokes = state.activeSectorStrokes.filter((s) => s.id !== myLatest.id);
-      if (!perfSettings().liveWallStream) {
-        state.cloudStrokes = state.cloudStrokes.filter((s) => s.id !== myLatest.id);
+    } else {
+      if (!localStore.strokes.length) return;
+      const removed = localStore.strokes.pop();
+      localStore.profile.totalStrokes = Math.max(0, localStore.profile.totalStrokes - 1);
+      if (localStore.profile.hourBucket === bucket) {
+        localStore.profile.strokesThisHour = Math.max(0, localStore.profile.strokesThisHour - 1);
       }
-      rebuildMergedCloudStrokes();
+      localStore.publishedIds = localStore.publishedIds.filter((id) => id !== removed.id);
+      saveLocalStore(localStore);
       showNotice("Undid last stroke and refunded quota.");
-    } catch (err) {
-      showNotice(err?.message || "Could not undo stroke.");
     }
-  } else {
-    if (!localStore.strokes.length) return;
-    const removed = localStore.strokes.pop();
-    localStore.profile.totalStrokes = Math.max(0, localStore.profile.totalStrokes - 1);
-    if (localStore.profile.hourBucket === bucket) {
-      localStore.profile.strokesThisHour = Math.max(0, localStore.profile.strokesThisHour - 1);
-    }
-    localStore.publishedIds = localStore.publishedIds.filter((id) => id !== removed.id);
-    saveLocalStore(localStore);
-    showNotice("Undid last stroke and refunded quota.");
+    renderCanvas();
+    renderHUD();
+  } finally {
+    undoInFlight = false;
   }
-  renderCanvas();
-  renderHUD();
 }
 
 // --- Pointer / Pen / Multi-Touch / Wheel Canvas Gestures ---
@@ -4423,8 +4434,14 @@ let spaceReturnMode = null;
 
 function isTypingTarget(el) {
   if (!el) return false;
+  if (el.isContentEditable) return true;
   const tag = el.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "INPUT") {
+    const type = (el.type || "text").toLowerCase();
+    return type !== "range" && type !== "checkbox" && type !== "radio" && type !== "button" && type !== "submit" && type !== "color";
+  }
+  return false;
 }
 
 window.addEventListener("resize", () => {
@@ -4453,10 +4470,13 @@ window.addEventListener("keydown", (e) => {
 
   if (state.activeModal || isTypingTarget(e.target)) return;
 
-  // Ctrl/Cmd + Z -> Undo last stroke
-  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
+  // Cmd+Z (Mac) or Ctrl+Z (Windows/Linux) -> Undo last stroke
+  const undoKey = e.key.toLowerCase() === "z" || e.code === "KeyZ";
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && undoKey) {
     e.preventDefault();
-    if (!state.wallGazer) undoLastStroke();
+    if (!e.repeat && !state.wallGazer) {
+      undoLastStroke();
+    }
     return;
   }
 
@@ -4475,7 +4495,17 @@ window.addEventListener("keydown", (e) => {
 
   if (e.repeat) return;
   const k = e.key.toLowerCase();
-  if (k === "d") {
+  if (k === "b" || e.code === "KeyB") {
+    e.preventDefault();
+    if (state.wallGazer) {
+      state.wallGazer = false;
+      state.mode = "draw";
+      state.showPigments = true;
+    } else {
+      state.showPigments = !state.showPigments;
+    }
+    renderHUD();
+  } else if (k === "d") {
     e.preventDefault();
     spaceReturnMode = null;
     setInteractionMode("draw", false);

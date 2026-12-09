@@ -65,10 +65,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -328,13 +332,37 @@ fun WallScreen(
         showDeleteAccountDialog || directReportTarget != null || directBlockTarget != null ||
         !uiState.profile.guidelinesAccepted
 
+    val rootFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(anyOverlayOpen) {
+        if (!anyOverlayOpen) {
+            runCatching { rootFocusRequester.requestFocus() }
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .focusRequester(rootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
                 if (anyOverlayOpen) return@onPreviewKeyEvent false
                 when (event.key) {
+                    Key.Escape -> if (event.type == KeyEventType.KeyDown) {
+                        when {
+                            showPigmentDrawer -> {
+                                showPigmentDrawer = false
+                                true
+                            }
+                            inspectedArtist != null || inspectedStroke != null -> {
+                                inspectedArtist = null
+                                inspectedStroke = null
+                                inspectedStrokeTool = null
+                                inspectedIsSelf = false
+                                true
+                            }
+                            else -> false
+                        }
+                    } else false
                     Key.Spacebar -> {
                         if (event.type == KeyEventType.KeyDown) {
                             if (!uiState.wallGazerMode && spaceReturnMode == null && uiState.interactionMode != InteractionMode.PAN) {
@@ -350,24 +378,34 @@ fun WallScreen(
                             true
                         } else false
                     }
-                    Key.D -> if (event.type == KeyEventType.KeyDown) {
+                    Key.B -> if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
+                        if (uiState.wallGazerMode) {
+                            viewModel.setWallGazerMode(false)
+                            viewModel.selectMode(InteractionMode.DRAW)
+                            showPigmentDrawer = true
+                        } else {
+                            showPigmentDrawer = !showPigmentDrawer
+                        }
+                        true
+                    } else false
+                    Key.D -> if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
                         if (uiState.wallGazerMode) viewModel.setWallGazerMode(false)
                         viewModel.selectMode(InteractionMode.DRAW)
                         true
                     } else false
-                    Key.H -> if (event.type == KeyEventType.KeyDown) {
+                    Key.H -> if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
                         viewModel.selectMode(InteractionMode.PAN)
                         true
                     } else false
-                    Key.S, Key.V -> if (event.type == KeyEventType.KeyDown) {
+                    Key.S, Key.V -> if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
                         if (uiState.wallGazerMode) viewModel.setWallGazerMode(false)
                         viewModel.selectMode(InteractionMode.SELECT)
                         true
                     } else false
                     Key.Z -> if (event.type == KeyEventType.KeyDown) {
-                        if (event.isCtrlPressed || event.isMetaPressed) {
-                            if (uiState.canUndo) viewModel.undoLastStroke()
-                        } else {
+                        if ((event.isCtrlPressed || event.isMetaPressed) && !event.isShiftPressed && !event.isAltPressed) {
+                            if (!uiState.wallGazerMode && uiState.canUndo) viewModel.undoLastStroke()
+                        } else if (!event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
                             val next = if (uiState.interactionMode == InteractionMode.ZOOM_REGION) {
                                 if (uiState.wallGazerMode) InteractionMode.PAN else InteractionMode.DRAW
                             } else {
@@ -377,7 +415,7 @@ fun WallScreen(
                         }
                         true
                     } else false
-                    Key.G -> if (event.type == KeyEventType.KeyDown) {
+                    Key.G -> if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
                         showPigmentDrawer = false
                         viewModel.toggleWallGazerMode()
                         true
