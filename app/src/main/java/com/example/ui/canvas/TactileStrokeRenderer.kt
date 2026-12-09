@@ -3,6 +3,7 @@ package com.example.ui.canvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -10,23 +11,31 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
+import com.example.data.StencilMask
+import com.example.data.StencilShape
 import com.example.data.StrokeBlendMode
 import com.example.data.StrokePoint
 import com.example.data.WALL_SECTOR_SIZE
 import com.example.data.WallStroke
+import com.example.ui.theme.EspressoInk
 import com.example.ui.theme.LimestoneCanvas
 import com.example.ui.theme.LimestoneGridMajor
 import com.example.ui.theme.LimestoneGridMinor
 import com.example.ui.theme.LimestonePaperLight
+import com.example.ui.theme.OchreGold
 import com.example.ui.theme.TerracottaPrimary
 import com.example.viewmodel.CameraState
+import kotlin.math.PI
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 enum class WallGridStyle(val id: String, val displayName: String) {
@@ -313,17 +322,31 @@ object TactileStrokeRenderer {
         }
         if (screenPts.size < 2) return
 
-        drawTactilePath(
-            points = screenPts,
-            tool = stroke.tool,
-            color = AtelierPalette.colorFromArgb(stroke.colorArgb),
-            screenWidth = (stroke.strokeWidth.toFloat() * zoom).coerceAtLeast(1.1f),
-            opacity = stroke.opacity.toFloat().coerceIn(0.1f, 1f),
-            seed = stroke.seed,
-            zoom = zoom,
-            blendMode = stroke.strokeBlendMode,
-            richDetail = richSurfaceGrain && zoom >= 0.32f
-        )
+        val drawBody: DrawScope.() -> Unit = {
+            drawTactilePath(
+                points = screenPts,
+                tool = stroke.tool,
+                color = AtelierPalette.colorFromArgb(stroke.colorArgb),
+                screenWidth = (stroke.strokeWidth.toFloat() * zoom).coerceAtLeast(1.1f),
+                opacity = stroke.opacity.toFloat().coerceIn(0.1f, 1f),
+                seed = stroke.seed,
+                zoom = zoom,
+                blendMode = stroke.strokeBlendMode,
+                richDetail = richSurfaceGrain && zoom >= 0.32f
+            )
+        }
+        val stencil = stroke.stencil
+        if (stencil != null) {
+            val clip = buildStencilScreenPath(stencil, camera, halfW, halfH)
+            clipPath(
+                path = clip,
+                clipOp = if (stencil.invert) ClipOp.Difference else ClipOp.Intersect
+            ) {
+                drawBody()
+            }
+        } else {
+            drawBody()
+        }
     }
 
     fun DrawScope.drawDraftStroke(
@@ -335,7 +358,8 @@ object TactileStrokeRenderer {
         seed: Long,
         camera: CameraState,
         blendMode: StrokeBlendMode = StrokeBlendMode.NORMAL,
-        richSurfaceGrain: Boolean = true
+        richSurfaceGrain: Boolean = true,
+        stencil: StencilMask? = null
     ) {
         if (worldPoints.isEmpty()) return
         val halfW = size.width * 0.5f
@@ -356,16 +380,258 @@ object TactileStrokeRenderer {
             screenPts.add(Offset(p.x + 1.2f, p.y + 0.6f))
         }
 
-        drawTactilePath(
-            points = screenPts,
-            tool = tool,
-            color = AtelierPalette.colorFromArgb(colorArgb),
-            screenWidth = (worldWidth * zoom).coerceAtLeast(1.1f),
-            opacity = opacity.coerceIn(0.1f, 1f),
-            seed = seed,
-            zoom = zoom,
-            blendMode = blendMode,
-            richDetail = richSurfaceGrain
+        val drawBody: DrawScope.() -> Unit = {
+            drawTactilePath(
+                points = screenPts,
+                tool = tool,
+                color = AtelierPalette.colorFromArgb(colorArgb),
+                screenWidth = (worldWidth * zoom).coerceAtLeast(1.1f),
+                opacity = opacity.coerceIn(0.1f, 1f),
+                seed = seed,
+                zoom = zoom,
+                blendMode = blendMode,
+                richDetail = richSurfaceGrain
+            )
+        }
+        if (stencil != null) {
+            val clip = buildStencilScreenPath(stencil, camera, halfW, halfH)
+            clipPath(
+                path = clip,
+                clipOp = if (stencil.invert) ClipOp.Difference else ClipOp.Intersect
+            ) {
+                drawBody()
+            }
+        } else {
+            drawBody()
+        }
+    }
+
+    data class StencilScreenHandles(
+        val center: Offset,
+        val screenRadius: Float,
+        val cardHalf: Float,
+        val moveHandle: Offset,
+        val rotateHandle: Offset,
+        val resizeHandle: Offset
+    )
+
+    fun computeStencilScreenHandles(
+        stencil: StencilMask,
+        camera: CameraState,
+        halfW: Float,
+        halfH: Float
+    ): StencilScreenHandles {
+        val zoom = camera.zoom
+        val scx = (stencil.cx.toFloat() - camera.centerX) * zoom + halfW
+        val scy = (stencil.cy.toFloat() - camera.centerY) * zoom + halfH
+        val r = (stencil.size.toFloat() * zoom).coerceAtLeast(12f)
+        val cardHalf = max(r * 1.42f, r + 30f)
+        val rad = Math.toRadians(stencil.rotation)
+        val cosR = cos(rad).toFloat()
+        val sinR = sin(rad).toFloat()
+        fun localToScreen(lx: Float, ly: Float): Offset = Offset(
+            scx + lx * cosR - ly * sinR,
+            scy + lx * sinR + ly * cosR
+        )
+        return StencilScreenHandles(
+            center = Offset(scx, scy),
+            screenRadius = r,
+            cardHalf = cardHalf,
+            moveHandle = localToScreen(-cardHalf, -cardHalf),
+            rotateHandle = localToScreen(0f, -cardHalf - 34f),
+            resizeHandle = localToScreen(cardHalf, cardHalf)
+        )
+    }
+
+    fun buildStencilScreenPath(
+        stencil: StencilMask,
+        camera: CameraState,
+        halfW: Float,
+        halfH: Float
+    ): Path {
+        val zoom = camera.zoom
+        val scx = (stencil.cx.toFloat() - camera.centerX) * zoom + halfW
+        val scy = (stencil.cy.toFloat() - camera.centerY) * zoom + halfH
+        val r = (stencil.size.toFloat() * zoom).coerceAtLeast(4f)
+        val rad = Math.toRadians(stencil.rotation)
+        val cosR = cos(rad).toFloat()
+        val sinR = sin(rad).toFloat()
+        fun pt(lx: Float, ly: Float): Offset = Offset(
+            scx + lx * cosR - ly * sinR,
+            scy + lx * sinR + ly * cosR
+        )
+        val path = Path()
+        when (stencil.stencilShape) {
+            StencilShape.CIRCLE -> {
+                val segs = 48
+                for (i in 0 until segs) {
+                    val a = (2.0 * PI * i) / segs
+                    val p = pt((cos(a) * r).toFloat(), (sin(a) * r).toFloat())
+                    if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+                }
+                path.close()
+            }
+            StencilShape.SQUARE -> {
+                val s = r * 0.86f
+                val corners = arrayOf(
+                    pt(-s, -s), pt(s, -s), pt(s, s), pt(-s, s)
+                )
+                path.moveTo(corners[0].x, corners[0].y)
+                for (i in 1 until corners.size) path.lineTo(corners[i].x, corners[i].y)
+                path.close()
+            }
+            StencilShape.TRIANGLE -> {
+                val tr = r * 1.12f
+                val v0 = pt(0f, -tr)
+                val v1 = pt(tr * 0.8660254f, tr * 0.5f)
+                val v2 = pt(-tr * 0.8660254f, tr * 0.5f)
+                path.moveTo(v0.x, v0.y)
+                path.lineTo(v1.x, v1.y)
+                path.lineTo(v2.x, v2.y)
+                path.close()
+            }
+            StencilShape.DIAMOND -> {
+                val v0 = pt(0f, -r * 1.06f)
+                val v1 = pt(r * 0.74f, 0f)
+                val v2 = pt(0f, r * 1.06f)
+                val v3 = pt(-r * 0.74f, 0f)
+                path.moveTo(v0.x, v0.y)
+                path.lineTo(v1.x, v1.y)
+                path.lineTo(v2.x, v2.y)
+                path.lineTo(v3.x, v3.y)
+                path.close()
+            }
+            StencilShape.ARCH -> {
+                val w = r * 0.78f
+                val domeCy = -r * 0.16f
+                val bottomY = r * 0.90f
+                val bl = pt(-w, bottomY)
+                path.moveTo(bl.x, bl.y)
+                val arcSteps = 24
+                for (i in 0..arcSteps) {
+                    val a = PI + (PI * i) / arcSteps
+                    val p = pt((cos(a) * w).toFloat(), domeCy + (sin(a) * w).toFloat())
+                    path.lineTo(p.x, p.y)
+                }
+                val br = pt(w, bottomY)
+                path.lineTo(br.x, br.y)
+                path.close()
+            }
+            StencilShape.STAR -> {
+                val inner = r * 0.42f
+                for (i in 0 until 10) {
+                    val a = -PI * 0.5 + (PI * i) / 5.0
+                    val radI = if (i % 2 == 0) r else inner
+                    val p = pt((cos(a) * radI).toFloat(), (sin(a) * radI).toFloat())
+                    if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+                }
+                path.close()
+            }
+        }
+        return path
+    }
+
+    fun DrawScope.drawActiveStencilOverlay(
+        stencil: StencilMask,
+        camera: CameraState
+    ) {
+        val halfW = size.width * 0.5f
+        val halfH = size.height * 0.5f
+        val handles = computeStencilScreenHandles(stencil, camera, halfW, halfH)
+        val cutoutPath = buildStencilScreenPath(stencil, camera, halfW, halfH)
+
+        val rad = Math.toRadians(stencil.rotation)
+        val cosR = cos(rad).toFloat()
+        val sinR = sin(rad).toFloat()
+        val ch = handles.cardHalf
+        fun localToScreen(lx: Float, ly: Float): Offset = Offset(
+            handles.center.x + lx * cosR - ly * sinR,
+            handles.center.y + lx * sinR + ly * cosR
+        )
+
+        val cardPath = Path().apply {
+            val c0 = localToScreen(-ch, -ch)
+            val c1 = localToScreen(ch, -ch)
+            val c2 = localToScreen(ch, ch)
+            val c3 = localToScreen(-ch, ch)
+            moveTo(c0.x, c0.y)
+            lineTo(c1.x, c1.y)
+            lineTo(c2.x, c2.y)
+            lineTo(c3.x, c3.y)
+            close()
+        }
+
+        val craftTint = Color(0xFFD6C3A8)
+        if (!stencil.invert) {
+            // Translucent craft-mylar sheet with crisp cutout window showing the wall beneath
+            clipPath(path = cutoutPath, clipOp = ClipOp.Difference) {
+                drawPath(path = cardPath, color = craftTint.copy(alpha = 0.50f))
+            }
+            drawPath(
+                path = cardPath,
+                color = EspressoInk.copy(alpha = 0.34f),
+                style = Stroke(width = 1.6f)
+            )
+            drawPath(
+                path = cutoutPath,
+                color = TerracottaPrimary.copy(alpha = 0.88f),
+                style = Stroke(
+                    width = 2.0f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
+                )
+            )
+        } else {
+            // Inverted shield card: protects the interior shape so you spray a glowing halo outside
+            drawPath(
+                path = cardPath,
+                color = EspressoInk.copy(alpha = 0.22f),
+                style = Stroke(
+                    width = 1.2f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                )
+            )
+            drawPath(path = cutoutPath, color = craftTint.copy(alpha = 0.62f))
+            drawPath(
+                path = cutoutPath,
+                color = TerracottaPrimary.copy(alpha = 0.92f),
+                style = Stroke(width = 2.2f)
+            )
+        }
+
+        // Rotate stem from top edge of card to rotate handle
+        val topMid = localToScreen(0f, -ch)
+        drawLine(
+            color = TerracottaPrimary.copy(alpha = 0.72f),
+            start = topMid,
+            end = handles.rotateHandle,
+            strokeWidth = 2f
+        )
+
+        // Move handle (top-left corner — EspressoInk knob)
+        drawCircle(color = LimestonePaperLight, radius = 15f, center = handles.moveHandle)
+        drawCircle(color = EspressoInk, radius = 12f, center = handles.moveHandle)
+        val cross = 4.8f
+        drawLine(LimestonePaperLight, handles.moveHandle + Offset(-cross, 0f), handles.moveHandle + Offset(cross, 0f), 1.8f)
+        drawLine(LimestonePaperLight, handles.moveHandle + Offset(0f, -cross), handles.moveHandle + Offset(0f, cross), 1.8f)
+
+        // Rotate handle (top stem — Terracotta knob)
+        drawCircle(color = LimestonePaperLight, radius = 15f, center = handles.rotateHandle)
+        drawCircle(color = TerracottaPrimary, radius = 12f, center = handles.rotateHandle)
+        drawCircle(
+            color = LimestonePaperLight,
+            radius = 4.6f,
+            center = handles.rotateHandle,
+            style = Stroke(width = 1.8f)
+        )
+
+        // Resize handle (bottom-right corner — OchreGold knob)
+        drawCircle(color = LimestonePaperLight, radius = 15f, center = handles.resizeHandle)
+        drawCircle(color = OchreGold, radius = 12f, center = handles.resizeHandle)
+        drawLine(
+            color = EspressoInk,
+            start = handles.resizeHandle + Offset(-4f, -4f),
+            end = handles.resizeHandle + Offset(4f, 4f),
+            strokeWidth = 2f
         )
     }
 
@@ -635,6 +901,150 @@ object TactileStrokeRenderer {
                         blendMode = bm
                     )
                 }
+            }
+
+            DrawingTool.SPRAY_FINE -> {
+                drawSprayAerosol(
+                    points = points,
+                    color = color,
+                    screenWidth = screenWidth,
+                    opacity = opacity,
+                    seed = seed,
+                    zoom = zoom,
+                    blendMode = bm,
+                    richDetail = richDetail,
+                    coreAlpha = 0.24f,
+                    haloSpread = 1.15f,
+                    dropletsPerSample = 11,
+                    spatterChance = 0.06f
+                )
+            }
+
+            DrawingTool.SPRAY_MIST -> {
+                drawSprayAerosol(
+                    points = points,
+                    color = color,
+                    screenWidth = screenWidth,
+                    opacity = opacity,
+                    seed = seed,
+                    zoom = zoom,
+                    blendMode = bm,
+                    richDetail = richDetail,
+                    coreAlpha = 0.11f,
+                    haloSpread = 1.65f,
+                    dropletsPerSample = 14,
+                    spatterChance = 0.02f
+                )
+            }
+
+            DrawingTool.SPRAY_FAT -> {
+                drawSprayAerosol(
+                    points = points,
+                    color = color,
+                    screenWidth = screenWidth,
+                    opacity = opacity,
+                    seed = seed,
+                    zoom = zoom,
+                    blendMode = bm,
+                    richDetail = richDetail,
+                    coreAlpha = 0.26f,
+                    haloSpread = 1.48f,
+                    dropletsPerSample = 16,
+                    spatterChance = 0.14f
+                )
+            }
+        }
+    }
+
+    private fun DrawScope.drawSprayAerosol(
+        points: List<Offset>,
+        color: Color,
+        screenWidth: Float,
+        opacity: Float,
+        seed: Long,
+        zoom: Float,
+        blendMode: BlendMode,
+        richDetail: Boolean,
+        coreAlpha: Float,
+        haloSpread: Float,
+        dropletsPerSample: Int,
+        spatterChance: Float
+    ) {
+        val radius = max(3f, screenWidth * 0.55f)
+        val stepPx = max(3.0f, radius * 0.42f)
+        val maxSamples = if (richDetail) 220 else 95
+        val samples = ArrayList<Offset>(min(maxSamples, points.size * 2))
+        samples.add(points.first())
+        var accum = 0f
+        for (i in 1 until points.size) {
+            val a = points[i - 1]
+            val b = points[i]
+            val dx = b.x - a.x
+            val dy = b.y - a.y
+            val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            if (dist < 0.8f) {
+                // Dwell sample (hold-and-spray builds density right under the nozzle!)
+                if (samples.size < maxSamples) samples.add(b)
+                continue
+            }
+            var d = stepPx - accum
+            while (d <= dist && samples.size < maxSamples) {
+                val t = d / dist
+                samples.add(Offset(a.x + dx * t, a.y + dy * t))
+                d += stepPx
+            }
+            accum = (dist - (d - stepPx)).coerceAtLeast(0f)
+        }
+
+        // Soft atomized aerosol body pass (layered low-alpha puffs so overlapping sprays blend softly)
+        val puffOuterR = radius * haloSpread
+        val puffInnerR = radius * 0.58f
+        val outerAlpha = (coreAlpha * 0.28f * opacity).coerceIn(0.015f, 0.22f)
+        val innerAlpha = (coreAlpha * 0.52f * opacity).coerceIn(0.03f, 0.34f)
+        for (s in samples) {
+            drawCircle(
+                color = color.copy(alpha = outerAlpha),
+                radius = puffOuterR,
+                center = s,
+                blendMode = blendMode
+            )
+            drawCircle(
+                color = color.copy(alpha = innerAlpha),
+                radius = puffInnerR,
+                center = s,
+                blendMode = blendMode
+            )
+        }
+
+        if (!richDetail) return
+
+        // Deterministic Gaussian-like radial droplet scatter around each spray cone sample
+        var h = seed xor 0x517CC1B727220A95L
+        val countPer = if (samples.size > 110) max(5, dropletsPerSample / 2) else dropletsPerSample
+        val baseDot = max(0.75f, min(2.4f, radius * 0.085f * zoom.coerceIn(0.55f, 1.5f)))
+        val dropletAlpha = (0.52f * opacity).coerceIn(0.12f, 0.85f)
+
+        for (s in samples) {
+            for (d in 0 until countPer) {
+                h = nextHash(h)
+                val uAngle = ((h and 0xFFFFL).toFloat() / 65535f) * (2f * PI.toFloat())
+                h = nextHash(h)
+                val u1 = ((h and 0xFFFFL).toFloat() / 65535f)
+                h = nextHash(h)
+                val u2 = ((h and 0xFFFFL).toFloat() / 65535f)
+                // Quadratic-biased radial distance clusters tightly at core & feathers smoothly outward
+                val radial = (u1 * u2) * radius * haloSpread * 1.32f
+                val ox = cos(uAngle) * radial
+                val oy = sin(uAngle) * radial
+                val isSpatter = u1 > (1f - spatterChance) && u2 > 0.55f
+                val dotR = if (isSpatter) baseDot * 1.85f else baseDot * (0.55f + u2 * 0.75f)
+                val a = if (isSpatter) (dropletAlpha * 1.15f).coerceAtMost(0.92f) else dropletAlpha * (1f - (radial / (radius * haloSpread * 1.5f)).coerceIn(0f, 0.75f))
+                drawCircle(
+                    color = color.copy(alpha = a),
+                    radius = dotR,
+                    center = Offset(s.x + ox, s.y + oy),
+                    blendMode = blendMode
+                )
             }
         }
     }

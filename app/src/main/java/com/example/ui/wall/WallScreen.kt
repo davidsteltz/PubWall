@@ -110,6 +110,7 @@ import com.example.data.WallSectorMath
 import com.example.data.WallStrokeMerger
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
+import com.example.ui.canvas.ActiveStencilControlBar
 import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
 import com.example.ui.canvas.WallGridStyle
@@ -447,6 +448,8 @@ fun WallScreen(
             allowInspectInPan = uiState.wallGazerMode,
             richSurfaceGrain = uiState.performanceSettings.richSurfaceGrain,
             gridStyle = gridStyle,
+            activeStencil = if (uiState.wallGazerMode) null else uiState.activeStencil,
+            onUpdateStencil = { viewModel.updateActiveStencil(it) },
             onInspectTap = { worldPoint ->
                 val hit = StrokeHitTester.findNearestStroke(
                     strokes = strokes,
@@ -672,12 +675,20 @@ fun WallScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Medium Unlocked: ${unlocked.displayName}",
+                                    text = if (unlocked.isSecretKit) {
+                                        stringResource(R.string.street_kit_surprise_title)
+                                    } else {
+                                        "Medium Unlocked: ${unlocked.displayName}"
+                                    },
                                     style = MaterialTheme.typography.titleSmall,
                                     color = LimestonePaperLight
                                 )
                                 Text(
-                                    text = unlocked.subtitle,
+                                    text = if (unlocked.isSecretKit) {
+                                        stringResource(R.string.street_kit_surprise_subtitle)
+                                    } else {
+                                        unlocked.subtitle
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = LimestonePaperLight.copy(alpha = 0.78f)
                                 )
@@ -686,7 +697,14 @@ fun WallScreen(
                                 onClick = { viewModel.equipUnlockedTool(unlocked) },
                                 modifier = Modifier.testTag("equip_unlocked_button")
                             ) {
-                                Text("Equip", color = OchreGold)
+                                Text(
+                                    text = if (unlocked.isSecretKit) {
+                                        stringResource(R.string.street_kit_surprise_action)
+                                    } else {
+                                        "Equip"
+                                    },
+                                    color = OchreGold
+                                )
                             }
                         }
                     }
@@ -1387,7 +1405,23 @@ fun WallScreen(
                     },
                     onStrokeWidthChange = { viewModel.setStrokeWidth(it) },
                     onStrokeOpacityChange = { viewModel.setStrokeOpacity(it) },
-                    onSelectBlendMode = { viewModel.selectBlendMode(it) }
+                    onSelectBlendMode = { viewModel.selectBlendMode(it) },
+                    activeStencil = uiState.activeStencil,
+                    onSelectStencilShape = { viewModel.selectStencilShape(it) }
+                )
+            }
+
+            // Floating Hold-and-Spray Stencil Quick Bar when a stencil is placed on the wall
+            uiState.activeStencil?.let { placedStencil ->
+                ActiveStencilControlBar(
+                    stencil = placedStencil,
+                    onToggleInvert = { viewModel.toggleStencilInvert() },
+                    onSmaller = { viewModel.adjustStencilSize(0.84f) },
+                    onLarger = { viewModel.adjustStencilSize(1.19f) },
+                    onRotateLeft = { viewModel.adjustStencilRotation(-15f) },
+                    onRotateRight = { viewModel.adjustStencilRotation(15f) },
+                    onCenter = { viewModel.centerActiveStencil() },
+                    onClear = { viewModel.clearActiveStencil() }
                 )
             }
 

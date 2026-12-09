@@ -250,10 +250,15 @@ fun LocalArtistStudioSheet(
                         accent = if (isQuotaExhausted) MaterialTheme.colorScheme.error else TerracottaPrimary,
                         modifier = Modifier.weight(1f)
                     )
+                    val toolCountFootnote = if (profile.isStreetKitUnlocked) {
+                        "${profile.unlockedTools().size}/${DrawingTool.entries.size} tools · Street Kit"
+                    } else {
+                        "${profile.unlockedAtelierTools().size}/${DrawingTool.atelierTools.size} tools"
+                    }
                     LocalMetricCard(
                         title = stringResource(R.string.studio_total_strokes),
                         value = profile.totalStrokes.toString(),
-                        footnote = "${profile.unlockedTools().size}/${DrawingTool.entries.size} tools",
+                        footnote = toolCountFootnote,
                         accent = EspressoInk,
                         modifier = Modifier.weight(1f)
                     )
@@ -337,7 +342,12 @@ fun LocalArtistStudioSheet(
                 }
             }
 
-            items(DrawingTool.entries) { tool ->
+            val visibleStudioTools = if (profile.isStreetKitUnlocked) {
+                DrawingTool.entries
+            } else {
+                DrawingTool.atelierTools
+            }
+            items(visibleStudioTools) { tool ->
                 val unlocked = tool.isUnlocked(profile.totalStrokes, profile.activeDays)
                 val progress = tool.progressFraction(profile.totalStrokes, profile.activeDays)
                 val isEquipped = selectedTool == tool

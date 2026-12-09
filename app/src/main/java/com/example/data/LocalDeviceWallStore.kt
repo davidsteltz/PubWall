@@ -419,6 +419,16 @@ class LocalDeviceWallStore(context: Context) {
                 obj.put("opacity", s.opacity.toDouble())
                 obj.put("blend", s.blendMode.id)
                 obj.put("seed", s.seed)
+                s.stencil?.sanitized()?.let { st ->
+                    val stObj = JSONObject()
+                    stObj.put("shape", st.shape)
+                    stObj.put("cx", st.cx)
+                    stObj.put("cy", st.cy)
+                    stObj.put("size", st.size)
+                    stObj.put("rotation", st.rotation)
+                    stObj.put("invert", st.invert)
+                    obj.put("stencil", stObj)
+                }
                 val xs = JSONArray()
                 val ys = JSONArray()
                 for (pt in s.points) {
@@ -446,6 +456,17 @@ class LocalDeviceWallStore(context: Context) {
                     val opacity = obj.optDouble("opacity", tool.defaultOpacity.toDouble()).toFloat()
                     val blendMode = StrokeBlendMode.fromId(obj.optString("blend", StrokeBlendMode.NORMAL.id))
                     val seed = obj.optLong("seed", 0L)
+                    val stencilObj = obj.optJSONObject("stencil")
+                    val stencil = stencilObj?.let { st ->
+                        StencilMask(
+                            shape = st.optString("shape", StencilShape.CIRCLE.id),
+                            cx = st.optDouble("cx", 0.0),
+                            cy = st.optDouble("cy", 0.0),
+                            size = st.optDouble("size", 140.0),
+                            rotation = st.optDouble("rotation", 0.0),
+                            invert = st.optBoolean("invert", false)
+                        ).sanitized()
+                    }
                     val xs = obj.optJSONArray("xs") ?: continue
                     val ys = obj.optJSONArray("ys") ?: continue
                     val count = minOf(xs.length(), ys.length())
@@ -463,7 +484,8 @@ class LocalDeviceWallStore(context: Context) {
                             opacity = opacity,
                             points = points,
                             seed = seed,
-                            blendMode = blendMode
+                            blendMode = blendMode,
+                            stencil = stencil
                         )
                     )
                 }

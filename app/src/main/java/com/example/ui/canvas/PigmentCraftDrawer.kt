@@ -18,7 +18,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -30,6 +32,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -45,6 +51,8 @@ import com.example.R
 import com.example.data.AtelierPalette
 import com.example.data.AtelierPigment
 import com.example.data.DrawingTool
+import com.example.data.StencilMask
+import com.example.data.StencilShape
 import com.example.data.StrokeBlendMode
 import com.example.ui.sheets.toolIcon
 import com.example.ui.theme.CharcoalPanel
@@ -56,6 +64,7 @@ import com.example.ui.theme.LimestonePaperLight
 import com.example.ui.theme.LimestoneSurface
 import com.example.ui.theme.OchreGold
 import com.example.ui.theme.OnOchreContainer
+import com.example.ui.theme.PubWallIcons
 import com.example.ui.theme.SageSync
 import com.example.ui.theme.TerracottaContainer
 import com.example.ui.theme.TerracottaPrimary
@@ -83,8 +92,15 @@ fun PigmentCraftDrawer(
     modifier: Modifier = Modifier,
     totalStrokes: Long = 0L,
     activeDays: Long = 0L,
-    onSelectTool: ((DrawingTool) -> Unit)? = null
+    onSelectTool: ((DrawingTool) -> Unit)? = null,
+    activeStencil: StencilMask? = null,
+    onSelectStencilShape: ((StencilShape?) -> Unit)? = null
 ) {
+    val streetKitUnlocked = DrawingTool.isStreetKitUnlocked(totalStrokes)
+    var showingStreetTab by remember(streetKitUnlocked, selectedTool.isSecretKit) {
+        mutableStateOf(streetKitUnlocked && (selectedTool.isSecretKit || activeStencil != null))
+    }
+
     Surface(
         color = CharcoalPanel.copy(alpha = 0.97f),
         shape = RoundedCornerShape(22.dp),
@@ -100,10 +116,88 @@ fun PigmentCraftDrawer(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (onSelectTool != null) {
+                if (streetKitUnlocked) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = { showingStreetTab = false },
+                            shape = RoundedCornerShape(50),
+                            color = if (!showingStreetTab) TerracottaPrimary else CharcoalPanelElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (!showingStreetTab) OchreGold else LimestonePaperLight.copy(alpha = 0.14f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("kit_tab_atelier")
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.kit_tab_atelier),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (!showingStreetTab) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = LimestonePaperLight
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = { showingStreetTab = true },
+                            shape = RoundedCornerShape(50),
+                            color = if (showingStreetTab) OchreGold else CharcoalPanelElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (showingStreetTab) LimestonePaperLight.copy(alpha = 0.6f) else OchreGold.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("kit_tab_street")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 7.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = PubWallIcons.SprayCan,
+                                    contentDescription = null,
+                                    tint = if (showingStreetTab) EspressoInk else OchreGold,
+                                    modifier = Modifier
+                                        .padding(end = 5.dp)
+                                        .size(15.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.kit_tab_street),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (showingStreetTab) FontWeight.Bold else FontWeight.SemiBold
+                                    ),
+                                    color = if (showingStreetTab) EspressoInk else OchreGold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val toolsToShow = if (streetKitUnlocked && showingStreetTab) {
+                    DrawingTool.streetKitTools
+                } else {
+                    DrawingTool.atelierTools
+                }
+
                 Text(
-                    text = stringResource(R.string.brushes_section_label),
+                    text = if (streetKitUnlocked && showingStreetTab) {
+                        stringResource(R.string.street_kit_cans_label)
+                    } else {
+                        stringResource(R.string.brushes_section_label)
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = LimestonePaperLight.copy(alpha = 0.72f)
+                    color = if (streetKitUnlocked && showingStreetTab) OchreGold else LimestonePaperLight.copy(alpha = 0.72f)
                 )
                 Row(
                     modifier = Modifier
@@ -112,7 +206,7 @@ fun PigmentCraftDrawer(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    DrawingTool.entries.forEach { tool ->
+                    toolsToShow.forEach { tool ->
                         val unlocked = tool.isUnlocked(totalStrokes, activeDays)
                         val selected = selectedTool == tool
                         Surface(
@@ -165,6 +259,64 @@ fun PigmentCraftDrawer(
                         }
                     }
                 }
+
+                // Stencils Row (only shown in Street Kit tab once unlocked at 1,000 strokes)
+                if (streetKitUnlocked && showingStreetTab && onSelectStencilShape != null) {
+                    Text(
+                        text = stringResource(R.string.street_kit_stencils_label),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = LimestonePaperLight.copy(alpha = 0.72f)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val noneSelected = activeStencil == null
+                        Surface(
+                            onClick = { onSelectStencilShape(null) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (noneSelected) TerracottaPrimary else CharcoalPanelElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (noneSelected) OchreGold else LimestonePaperLight.copy(alpha = 0.14f)
+                            ),
+                            modifier = Modifier.testTag("stencil_chip_none")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.stencil_none),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LimestonePaperLight,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                            )
+                        }
+                        StencilShape.entries.forEach { shape ->
+                            val isActive = activeStencil?.stencilShape == shape
+                            Surface(
+                                onClick = { onSelectStencilShape(shape) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isActive) OchreGold else CharcoalPanelElevated,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isActive) LimestonePaperLight else LimestonePaperLight.copy(alpha = 0.14f)
+                                ),
+                                modifier = Modifier.testTag("stencil_chip_${shape.id}")
+                            ) {
+                                Text(
+                                    text = shape.displayName,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (isActive) EspressoInk else LimestonePaperLight,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 HorizontalDivider(color = CharcoalPanelElevated)
             }
 
@@ -518,3 +670,177 @@ fun MasterPigmentsStudioCard(
         }
     }
 }
+
+/**
+ * Compact floating stencil control strip shown right above the bottom toolbox whenever a
+ * hold-and-spray stencil is placed on the wall.
+ */
+@Composable
+fun ActiveStencilControlBar(
+    stencil: StencilMask,
+    onToggleInvert: () -> Unit,
+    onSmaller: () -> Unit,
+    onLarger: () -> Unit,
+    onRotateLeft: () -> Unit,
+    onRotateRight: () -> Unit,
+    onCenter: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = CharcoalPanel.copy(alpha = 0.95f),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.55f)),
+        shadowElevation = 8.dp,
+        modifier = modifier.testTag("active_stencil_control_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = PubWallIcons.StencilMask,
+                    contentDescription = null,
+                    tint = OchreGold,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = stencil.stencilShape.displayName,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = LimestonePaperLight
+                )
+            }
+
+            // Invert (Cutout vs. Shield)
+            Surface(
+                onClick = onToggleInvert,
+                shape = RoundedCornerShape(50),
+                color = if (stencil.invert) OchreGold else CharcoalPanelElevated,
+                modifier = Modifier.testTag("stencil_invert_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = PubWallIcons.FlipInvert,
+                        contentDescription = stringResource(R.string.stencil_invert),
+                        tint = if (stencil.invert) EspressoInk else LimestonePaperLight,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (stencil.invert) stringResource(R.string.stencil_inverted) else stringResource(R.string.stencil_invert),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (stencil.invert) EspressoInk else LimestonePaperLight
+                    )
+                }
+            }
+
+            // Size - / +
+            Surface(
+                onClick = onSmaller,
+                shape = CircleShape,
+                color = CharcoalPanelElevated,
+                modifier = Modifier.testTag("stencil_smaller_button")
+            ) {
+                Icon(
+                    imageVector = PubWallIcons.Remove,
+                    contentDescription = "Smaller stencil",
+                    tint = LimestonePaperLight,
+                    modifier = Modifier
+                        .padding(7.dp)
+                        .size(15.dp)
+                )
+            }
+            Surface(
+                onClick = onLarger,
+                shape = CircleShape,
+                color = CharcoalPanelElevated,
+                modifier = Modifier.testTag("stencil_larger_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "Larger stencil",
+                    tint = LimestonePaperLight,
+                    modifier = Modifier
+                        .padding(7.dp)
+                        .size(15.dp)
+                )
+            }
+
+            // Rotate -15 / +15
+            Surface(
+                onClick = onRotateLeft,
+                shape = CircleShape,
+                color = CharcoalPanelElevated,
+                modifier = Modifier.testTag("stencil_rotate_left_button")
+            ) {
+                Icon(
+                    imageVector = PubWallIcons.RotateLeft,
+                    contentDescription = "Rotate stencil left",
+                    tint = LimestonePaperLight,
+                    modifier = Modifier
+                        .padding(7.dp)
+                        .size(15.dp)
+                )
+            }
+            Surface(
+                onClick = onRotateRight,
+                shape = CircleShape,
+                color = CharcoalPanelElevated,
+                modifier = Modifier.testTag("stencil_rotate_right_button")
+            ) {
+                Icon(
+                    imageVector = PubWallIcons.RotateRight,
+                    contentDescription = "Rotate stencil right",
+                    tint = LimestonePaperLight,
+                    modifier = Modifier
+                        .padding(7.dp)
+                        .size(15.dp)
+                )
+            }
+
+            // Center in view
+            Surface(
+                onClick = onCenter,
+                shape = RoundedCornerShape(50),
+                color = CharcoalPanelElevated,
+                modifier = Modifier.testTag("stencil_center_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.stencil_center),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LimestonePaperLight,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                )
+            }
+
+            // Lift / Clear stencil
+            Surface(
+                onClick = onClear,
+                shape = CircleShape,
+                color = TerracottaPrimary.copy(alpha = 0.85f),
+                modifier = Modifier.testTag("stencil_clear_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.stencil_lift),
+                    tint = Color.White,
+                    modifier = Modifier
+                        .padding(7.dp)
+                        .size(15.dp)
+                )
+            }
+        }
+    }
+}
+

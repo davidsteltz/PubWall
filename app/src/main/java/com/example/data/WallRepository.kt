@@ -501,7 +501,8 @@ class WallRepository(
         opacity: Float,
         rawPoints: List<StrokePoint>,
         seed: Long,
-        blendMode: StrokeBlendMode = StrokeBlendMode.NORMAL
+        blendMode: StrokeBlendMode = StrokeBlendMode.NORMAL,
+        stencil: StencilMask? = null
     ): Result<String> {
         var logPath = "wall_strokes"
         return try {
@@ -554,25 +555,28 @@ class WallRepository(
             val newTotalStrokes = profile.totalStrokes + 1L
             val newStrokesThisHour = (currentHourlyCount + 1).toLong()
 
-            val strokePayload = mapOf(
-                "userId" to userId,
-                "authorName" to sanitizeArtistName(profile.artistName),
-                "visibility" to "public",
-                "toolId" to tool.id,
-                "colorArgb" to colorArgb,
-                "strokeWidth" to strokeWidth.toDouble().coerceIn(1.0, 28.0),
-                "opacity" to opacity.toDouble().coerceIn(0.1, 1.0),
-                "blendMode" to blendMode.id,
-                "seed" to seed,
-                "chunkId" to chunkId,
-                "pointsX" to pointsX,
-                "pointsY" to pointsY,
-                "minX" to minX,
-                "minY" to minY,
-                "maxX" to maxX,
-                "maxY" to maxY,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
+            val strokePayload = buildMap<String, Any> {
+                put("userId", userId)
+                put("authorName", sanitizeArtistName(profile.artistName))
+                put("visibility", "public")
+                put("toolId", tool.id)
+                put("colorArgb", colorArgb)
+                put("strokeWidth", strokeWidth.toDouble().coerceIn(1.0, 60.0))
+                put("opacity", opacity.toDouble().coerceIn(0.1, 1.0))
+                put("blendMode", blendMode.id)
+                if (stencil != null) {
+                    put("stencil", stencil.toFirestoreMap())
+                }
+                put("seed", seed)
+                put("chunkId", chunkId)
+                put("pointsX", pointsX)
+                put("pointsY", pointsY)
+                put("minX", minX)
+                put("minY", minY)
+                put("maxX", maxX)
+                put("maxY", maxY)
+                put("createdAt", FieldValue.serverTimestamp())
+            }
 
             val userRef = db.collection("users").document(userId)
             val profileUpdate = mapOf(

@@ -992,6 +992,143 @@ html, body {
   opacity: 0.45;
 }
 
+/* 1,000-Stroke Secret Street Kit & Hold-and-Spray Stencils */
+.kit-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.kit-tab {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--charcoal-elevated);
+  color: var(--limestone-paper);
+  border-radius: var(--radius-pill);
+  padding: 7px 12px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.kit-tab.selected[data-kit="atelier"] {
+  background: var(--terracotta);
+  border-color: var(--ochre);
+  color: #FFFFFF;
+}
+
+.kit-tab[data-kit="street"] {
+  border-color: rgba(201, 142, 52, 0.45);
+  color: var(--ochre);
+}
+
+.kit-tab.selected[data-kit="street"] {
+  background: var(--ochre);
+  border-color: rgba(251, 248, 242, 0.65);
+  color: var(--espresso);
+}
+
+.stencil-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stencil-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.stencil-row::-webkit-scrollbar { display: none; }
+
+.stencil-chip {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--charcoal-elevated);
+  color: var(--limestone-paper);
+  border-radius: 12px;
+  padding: 7px 11px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.stencil-chip.selected {
+  background: var(--ochre);
+  border-color: var(--limestone-paper);
+  color: var(--espresso);
+}
+
+.stencil-chip.none-chip.selected {
+  background: var(--terracotta);
+  border-color: var(--ochre);
+  color: #FFFFFF;
+}
+
+.stencil-bar {
+  pointer-events: auto;
+  background: rgba(34, 30, 27, 0.95);
+  border: 1px solid rgba(201, 142, 52, 0.55);
+  border-radius: 22px;
+  box-shadow: var(--shadow-lg);
+  padding: 5px 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100vw - 24px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.stencil-bar::-webkit-scrollbar { display: none; }
+
+.stencil-bar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--limestone-paper);
+  white-space: nowrap;
+}
+
+.stencil-bar-btn {
+  border: none;
+  background: var(--charcoal-elevated);
+  color: var(--limestone-paper);
+  border-radius: var(--radius-pill);
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.stencil-bar-btn.active {
+  background: var(--ochre);
+  color: var(--espresso);
+}
+
+.stencil-bar-btn.danger {
+  background: rgba(184, 74, 50, 0.88);
+  color: #FFFFFF;
+}
+
 /* Modal Sheets */
 .modal-backdrop {
   position: fixed;

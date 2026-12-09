@@ -56,12 +56,27 @@ service cloud.firestore {
         'vine_charcoal',
         'felt_marker',
         'sumi_brush',
-        'gouache_paint'
+        'gouache_paint',
+        'spray_fine',
+        'spray_mist',
+        'spray_fat'
       ];
     }
 
     function isValidBlendMode(mode) {
       return mode in ['normal', 'multiply', 'screen', 'overlay'];
+    }
+
+    function isValidStencil(s) {
+      return s is map &&
+             s.keys().hasAll(['shape', 'cx', 'cy', 'size', 'rotation', 'invert']) &&
+             s.keys().hasOnly(['shape', 'cx', 'cy', 'size', 'rotation', 'invert']) &&
+             s.shape in ['circle', 'square', 'triangle', 'diamond', 'arch', 'star'] &&
+             s.cx is number && s.cx >= -1000000 && s.cx <= 1000000 &&
+             s.cy is number && s.cy >= -1000000 && s.cy <= 1000000 &&
+             s.size is number && s.size >= 20.0 && s.size <= 650.0 &&
+             s.rotation is number && s.rotation >= -360.0 && s.rotation <= 360.0 &&
+             s.invert is bool;
     }
 
     function isToolUnlockedForProfile(toolId, profile) {
@@ -70,7 +85,8 @@ service cloud.firestore {
              (toolId == 'vine_charcoal' && (profile.totalStrokes >= 10 || profile.activeDays >= 2)) ||
              (toolId == 'felt_marker' && (profile.totalStrokes >= 25 || profile.activeDays >= 3)) ||
              (toolId == 'sumi_brush' && (profile.totalStrokes >= 50 || profile.activeDays >= 5)) ||
-             (toolId == 'gouache_paint' && (profile.totalStrokes >= 85 || profile.activeDays >= 7));
+             (toolId == 'gouache_paint' && (profile.totalStrokes >= 85 || profile.activeDays >= 7)) ||
+             (toolId in ['spray_fine', 'spray_mist', 'spray_fat'] && profile.totalStrokes >= 1000);
     }
 
     // --- VALIDATION BLUEPRINTS ---
@@ -175,10 +191,11 @@ service cloud.firestore {
              isValidToolId(data.toolId) &&
              data.colorArgb is int &&
              data.strokeWidth is number &&
-             data.strokeWidth >= 1.0 && data.strokeWidth <= 28.0 &&
+             data.strokeWidth >= 1.0 && data.strokeWidth <= 60.0 &&
              data.opacity is number &&
              data.opacity >= 0.1 && data.opacity <= 1.0 &&
              (!('blendMode' in data) || isValidBlendMode(data.blendMode)) &&
+             (!('stencil' in data) || data.stencil == null || isValidStencil(data.stencil)) &&
              data.seed is int &&
              data.chunkId is string &&
              data.chunkId.size() >= 3 && data.chunkId.size() <= 32 &&
@@ -337,7 +354,7 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'userId', 'authorName', 'visibility', 'toolId', 'colorArgb',
-          'strokeWidth', 'opacity', 'blendMode', 'seed', 'chunkId',
+          'strokeWidth', 'opacity', 'blendMode', 'stencil', 'seed', 'chunkId',
           'pointsX', 'pointsY', 'minX', 'minY', 'maxX', 'maxY', 'createdAt'
         ]) &&
         incoming().userId == request.auth.uid &&

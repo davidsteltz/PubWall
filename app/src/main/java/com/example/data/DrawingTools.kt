@@ -7,6 +7,25 @@ import kotlin.math.floor
 
 const val MAX_STROKES_PER_HOUR = 30
 const val WALL_SECTOR_SIZE = 1200f
+const val STREET_KIT_UNLOCK_STROKES = 1000
+
+enum class StencilShape(
+    val id: String,
+    val displayName: String
+) {
+    CIRCLE("circle", "Circle"),
+    SQUARE("square", "Square"),
+    TRIANGLE("triangle", "Triangle"),
+    DIAMOND("diamond", "Diamond"),
+    ARCH("arch", "Arch"),
+    STAR("star", "Star");
+
+    companion object {
+        fun fromId(raw: String?): StencilShape {
+            return entries.firstOrNull { it.id == raw } ?: CIRCLE
+        }
+    }
+}
 
 enum class DrawingTool(
     val id: String,
@@ -18,7 +37,8 @@ enum class DrawingTool(
     val defaultWidth: Float,
     val minWidth: Float,
     val maxWidth: Float,
-    val defaultOpacity: Float
+    val defaultOpacity: Float,
+    val isSecretKit: Boolean = false
 ) {
     STONE_SCRATCH(
         id = "stone_scratch",
@@ -91,35 +111,88 @@ enum class DrawingTool(
         minWidth = 6.0f,
         maxWidth = 28.0f,
         defaultOpacity = 0.96f
+    ),
+    SPRAY_FINE(
+        id = "spray_fine",
+        displayName = "Fine Cap Spray",
+        shortName = "Fine",
+        subtitle = "Tight crisp aerosol nozzle for sharp outlines and clean stencil fills",
+        requiredStrokes = STREET_KIT_UNLOCK_STROKES,
+        requiredDays = 0,
+        defaultWidth = 16.0f,
+        minWidth = 6.0f,
+        maxWidth = 28.0f,
+        defaultOpacity = 0.72f,
+        isSecretKit = true
+    ),
+    SPRAY_MIST(
+        id = "spray_mist",
+        displayName = "Soft Mist Spray",
+        shortName = "Mist",
+        subtitle = "Feathered low-pressure atmospheric mist for smooth mural fades",
+        requiredStrokes = STREET_KIT_UNLOCK_STROKES,
+        requiredDays = 0,
+        defaultWidth = 30.0f,
+        minWidth = 12.0f,
+        maxWidth = 52.0f,
+        defaultOpacity = 0.48f,
+        isSecretKit = true
+    ),
+    SPRAY_FAT(
+        id = "spray_fat",
+        displayName = "Fat Cap Spray",
+        shortName = "Fat Cap",
+        subtitle = "High-pressure muralist cone with dense core and outer spatter grit",
+        requiredStrokes = STREET_KIT_UNLOCK_STROKES,
+        requiredDays = 0,
+        defaultWidth = 36.0f,
+        minWidth = 16.0f,
+        maxWidth = 58.0f,
+        defaultOpacity = 0.68f,
+        isSecretKit = true
     );
+
+    val isSprayTool: Boolean
+        get() = this == SPRAY_FINE || this == SPRAY_MIST || this == SPRAY_FAT
 
     fun isUnlocked(totalStrokes: Long, activeDays: Long): Boolean {
         if (requiredStrokes == 0 && requiredDays == 0) return true
+        if (isSecretKit || requiredDays <= 0) {
+            return totalStrokes >= requiredStrokes
+        }
         return totalStrokes >= requiredStrokes || activeDays >= requiredDays
     }
 
     fun progressFraction(totalStrokes: Long, activeDays: Long): Float {
         if (isUnlocked(totalStrokes, activeDays)) return 1f
         val strokeProg = if (requiredStrokes > 0) (totalStrokes.toFloat() / requiredStrokes).coerceIn(0f, 1f) else 0f
-        val dayProg = if (requiredDays > 0) (activeDays.toFloat() / requiredDays).coerceIn(0f, 1f) else 0f
+        if (isSecretKit || requiredDays <= 0) return strokeProg
+        val dayProg = (activeDays.toFloat() / requiredDays).coerceIn(0f, 1f)
         return maxOf(strokeProg, dayProg)
     }
 
     fun unlockRequirementText(): String {
-        return if (requiredStrokes == 0) {
-            "Starter medium"
-        } else {
-            "$requiredStrokes strokes or $requiredDays active days"
+        return when {
+            requiredStrokes == 0 -> "Starter medium"
+            isSecretKit || requiredDays <= 0 -> "$requiredStrokes saved strokes"
+            else -> "$requiredStrokes strokes or $requiredDays active days"
         }
     }
 
     companion object {
+        val atelierTools: List<DrawingTool> = entries.filter { !it.isSecretKit }
+        val streetKitTools: List<DrawingTool> = entries.filter { it.isSecretKit }
+
         fun fromId(raw: String?): DrawingTool {
             return entries.firstOrNull { it.id == raw } ?: GRAPHITE_PENCIL
         }
 
+        fun isStreetKitUnlocked(totalStrokes: Long): Boolean {
+            return totalStrokes >= STREET_KIT_UNLOCK_STROKES
+        }
+
         fun allToolsUnlocked(totalStrokes: Long, activeDays: Long): Boolean {
-            return entries.all { it.isUnlocked(totalStrokes, activeDays) }
+            return atelierTools.all { it.isUnlocked(totalStrokes, activeDays) }
         }
     }
 }

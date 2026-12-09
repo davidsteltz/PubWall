@@ -79,6 +79,7 @@ data class WallUiState(
     val strokeWidth: Float = DrawingTool.GRAPHITE_PENCIL.defaultWidth,
     val strokeOpacity: Float = DrawingTool.GRAPHITE_PENCIL.defaultOpacity,
     val selectedBlendMode: StrokeBlendMode = StrokeBlendMode.NORMAL,
+    val activeStencil: com.example.data.StencilMask? = null,
     val interactionMode: InteractionMode = InteractionMode.DRAW,
     val wallGazerMode: Boolean = false,
     val camera: CameraState = CameraState(),
@@ -747,7 +748,8 @@ class WallViewModel(
                     opacity = trial.opacity,
                     rawPoints = trial.points,
                     seed = trial.seed,
-                    blendMode = trial.blendMode
+                    blendMode = trial.blendMode,
+                    stencil = trial.stencil
                 )
                 if (res.isSuccess) {
                     publishedIds.add(trial.localId)
@@ -835,6 +837,76 @@ class WallViewModel(
         }
     }
 
+    fun selectStencilShape(shape: com.example.data.StencilShape?) {
+        val state = _uiState.value
+        if (shape == null) {
+            _uiState.update { it.copy(activeStencil = null) }
+            return
+        }
+        if (!state.profile.isStreetKitUnlocked) return
+        val existing = state.activeStencil
+        val defaultRadius = (130.0 / state.camera.zoom.coerceIn(0.35f, 3.0f)).coerceIn(48.0, 320.0)
+        val next = if (existing != null) {
+            existing.copy(shape = shape.id).sanitized()
+        } else {
+            com.example.data.StencilMask(
+                shape = shape.id,
+                cx = state.camera.centerX.toDouble(),
+                cy = state.camera.centerY.toDouble(),
+                size = defaultRadius,
+                rotation = 0.0,
+                invert = false
+            ).sanitized()
+        }
+        _uiState.update {
+            it.copy(
+                activeStencil = next,
+                interactionMode = InteractionMode.DRAW
+            )
+        }
+    }
+
+    fun updateActiveStencil(stencil: com.example.data.StencilMask) {
+        _uiState.update { it.copy(activeStencil = stencil.sanitized()) }
+    }
+
+    fun toggleStencilInvert() {
+        _uiState.update { state ->
+            val current = state.activeStencil ?: return@update state
+            state.copy(activeStencil = current.copy(invert = !current.invert))
+        }
+    }
+
+    fun adjustStencilSize(scaleFactor: Float) {
+        _uiState.update { state ->
+            val current = state.activeStencil ?: return@update state
+            state.copy(activeStencil = current.copy(size = current.size * scaleFactor).sanitized())
+        }
+    }
+
+    fun adjustStencilRotation(deltaDegrees: Float) {
+        _uiState.update { state ->
+            val current = state.activeStencil ?: return@update state
+            state.copy(activeStencil = current.copy(rotation = current.rotation + deltaDegrees).sanitized())
+        }
+    }
+
+    fun centerActiveStencil() {
+        _uiState.update { state ->
+            val current = state.activeStencil ?: return@update state
+            state.copy(
+                activeStencil = current.copy(
+                    cx = state.camera.centerX.toDouble(),
+                    cy = state.camera.centerY.toDouble()
+                ).sanitized()
+            )
+        }
+    }
+
+    fun clearActiveStencil() {
+        _uiState.update { it.copy(activeStencil = null) }
+    }
+
     fun updateArtistName(newName: String) {
         val clean = WallRepository.sanitizeArtistName(newName)
         viewModelScope.launch {
@@ -920,7 +992,8 @@ class WallViewModel(
                 opacity = state.strokeOpacity,
                 rawPoints = draft,
                 seed = seed,
-                blendMode = state.selectedBlendMode
+                blendMode = state.selectedBlendMode,
+                stencil = state.activeStencil
             )
             _uiState.update { it.copy(isSyncingStroke = false) }
             result.onSuccess {

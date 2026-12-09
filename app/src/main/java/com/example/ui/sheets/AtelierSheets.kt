@@ -95,6 +95,7 @@ fun toolIcon(tool: DrawingTool): ImageVector = when (tool) {
     DrawingTool.FELT_MARKER -> PubWallIcons.Draw
     DrawingTool.SUMI_BRUSH -> PubWallIcons.Brush
     DrawingTool.GOUACHE_PAINT -> PubWallIcons.FormatPaint
+    DrawingTool.SPRAY_FINE, DrawingTool.SPRAY_MIST, DrawingTool.SPRAY_FAT -> PubWallIcons.SprayCan
 }
 
 @Composable
@@ -362,10 +363,15 @@ fun ArtistStudioSheet(
                         accent = if (uiState.isQuotaExhausted) MaterialTheme.colorScheme.error else TerracottaPrimary,
                         modifier = Modifier.weight(1f)
                     )
+                    val toolCountFootnote = if (uiState.profile.isStreetKitUnlocked) {
+                        "${uiState.profile.unlockedTools().size}/${DrawingTool.entries.size} tools · Street Kit"
+                    } else {
+                        "${uiState.profile.unlockedAtelierTools().size}/${DrawingTool.atelierTools.size} tools"
+                    }
                     StudioMetricCard(
                         title = stringResource(R.string.studio_total_strokes),
                         value = uiState.profile.totalStrokes.toString(),
-                        footnote = "${uiState.profile.unlockedTools().size}/${DrawingTool.entries.size} tools",
+                        footnote = toolCountFootnote,
                         accent = EspressoInk,
                         modifier = Modifier.weight(1f)
                     )
@@ -449,7 +455,12 @@ fun ArtistStudioSheet(
                 }
             }
 
-            items(DrawingTool.entries) { tool ->
+            val visibleStudioTools = if (uiState.profile.isStreetKitUnlocked) {
+                DrawingTool.entries
+            } else {
+                DrawingTool.atelierTools
+            }
+            items(visibleStudioTools) { tool ->
                 val unlocked = tool.isUnlocked(uiState.profile.totalStrokes, uiState.profile.activeDays)
                 val progress = tool.progressFraction(uiState.profile.totalStrokes, uiState.profile.activeDays)
                 val isEquipped = uiState.selectedTool == tool

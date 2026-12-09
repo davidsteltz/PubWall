@@ -114,6 +114,7 @@ import com.example.data.WallStroke
 import com.example.data.WallStrokeMerger
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
+import com.example.ui.canvas.ActiveStencilControlBar
 import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
 import com.example.ui.canvas.WallGridStyle
@@ -236,6 +237,7 @@ fun GuestWallScreen(
     }
     var isSigningIn by remember { mutableStateOf(false) }
     var newlyUnlockedTool by remember { mutableStateOf<DrawingTool?>(null) }
+    var activeStencil by remember { mutableStateOf<com.example.data.StencilMask?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
 
     val isGazer = guestMode == GuestWallMode.WALL_GAZER
@@ -802,6 +804,8 @@ fun GuestWallScreen(
             allowInspectInPan = isGazer,
             richSurfaceGrain = performanceSettings.richSurfaceGrain,
             gridStyle = gridStyle,
+            activeStencil = if (isGazer) null else activeStencil,
+            onUpdateStencil = { activeStencil = it.sanitized() },
             onInspectTap = { worldPoint ->
                 inspectedStroke = StrokeHitTester.findNearestStroke(
                     strokes = displayedWallStrokes,
@@ -846,7 +850,8 @@ fun GuestWallScreen(
                         opacity = strokeOpacity,
                         points = prepared,
                         seed = draftSeed,
-                        blendMode = selectedBlendMode
+                        blendMode = selectedBlendMode,
+                        stencil = activeStencil
                     )
                     val (updated, unlocked) = localStore.recordStroke(created)
                     localState = updated
@@ -1001,7 +1006,11 @@ fun GuestWallScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Unlocked ${unlocked.displayName}!",
+                                text = if (unlocked.isSecretKit) {
+                                    stringResource(R.string.street_kit_surprise_title) + " " + stringResource(R.string.street_kit_surprise_subtitle)
+                                } else {
+                                    "Unlocked ${unlocked.displayName}!"
+                                },
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = LimestonePaperLight,
                                 modifier = Modifier.weight(1f, fill = false)
@@ -1012,7 +1021,10 @@ fun GuestWallScreen(
                                     newlyUnlockedTool = null
                                 }
                             ) {
-                                Text("Equip", color = OchreGold)
+                                Text(
+                                    text = if (unlocked.isSecretKit) stringResource(R.string.street_kit_surprise_action) else "Equip",
+                                    color = OchreGold
+                                )
                             }
                             TextButton(onClick = { newlyUnlockedTool = null }) {
                                 Text("Dismiss", color = LimestonePaperLight.copy(alpha = 0.7f))
@@ -1632,7 +1644,43 @@ fun GuestWallScreen(
                         onSelectBlendMode = {
                             selectedBlendMode = it
                             interactionMode = InteractionMode.DRAW
+                        },
+                        activeStencil = activeStencil,
+                        onSelectStencilShape = { shape ->
+                            if (shape == null) {
+                                activeStencil = null
+                            } else if (profile.isStreetKitUnlocked) {
+                                val defaultRadius = (130.0 / camera.zoom.coerceIn(0.35f, 3.0f)).coerceIn(48.0, 320.0)
+                                activeStencil = (activeStencil?.copy(shape = shape.id) ?: com.example.data.StencilMask(
+                                    shape = shape.id,
+                                    cx = camera.centerX.toDouble(),
+                                    cy = camera.centerY.toDouble(),
+                                    size = defaultRadius,
+                                    rotation = 0.0,
+                                    invert = false
+                                )).sanitized()
+                                interactionMode = InteractionMode.DRAW
+                            }
                         }
+                    )
+                }
+
+                // Floating Hold-and-Spray Stencil Quick Bar when a stencil is placed on the wall
+                activeStencil?.let { placedStencil ->
+                    ActiveStencilControlBar(
+                        stencil = placedStencil,
+                        onToggleInvert = { activeStencil = placedStencil.copy(invert = !placedStencil.invert) },
+                        onSmaller = { activeStencil = placedStencil.copy(size = placedStencil.size * 0.84).sanitized() },
+                        onLarger = { activeStencil = placedStencil.copy(size = placedStencil.size * 1.19).sanitized() },
+                        onRotateLeft = { activeStencil = placedStencil.copy(rotation = placedStencil.rotation - 15.0).sanitized() },
+                        onRotateRight = { activeStencil = placedStencil.copy(rotation = placedStencil.rotation + 15.0).sanitized() },
+                        onCenter = {
+                            activeStencil = placedStencil.copy(
+                                cx = camera.centerX.toDouble(),
+                                cy = camera.centerY.toDouble()
+                            ).sanitized()
+                        },
+                        onClear = { activeStencil = null }
                     )
                 }
 

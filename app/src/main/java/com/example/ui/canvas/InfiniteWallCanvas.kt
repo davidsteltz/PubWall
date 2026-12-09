@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,9 +32,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntSize
 import com.example.data.DrawingTool
 import com.example.data.SpatialStrokeIndex
+import com.example.data.StencilMask
 import com.example.data.StrokeBlendMode
 import com.example.data.StrokePoint
 import com.example.data.WallStroke
+import com.example.ui.canvas.TactileStrokeRenderer.drawActiveStencilOverlay
 import com.example.ui.canvas.TactileStrokeRenderer.drawDraftStroke
 import com.example.ui.canvas.TactileStrokeRenderer.drawInfiniteWallSurface
 import com.example.ui.canvas.TactileStrokeRenderer.drawWallStroke
@@ -41,7 +44,10 @@ import com.example.ui.theme.OchreGold
 import com.example.ui.theme.TerracottaPrimary
 import com.example.viewmodel.CameraState
 import com.example.viewmodel.InteractionMode
+import kotlinx.coroutines.delay
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -72,18 +78,39 @@ fun InfiniteWallCanvas(
     onInspectTap: ((StrokePoint) -> Unit)? = null,
     allowInspectInPan: Boolean = false,
     richSurfaceGrain: Boolean = true,
-    gridStyle: WallGridStyle = WallGridStyle.SQUARE
+    gridStyle: WallGridStyle = WallGridStyle.SQUARE,
+    activeStencil: StencilMask? = null,
+    onUpdateStencil: ((StencilMask) -> Unit)? = null
 ) {
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var zoomBoxStart by remember { mutableStateOf<Offset?>(null) }
     var zoomBoxCurrent by remember { mutableStateOf<Offset?>(null) }
+    var sprayHoldWorldPos by remember { mutableStateOf<StrokePoint?>(null) }
     val resolvedSpatialIndex = spatialIndex ?: remember(strokes) { SpatialStrokeIndex.build(strokes) }
 
     val latestCamera by rememberUpdatedState(camera)
     val latestMode by rememberUpdatedState(interactionMode)
+    val latestTool by rememberUpdatedState(selectedTool)
     val latestSize by rememberUpdatedState(canvasSize)
     val latestOnInspectTap by rememberUpdatedState(onInspectTap)
     val latestAllowInspectInPan by rememberUpdatedState(allowInspectInPan)
+    val latestActiveStencil by rememberUpdatedState(activeStencil)
+    val latestOnUpdateStencil by rememberUpdatedState(onUpdateStencil)
+    val latestOnExtendStroke by rememberUpdatedState(onExtendStroke)
+
+    // Hold-and-spray dwell accumulation: holding a spray can steadily builds up aerosol paint density
+    LaunchedEffect(sprayHoldWorldPos != null && selectedTool.isSprayTool) {
+        if (sprayHoldWorldPos == null || !selectedTool.isSprayTool) return@LaunchedEffect
+        var tick = 0
+        while (sprayHoldWorldPos != null && latestTool.isSprayTool) {
+            delay(52L)
+            val anchor = sprayHoldWorldPos ?: break
+            tick += 1
+            val sign = if (tick % 2 == 0) 1f else -1f
+            val alt = if ((tick / 2) % 2 == 0) 1f else -1f
+            latestOnExtendStroke(StrokePoint(anchor.x + sign * 1.45f, anchor.y + alt * 1.15f))
+        }
+    }
 
     fun screenToWorld(offset: Offset): StrokePoint {
         val halfW = latestSize.width * 0.5f
@@ -133,16 +160,56 @@ fun InfiniteWallCanvas(
                     var lastSinglePos = firstDown.position
                     var totalSingleDrag = 0f
 
-                    when (modeAtStart) {
-                        InteractionMode.DRAW -> {
-                            onBeginStroke(screenToWorld(firstDown.position))
-                            strokeStarted = true
+                    // Check direct-manipulation stencil handles before starting draw/pan
+                    // 0 = none, 1 = move, 2 = rotate, 3 = resize
+                    var activeStencilHandle = 0
+                    var dragStencilOrigin: StencilMask? = null
+                    val currentStencil = latestActiveStencil
+                    if (currentStencil != null && latestOnUpdateStencil != null && latestSize.width > 0) {
+                        val handles = TactileStrokeRenderer.computeStencilScreenHandles(
+                            stencil = currentStencil,
+                            camera = latestCamera,
+                            halfW = latestSize.width * 0.5f,
+                            halfH = latestSize.height * 0.5f
+                        )
+                        val hitRadius = 42f
+                        activeStencilHandle = when {
+                            hypot(
+                                (firstDown.position.x - handles.moveHandle.x).toDouble(),
+                                (firstDown.position.y - handles.moveHandle.y).toDouble()
+                            ) <= hitRadius -> 1
+                            hypot(
+                                (firstDown.position.x - handles.rotateHandle.x).toDouble(),
+                                (firstDown.position.y - handles.rotateHandle.y).toDouble()
+                            ) <= hitRadius -> 2
+                            hypot(
+                                (firstDown.position.x - handles.resizeHandle.x).toDouble(),
+                                (firstDown.position.y - handles.resizeHandle.y).toDouble()
+                            ) <= hitRadius -> 3
+                            else -> 0
                         }
-                        InteractionMode.ZOOM_REGION -> {
-                            zoomBoxStart = firstDown.position
-                            zoomBoxCurrent = firstDown.position
+                        if (activeStencilHandle != 0) {
+                            dragStencilOrigin = currentStencil
+                            firstDown.consume()
                         }
-                        InteractionMode.PAN, InteractionMode.SELECT -> Unit
+                    }
+
+                    if (activeStencilHandle == 0) {
+                        when (modeAtStart) {
+                            InteractionMode.DRAW -> {
+                                val worldStart = screenToWorld(firstDown.position)
+                                onBeginStroke(worldStart)
+                                strokeStarted = true
+                                if (latestTool.isSprayTool) {
+                                    sprayHoldWorldPos = worldStart
+                                }
+                            }
+                            InteractionMode.ZOOM_REGION -> {
+                                zoomBoxStart = firstDown.position
+                                zoomBoxCurrent = firstDown.position
+                            }
+                            InteractionMode.PAN, InteractionMode.SELECT -> Unit
+                        }
                     }
 
                     while (true) {
@@ -150,8 +217,9 @@ fun InfiniteWallCanvas(
                         val pressedChanges = event.changes.filter { it.pressed }
 
                         if (pressedChanges.isEmpty()) {
+                            sprayHoldWorldPos = null
                             // Gesture finished
-                            if (!inMultiTouch) {
+                            if (!inMultiTouch && activeStencilHandle == 0) {
                                 when (modeAtStart) {
                                     InteractionMode.DRAW -> if (strokeStarted) onFinishStroke()
                                     InteractionMode.ZOOM_REGION -> {
@@ -163,7 +231,6 @@ fun InfiniteWallCanvas(
                                             val dx = abs(end.x - start.x)
                                             val dy = abs(end.y - start.y)
                                             if (dx < 20f && dy < 20f) {
-                                                // Single tap in Zoom tool zooms cleanly into tapped spot
                                                 val focalX = start.x - latestSize.width * 0.5f
                                                 val focalY = start.y - latestSize.height * 0.5f
                                                 onZoomGesture(1.75f, focalX, focalY)
@@ -194,6 +261,8 @@ fun InfiniteWallCanvas(
                         }
 
                         if (pressedChanges.size >= 2) {
+                            sprayHoldWorldPos = null
+                            activeStencilHandle = 0
                             if (!inMultiTouch) {
                                 inMultiTouch = true
                                 if (strokeStarted) {
@@ -220,32 +289,67 @@ fun InfiniteWallCanvas(
                         } else if (!inMultiTouch) {
                             val active = pressedChanges.first()
                             val pos = active.position
-                            when (modeAtStart) {
-                                InteractionMode.DRAW -> {
-                                    if (strokeStarted && active.positionChanged()) {
-                                        onExtendStroke(screenToWorld(pos))
-                                        active.consume()
+                            if (activeStencilHandle != 0) {
+                                val base = latestActiveStencil ?: dragStencilOrigin
+                                val updater = latestOnUpdateStencil
+                                if (base != null && updater != null && active.positionChanged()) {
+                                    val cam = latestCamera
+                                    val halfW = latestSize.width * 0.5f
+                                    val halfH = latestSize.height * 0.5f
+                                    val scx = (base.cx.toFloat() - cam.centerX) * cam.zoom + halfW
+                                    val scy = (base.cy.toFloat() - cam.centerY) * cam.zoom + halfH
+                                    when (activeStencilHandle) {
+                                        1 -> { // Move stencil in world space
+                                            val dxWorld = (pos.x - lastSinglePos.x) / cam.zoom
+                                            val dyWorld = (pos.y - lastSinglePos.y) / cam.zoom
+                                            updater(base.copy(cx = base.cx + dxWorld, cy = base.cy + dyWorld).sanitized())
+                                        }
+                                        2 -> { // Rotate stencil around center
+                                            val angleDeg = Math.toDegrees(
+                                                atan2((pos.y - scy).toDouble(), (pos.x - scx).toDouble()) + PI * 0.5
+                                            )
+                                            updater(base.copy(rotation = angleDeg).sanitized())
+                                        }
+                                        3 -> { // Resize stencil radially from center
+                                            val distPx = hypot((pos.x - scx).toDouble(), (pos.y - scy).toDouble())
+                                            val nextRadiusWorld = (distPx / (cam.zoom * 1.42 * 1.414)).coerceIn(28.0, 560.0)
+                                            updater(base.copy(size = nextRadiusWorld).sanitized())
+                                        }
                                     }
-                                }
-                                InteractionMode.PAN -> {
-                                    val dx = pos.x - lastSinglePos.x
-                                    val dy = pos.y - lastSinglePos.y
-                                    if (dx != 0f || dy != 0f) {
-                                        totalSingleDrag += hypot(dx.toDouble(), dy.toDouble()).toFloat()
-                                        onPanDelta(dx, dy)
-                                        active.consume()
-                                    }
-                                }
-                                InteractionMode.SELECT -> {
-                                    val dx = pos.x - lastSinglePos.x
-                                    val dy = pos.y - lastSinglePos.y
-                                    if (dx != 0f || dy != 0f) {
-                                        totalSingleDrag += hypot(dx.toDouble(), dy.toDouble()).toFloat()
-                                    }
-                                }
-                                InteractionMode.ZOOM_REGION -> {
-                                    zoomBoxCurrent = pos
                                     active.consume()
+                                }
+                            } else {
+                                when (modeAtStart) {
+                                    InteractionMode.DRAW -> {
+                                        if (strokeStarted && active.positionChanged()) {
+                                            val worldPos = screenToWorld(pos)
+                                            onExtendStroke(worldPos)
+                                            if (latestTool.isSprayTool) {
+                                                sprayHoldWorldPos = worldPos
+                                            }
+                                            active.consume()
+                                        }
+                                    }
+                                    InteractionMode.PAN -> {
+                                        val dx = pos.x - lastSinglePos.x
+                                        val dy = pos.y - lastSinglePos.y
+                                        if (dx != 0f || dy != 0f) {
+                                            totalSingleDrag += hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                                            onPanDelta(dx, dy)
+                                            active.consume()
+                                        }
+                                    }
+                                    InteractionMode.SELECT -> {
+                                        val dx = pos.x - lastSinglePos.x
+                                        val dy = pos.y - lastSinglePos.y
+                                        if (dx != 0f || dy != 0f) {
+                                            totalSingleDrag += hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                                        }
+                                    }
+                                    InteractionMode.ZOOM_REGION -> {
+                                        zoomBoxCurrent = pos
+                                        active.consume()
+                                    }
                                 }
                             }
                             lastSinglePos = pos
@@ -308,7 +412,7 @@ fun InfiniteWallCanvas(
             drawWallStroke(stroke, camera, richSurfaceGrain = richSurfaceGrain)
         }
 
-        // 4. Zero-latency active in-progress stroke
+        // 4. Zero-latency active in-progress stroke (clipped to active stencil if placed)
         if (draftPoints.isNotEmpty()) {
             drawDraftStroke(
                 worldPoints = draftPoints,
@@ -319,8 +423,14 @@ fun InfiniteWallCanvas(
                 seed = draftSeed,
                 camera = camera,
                 blendMode = strokeBlendMode,
-                richSurfaceGrain = richSurfaceGrain
+                richSurfaceGrain = richSurfaceGrain,
+                stencil = activeStencil
             )
+        }
+
+        // 4b. Translucent hold-and-spray stencil sheet + direct-manipulation handles
+        activeStencil?.let { stencil ->
+            drawActiveStencilOverlay(stencil = stencil, camera = camera)
         }
 
         // 5. Zoom-to-Section Loupe Selection Overlay

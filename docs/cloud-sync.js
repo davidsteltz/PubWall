@@ -459,14 +459,13 @@ export class CloudWallBridge {
       ? strokeData.blendMode
       : "normal";
 
-    const batch = this.sdk.writeBatch(this.db);
-    batch.set(strokeRef, {
+    const strokePayload = {
       userId: uid,
       authorName: sanitizeCustomArtistName(profile.artistName, "Wall Artist"),
       visibility: "public",
       toolId: strokeData.toolId,
       colorArgb: Number(strokeData.colorArgb),
-      strokeWidth: Math.max(1, Math.min(28, Number(strokeData.strokeWidth))),
+      strokeWidth: Math.max(1, Math.min(60, Number(strokeData.strokeWidth))),
       opacity: Math.max(0.1, Math.min(1, Number(strokeData.opacity))),
       blendMode: safeBlend,
       seed: Math.floor(Number(strokeData.seed) || 1),
@@ -478,7 +477,20 @@ export class CloudWallBridge {
       maxX: strokeData.maxX,
       maxY: strokeData.maxY,
       createdAt: this.sdk.serverTimestamp()
-    });
+    };
+    if (strokeData.stencil && typeof strokeData.stencil === "object") {
+      strokePayload.stencil = {
+        shape: String(strokeData.stencil.shape || "circle"),
+        cx: Math.max(-999000, Math.min(999000, Number(strokeData.stencil.cx) || 0)),
+        cy: Math.max(-999000, Math.min(999000, Number(strokeData.stencil.cy) || 0)),
+        size: Math.max(24, Math.min(620, Number(strokeData.stencil.size) || 140)),
+        rotation: Math.max(-360, Math.min(360, Number(strokeData.stencil.rotation) || 0)),
+        invert: Boolean(strokeData.stencil.invert)
+      };
+    }
+
+    const batch = this.sdk.writeBatch(this.db);
+    batch.set(strokeRef, strokePayload);
 
     batch.update(userRef, {
       totalStrokes: Number(profile.totalStrokes || 0) + 1,

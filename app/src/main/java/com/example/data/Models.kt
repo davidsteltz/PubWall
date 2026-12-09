@@ -50,6 +50,13 @@ data class UserProfile(
     fun unlockedTools(): List<DrawingTool> {
         return DrawingTool.entries.filter { it.isUnlocked(totalStrokes, activeDays) }
     }
+
+    fun unlockedAtelierTools(): List<DrawingTool> {
+        return DrawingTool.atelierTools.filter { it.isUnlocked(totalStrokes, activeDays) }
+    }
+
+    val isStreetKitUnlocked: Boolean
+        get() = DrawingTool.isStreetKitUnlocked(totalStrokes)
 }
 
 const val MAX_EXTRA_HOURLY_QUOTA = 500
@@ -113,6 +120,39 @@ data class ArtistAlertStatus(
 
 @Keep
 @IgnoreExtraProperties
+data class StencilMask(
+    val shape: String = StencilShape.CIRCLE.id,
+    val cx: Double = 0.0,
+    val cy: Double = 0.0,
+    val size: Double = 140.0,
+    val rotation: Double = 0.0,
+    val invert: Boolean = false
+) {
+    val stencilShape: StencilShape get() = StencilShape.fromId(shape)
+
+    fun sanitized(): StencilMask = copy(
+        shape = stencilShape.id,
+        cx = cx.coerceIn(-999_000.0, 999_000.0),
+        cy = cy.coerceIn(-999_000.0, 999_000.0),
+        size = size.coerceIn(24.0, 620.0),
+        rotation = ((rotation % 360.0) + 540.0) % 360.0 - 180.0
+    )
+
+    fun toFirestoreMap(): Map<String, Any> {
+        val clean = sanitized()
+        return mapOf(
+            "shape" to clean.shape,
+            "cx" to clean.cx,
+            "cy" to clean.cy,
+            "size" to clean.size,
+            "rotation" to clean.rotation,
+            "invert" to clean.invert
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
 data class WallStroke(
     @DocumentId val id: String = "",
     val userId: String = "",
@@ -123,6 +163,7 @@ data class WallStroke(
     val strokeWidth: Double = 4.0,
     val opacity: Double = 0.8,
     val blendMode: String = StrokeBlendMode.NORMAL.id,
+    val stencil: StencilMask? = null,
     val seed: Long = 0L,
     val chunkId: String = "c_0_0",
     val pointsX: List<Double> = emptyList(),
@@ -224,7 +265,8 @@ data class PendingTrialStroke(
     val opacity: Float,
     val points: List<StrokePoint>,
     val seed: Long,
-    val blendMode: StrokeBlendMode = StrokeBlendMode.NORMAL
+    val blendMode: StrokeBlendMode = StrokeBlendMode.NORMAL,
+    val stencil: StencilMask? = null
 ) {
     fun toLocalWallStroke(): WallStroke {
         val xs = points.map { it.x.toDouble() }
@@ -244,6 +286,7 @@ data class PendingTrialStroke(
             strokeWidth = strokeWidth.toDouble(),
             opacity = opacity.toDouble(),
             blendMode = blendMode.id,
+            stencil = stencil?.sanitized(),
             seed = seed,
             chunkId = WallSectorMath.chunkIdFor(first.x, first.y),
             pointsX = xs,

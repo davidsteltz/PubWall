@@ -228,6 +228,20 @@
 
     <!-- Background Grid Switcher -->
     <string name="action_cycle_grid">Switch background grid (%1$s)</string>
+
+    <!-- 1,000-Stroke Surprise Street Kit (Spray Cans & Stencils) -->
+    <string name="kit_tab_atelier">Atelier</string>
+    <string name="kit_tab_street">Street Kit</string>
+    <string name="street_kit_cans_label">SPRAY PAINT CANS</string>
+    <string name="street_kit_stencils_label">HOLD-AND-SPRAY STENCILS</string>
+    <string name="stencil_none">Off</string>
+    <string name="stencil_invert">Invert</string>
+    <string name="stencil_inverted">Shield</string>
+    <string name="stencil_center">Center</string>
+    <string name="stencil_lift">Lift</string>
+    <string name="street_kit_surprise_title">Surprise Unlocked: Street Kit!</string>
+    <string name="street_kit_surprise_subtitle">1,000 strokes milestone — 3 spray cans &amp; 6 hold-and-spray stencils are now in your brush drawer.</string>
+    <string name="street_kit_surprise_action">Equip Spray</string>
 </resources>
 
 

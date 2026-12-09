@@ -1,7 +1,37 @@
 export const MAX_STROKES_PER_HOUR = 30;
 export const WALL_SECTOR_SIZE = 1200;
+export const STREET_KIT_UNLOCK_STROKES = 1000;
 
-export const DRAWING_TOOLS = [
+export const STENCIL_SHAPES = [
+  { id: "circle", displayName: "Circle" },
+  { id: "square", displayName: "Square" },
+  { id: "triangle", displayName: "Triangle" },
+  { id: "diamond", displayName: "Diamond" },
+  { id: "arch", displayName: "Arch" },
+  { id: "star", displayName: "Star" }
+];
+
+const VALID_STENCIL_IDS = new Set(STENCIL_SHAPES.map((s) => s.id));
+
+export function sanitizeStencil(s) {
+  if (!s || typeof s !== "object") return null;
+  const shape = VALID_STENCIL_IDS.has(s.shape) ? s.shape : "circle";
+  const cx = Math.max(-999000, Math.min(999000, Number(s.cx) || 0));
+  const cy = Math.max(-999000, Math.min(999000, Number(s.cy) || 0));
+  const size = Math.max(24, Math.min(620, Number(s.size) || 140));
+  const rawRot = Number(s.rotation) || 0;
+  const rotation = ((((rawRot % 360) + 540) % 360) - 180);
+  return {
+    shape,
+    cx: Number(cx.toFixed(2)),
+    cy: Number(cy.toFixed(2)),
+    size: Number(size.toFixed(2)),
+    rotation: Number(rotation.toFixed(2)),
+    invert: Boolean(s.invert)
+  };
+}
+
+export const ATELIER_TOOLS = [
   {
     id: "stone_scratch",
     displayName: "Stone Scratch",
@@ -12,7 +42,9 @@ export const DRAWING_TOOLS = [
     defaultWidth: 3.2,
     minWidth: 1.5,
     maxWidth: 8.0,
-    defaultOpacity: 0.88
+    defaultOpacity: 0.88,
+    isSecretKit: false,
+    isSprayTool: false
   },
   {
     id: "graphite_pencil",
@@ -24,7 +56,9 @@ export const DRAWING_TOOLS = [
     defaultWidth: 4.2,
     minWidth: 1.8,
     maxWidth: 10.0,
-    defaultOpacity: 0.78
+    defaultOpacity: 0.78,
+    isSecretKit: false,
+    isSprayTool: false
   },
   {
     id: "vine_charcoal",
@@ -36,7 +70,9 @@ export const DRAWING_TOOLS = [
     defaultWidth: 9.5,
     minWidth: 4.0,
     maxWidth: 20.0,
-    defaultOpacity: 0.74
+    defaultOpacity: 0.74,
+    isSecretKit: false,
+    isSprayTool: false
   },
   {
     id: "felt_marker",
@@ -48,7 +84,9 @@ export const DRAWING_TOOLS = [
     defaultWidth: 11.0,
     minWidth: 4.0,
     maxWidth: 22.0,
-    defaultOpacity: 0.62
+    defaultOpacity: 0.62,
+    isSecretKit: false,
+    isSprayTool: false
   },
   {
     id: "sumi_brush",
@@ -60,7 +98,9 @@ export const DRAWING_TOOLS = [
     defaultWidth: 12.0,
     minWidth: 4.0,
     maxWidth: 24.0,
-    defaultOpacity: 0.92
+    defaultOpacity: 0.92,
+    isSecretKit: false,
+    isSprayTool: false
   },
   {
     id: "gouache_paint",
@@ -72,9 +112,62 @@ export const DRAWING_TOOLS = [
     defaultWidth: 15.0,
     minWidth: 6.0,
     maxWidth: 28.0,
-    defaultOpacity: 0.96
+    defaultOpacity: 0.96,
+    isSecretKit: false,
+    isSprayTool: false
   }
 ];
+
+export const STREET_KIT_TOOLS = [
+  {
+    id: "spray_fine",
+    displayName: "Fine Cap Spray",
+    shortName: "Fine",
+    subtitle: "Tight crisp aerosol nozzle for sharp outlines and clean stencil fills",
+    requiredStrokes: STREET_KIT_UNLOCK_STROKES,
+    requiredDays: 0,
+    defaultWidth: 16.0,
+    minWidth: 6.0,
+    maxWidth: 28.0,
+    defaultOpacity: 0.72,
+    isSecretKit: true,
+    isSprayTool: true
+  },
+  {
+    id: "spray_mist",
+    displayName: "Soft Mist Spray",
+    shortName: "Mist",
+    subtitle: "Feathered low-pressure atmospheric mist for smooth mural fades",
+    requiredStrokes: STREET_KIT_UNLOCK_STROKES,
+    requiredDays: 0,
+    defaultWidth: 30.0,
+    minWidth: 12.0,
+    maxWidth: 52.0,
+    defaultOpacity: 0.48,
+    isSecretKit: true,
+    isSprayTool: true
+  },
+  {
+    id: "spray_fat",
+    displayName: "Fat Cap Spray",
+    shortName: "Fat Cap",
+    subtitle: "High-pressure muralist cone with dense core and outer spatter grit",
+    requiredStrokes: STREET_KIT_UNLOCK_STROKES,
+    requiredDays: 0,
+    defaultWidth: 36.0,
+    minWidth: 16.0,
+    maxWidth: 58.0,
+    defaultOpacity: 0.68,
+    isSecretKit: true,
+    isSprayTool: true
+  }
+];
+
+export const DRAWING_TOOLS = [...ATELIER_TOOLS, ...STREET_KIT_TOOLS];
+
+export function isStreetKitUnlocked(totalStrokes) {
+  return Number(totalStrokes || 0) >= STREET_KIT_UNLOCK_STROKES;
+}
 
 export const ATELIER_PIGMENTS = [
   { name: "Charcoal Ink", hex: "#231F1C", argb: 0xFF231F1C },
@@ -122,24 +215,28 @@ export function toolById(id) {
 
 export function isToolUnlocked(tool, totalStrokes, activeDays) {
   if (tool.requiredStrokes === 0 && tool.requiredDays === 0) return true;
+  if (tool.isSecretKit || tool.requiredDays <= 0) {
+    return Number(totalStrokes || 0) >= tool.requiredStrokes;
+  }
   return totalStrokes >= tool.requiredStrokes || activeDays >= tool.requiredDays;
 }
 
 export function toolProgress(tool, totalStrokes, activeDays) {
   if (isToolUnlocked(tool, totalStrokes, activeDays)) return 1;
   const sp = tool.requiredStrokes > 0 ? Math.min(1, totalStrokes / tool.requiredStrokes) : 0;
+  if (tool.isSecretKit || tool.requiredDays <= 0) return sp;
   const dp = tool.requiredDays > 0 ? Math.min(1, activeDays / tool.requiredDays) : 0;
   return Math.max(sp, dp);
 }
 
 export function isMasterPaletteUnlocked(totalStrokes, activeDays) {
-  return DRAWING_TOOLS.every((t) => isToolUnlocked(t, totalStrokes, activeDays));
+  return ATELIER_TOOLS.every((t) => isToolUnlocked(t, totalStrokes, activeDays));
 }
 
 export function masterPaletteProgress(totalStrokes, activeDays) {
   if (isMasterPaletteUnlocked(totalStrokes, activeDays)) return 1;
-  const maxStrokes = Math.max(...DRAWING_TOOLS.map((t) => t.requiredStrokes));
-  const maxDays = Math.max(...DRAWING_TOOLS.map((t) => t.requiredDays));
+  const maxStrokes = Math.max(...ATELIER_TOOLS.map((t) => t.requiredStrokes));
+  const maxDays = Math.max(...ATELIER_TOOLS.map((t) => t.requiredDays));
   const sp = maxStrokes > 0 ? Math.min(1, totalStrokes / maxStrokes) : 0;
   const dp = maxDays > 0 ? Math.min(1, activeDays / maxDays) : 0;
   return Math.max(sp, dp);
@@ -531,6 +628,9 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
   const rand = seededRand(stroke.seed || 7);
 
   ctx.save();
+  if (stroke.stencil && typeof stroke.stencil === "object") {
+    applyStencilClip(ctx, stroke.stencil, w, h, camera);
+  }
   ctx.globalCompositeOperation = blendModeCompositeOp(stroke.blendMode);
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
@@ -542,6 +642,19 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
       ctx.lineTo(pts[i][0] + dx, pts[i][1] + dy);
     }
   };
+
+  const isSpray = toolId === "spray_fine" || toolId === "spray_mist" || toolId === "spray_fat";
+  if (isSpray) {
+    const cfg =
+      toolId === "spray_fine"
+        ? { coreAlpha: 0.24, haloSpread: 1.15, droplets: 11, spatter: 0.06 }
+        : toolId === "spray_mist"
+          ? { coreAlpha: 0.11, haloSpread: 1.65, droplets: 14, spatter: 0.02 }
+          : { coreAlpha: 0.26, haloSpread: 1.48, droplets: 16, spatter: 0.14 };
+    drawSprayAerosol(ctx, pts, stroke.colorArgb, sw, opacity, rand, zoom, richSurfaceGrain && zoom >= 0.32, cfg);
+    ctx.restore();
+    return;
+  }
 
   if (!richSurfaceGrain || zoom < 0.32) {
     // Lightweight single-pass rendering when Paper & Brush Grain is off or zoomed far out
@@ -633,6 +746,312 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
     ctx.lineWidth = sw * 0.34;
     ctx.stroke();
   }
+
+  ctx.restore();
+}
+
+function drawSprayAerosol(ctx, pts, colorArgb, sw, opacity, rand, zoom, richDetail, cfg) {
+  const radius = Math.max(3, sw * 0.55);
+  const stepPx = Math.max(3, radius * 0.42);
+  const maxSamples = richDetail ? 220 : 95;
+  const samples = [pts[0]];
+  let accum = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.8) {
+      if (samples.length < maxSamples) samples.push(b);
+      continue;
+    }
+    let d = stepPx - accum;
+    while (d <= dist && samples.length < maxSamples) {
+      const t = d / dist;
+      samples.push([a[0] + dx * t, a[1] + dy * t]);
+      d += stepPx;
+    }
+    accum = Math.max(0, dist - (d - stepPx));
+  }
+
+  const puffOuterR = radius * cfg.haloSpread;
+  const puffInnerR = radius * 0.58;
+  const outerAlpha = Math.max(0.015, Math.min(0.22, cfg.coreAlpha * 0.28 * opacity));
+  const innerAlpha = Math.max(0.03, Math.min(0.34, cfg.coreAlpha * 0.52 * opacity));
+
+  ctx.fillStyle = argbToRgba(colorArgb, outerAlpha);
+  for (const s of samples) {
+    ctx.beginPath();
+    ctx.arc(s[0], s[1], puffOuterR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = argbToRgba(colorArgb, innerAlpha);
+  for (const s of samples) {
+    ctx.beginPath();
+    ctx.arc(s[0], s[1], puffInnerR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (!richDetail) return;
+
+  const countPer = samples.length > 110 ? Math.max(5, Math.floor(cfg.droplets / 2)) : cfg.droplets;
+  const baseDot = Math.max(0.75, Math.min(2.4, radius * 0.085 * Math.max(0.55, Math.min(1.5, zoom))));
+  const dropletAlpha = Math.max(0.12, Math.min(0.85, 0.52 * opacity));
+  const maxSpread = radius * cfg.haloSpread * 1.5;
+
+  for (const s of samples) {
+    for (let d = 0; d < countPer; d++) {
+      const angle = rand() * Math.PI * 2;
+      const u1 = rand();
+      const u2 = rand();
+      const radial = (u1 * u2) * radius * cfg.haloSpread * 1.32;
+      const ox = Math.cos(angle) * radial;
+      const oy = Math.sin(angle) * radial;
+      const isSpatter = u1 > (1 - cfg.spatter) && u2 > 0.55;
+      const dotR = isSpatter ? baseDot * 1.85 : baseDot * (0.55 + u2 * 0.75);
+      const a = isSpatter
+        ? Math.min(0.92, dropletAlpha * 1.15)
+        : dropletAlpha * (1 - Math.min(0.75, radial / maxSpread));
+      ctx.fillStyle = argbToRgba(colorArgb, a);
+      ctx.beginPath();
+      ctx.arc(s[0] + ox, s[1] + oy, dotR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+export function computeStencilScreenHandles(stencil, w, h, camera) {
+  const halfW = w * 0.5;
+  const halfH = h * 0.5;
+  const zoom = camera.zoom;
+  const scx = halfW + (Number(stencil.cx) - camera.centerX) * zoom;
+  const scy = halfH + (Number(stencil.cy) - camera.centerY) * zoom;
+  const r = Math.max(12, Number(stencil.size || 140) * zoom);
+  const cardHalf = Math.max(r * 1.42, r + 30);
+  const rad = ((Number(stencil.rotation) || 0) * Math.PI) / 180;
+  const cosR = Math.cos(rad);
+  const sinR = Math.sin(rad);
+  const localToScreen = (lx, ly) => ({
+    x: scx + lx * cosR - ly * sinR,
+    y: scy + lx * sinR + ly * cosR
+  });
+  return {
+    center: { x: scx, y: scy },
+    screenRadius: r,
+    cardHalf,
+    moveHandle: localToScreen(-cardHalf, -cardHalf),
+    rotateHandle: localToScreen(0, -cardHalf - 34),
+    resizeHandle: localToScreen(cardHalf, cardHalf),
+    localToScreen
+  };
+}
+
+export function traceStencilShapeSubpath(ctx, stencil, halfW, halfH, camera) {
+  const zoom = camera.zoom;
+  const scx = halfW + (Number(stencil.cx) - camera.centerX) * zoom;
+  const scy = halfH + (Number(stencil.cy) - camera.centerY) * zoom;
+  const r = Math.max(4, Number(stencil.size || 140) * zoom);
+  const rad = ((Number(stencil.rotation) || 0) * Math.PI) / 180;
+  const cosR = Math.cos(rad);
+  const sinR = Math.sin(rad);
+  const pt = (lx, ly) => [scx + lx * cosR - ly * sinR, scy + lx * sinR + ly * cosR];
+  const shape = stencil.shape || "circle";
+
+  if (shape === "circle") {
+    const segs = 48;
+    for (let i = 0; i < segs; i++) {
+      const a = (Math.PI * 2 * i) / segs;
+      const [px, py] = pt(Math.cos(a) * r, Math.sin(a) * r);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  } else if (shape === "square") {
+    const s = r * 0.86;
+    const corners = [pt(-s, -s), pt(s, -s), pt(s, s), pt(-s, s)];
+    ctx.moveTo(corners[0][0], corners[0][1]);
+    for (let i = 1; i < corners.length; i++) ctx.lineTo(corners[i][0], corners[i][1]);
+    ctx.closePath();
+  } else if (shape === "triangle") {
+    const tr = r * 1.12;
+    const v0 = pt(0, -tr);
+    const v1 = pt(tr * 0.8660254, tr * 0.5);
+    const v2 = pt(-tr * 0.8660254, tr * 0.5);
+    ctx.moveTo(v0[0], v0[1]);
+    ctx.lineTo(v1[0], v1[1]);
+    ctx.lineTo(v2[0], v2[1]);
+    ctx.closePath();
+  } else if (shape === "diamond") {
+    const v0 = pt(0, -r * 1.06);
+    const v1 = pt(r * 0.74, 0);
+    const v2 = pt(0, r * 1.06);
+    const v3 = pt(-r * 0.74, 0);
+    ctx.moveTo(v0[0], v0[1]);
+    ctx.lineTo(v1[0], v1[1]);
+    ctx.lineTo(v2[0], v2[1]);
+    ctx.lineTo(v3[0], v3[1]);
+    ctx.closePath();
+  } else if (shape === "arch") {
+    const aw = r * 0.78;
+    const domeCy = -r * 0.16;
+    const bottomY = r * 0.90;
+    const bl = pt(-aw, bottomY);
+    ctx.moveTo(bl[0], bl[1]);
+    const arcSteps = 24;
+    for (let i = 0; i <= arcSteps; i++) {
+      const a = Math.PI + (Math.PI * i) / arcSteps;
+      const [px, py] = pt(Math.cos(a) * aw, domeCy + Math.sin(a) * aw);
+      ctx.lineTo(px, py);
+    }
+    const br = pt(aw, bottomY);
+    ctx.lineTo(br[0], br[1]);
+    ctx.closePath();
+  } else {
+    // 5-point star
+    const inner = r * 0.42;
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI * 0.5 + (Math.PI * i) / 5;
+      const radI = i % 2 === 0 ? r : inner;
+      const [px, py] = pt(Math.cos(a) * radI, Math.sin(a) * radI);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+}
+
+function applyStencilClip(ctx, stencil, w, h, camera) {
+  ctx.beginPath();
+  if (stencil.invert) {
+    ctx.rect(-40, -40, w + 80, h + 80);
+    traceStencilShapeSubpath(ctx, stencil, w * 0.5, h * 0.5, camera);
+    ctx.clip("evenodd");
+  } else {
+    traceStencilShapeSubpath(ctx, stencil, w * 0.5, h * 0.5, camera);
+    ctx.clip();
+  }
+}
+
+export function drawActiveStencilOverlay(ctx, stencil, w, h, camera) {
+  if (!stencil) return;
+  const handles = computeStencilScreenHandles(stencil, w, h, camera);
+  const ch = handles.cardHalf;
+  const c0 = handles.localToScreen(-ch, -ch);
+  const c1 = handles.localToScreen(ch, -ch);
+  const c2 = handles.localToScreen(ch, ch);
+  const c3 = handles.localToScreen(-ch, ch);
+
+  ctx.save();
+  if (!stencil.invert) {
+    // Translucent craft-mylar stencil card with cutout punched cleanly through via evenodd
+    ctx.beginPath();
+    ctx.moveTo(c0.x, c0.y);
+    ctx.lineTo(c1.x, c1.y);
+    ctx.lineTo(c2.x, c2.y);
+    ctx.lineTo(c3.x, c3.y);
+    ctx.closePath();
+    traceStencilShapeSubpath(ctx, stencil, w * 0.5, h * 0.5, camera);
+    ctx.fillStyle = "rgba(214, 195, 168, 0.50)";
+    ctx.fill("evenodd");
+
+    ctx.beginPath();
+    ctx.moveTo(c0.x, c0.y);
+    ctx.lineTo(c1.x, c1.y);
+    ctx.lineTo(c2.x, c2.y);
+    ctx.lineTo(c3.x, c3.y);
+    ctx.closePath();
+    ctx.strokeStyle = "rgba(35, 31, 28, 0.34)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.beginPath();
+    traceStencilShapeSubpath(ctx, stencil, w * 0.5, h * 0.5, camera);
+    ctx.setLineDash([9, 6]);
+    ctx.strokeStyle = "rgba(184, 74, 50, 0.88)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else {
+    // Inverted shield card: protects interior shape so spraying creates a halo outside
+    ctx.beginPath();
+    ctx.moveTo(c0.x, c0.y);
+    ctx.lineTo(c1.x, c1.y);
+    ctx.lineTo(c2.x, c2.y);
+    ctx.lineTo(c3.x, c3.y);
+    ctx.closePath();
+    ctx.setLineDash([6, 6]);
+    ctx.strokeStyle = "rgba(35, 31, 28, 0.22)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.beginPath();
+    traceStencilShapeSubpath(ctx, stencil, w * 0.5, h * 0.5, camera);
+    ctx.fillStyle = "rgba(214, 195, 168, 0.62)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(184, 74, 50, 0.92)";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+  }
+
+  // Rotate stem
+  const topMid = handles.localToScreen(0, -ch);
+  ctx.beginPath();
+  ctx.moveTo(topMid.x, topMid.y);
+  ctx.lineTo(handles.rotateHandle.x, handles.rotateHandle.y);
+  ctx.strokeStyle = "rgba(184, 74, 50, 0.72)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Move handle (top-left)
+  ctx.beginPath();
+  ctx.arc(handles.moveHandle.x, handles.moveHandle.y, 14, 0, Math.PI * 2);
+  ctx.fillStyle = "#FBF8F2";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(handles.moveHandle.x, handles.moveHandle.y, 11, 0, Math.PI * 2);
+  ctx.fillStyle = "#231F1C";
+  ctx.fill();
+  ctx.strokeStyle = "#FBF8F2";
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(handles.moveHandle.x - 4.5, handles.moveHandle.y);
+  ctx.lineTo(handles.moveHandle.x + 4.5, handles.moveHandle.y);
+  ctx.moveTo(handles.moveHandle.x, handles.moveHandle.y - 4.5);
+  ctx.lineTo(handles.moveHandle.x, handles.moveHandle.y + 4.5);
+  ctx.stroke();
+
+  // Rotate handle (top stem)
+  ctx.beginPath();
+  ctx.arc(handles.rotateHandle.x, handles.rotateHandle.y, 14, 0, Math.PI * 2);
+  ctx.fillStyle = "#FBF8F2";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(handles.rotateHandle.x, handles.rotateHandle.y, 11, 0, Math.PI * 2);
+  ctx.fillStyle = "#B84A32";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(handles.rotateHandle.x, handles.rotateHandle.y, 4.3, 0, Math.PI * 2);
+  ctx.strokeStyle = "#FBF8F2";
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+
+  // Resize handle (bottom-right)
+  ctx.beginPath();
+  ctx.arc(handles.resizeHandle.x, handles.resizeHandle.y, 14, 0, Math.PI * 2);
+  ctx.fillStyle = "#FBF8F2";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(handles.resizeHandle.x, handles.resizeHandle.y, 11, 0, Math.PI * 2);
+  ctx.fillStyle = "#C98E34";
+  ctx.fill();
+  ctx.strokeStyle = "#231F1C";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(handles.resizeHandle.x - 4, handles.resizeHandle.y - 4);
+  ctx.lineTo(handles.resizeHandle.x + 4, handles.resizeHandle.y + 4);
+  ctx.stroke();
 
   ctx.restore();
 }
