@@ -114,44 +114,55 @@ fun LocalArtistStudioSheet(
         ) {
             // Header
             item {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.studio_title),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = EspressoInk
-                        )
-                        Text(
-                            text = "${profile.artistName} · Cookie #${localState.shortCookieTag}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Surface(
-                        color = OchreContainer,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.35f))
+                    ThinEaselEmblem(
+                        modifier = Modifier.size(48.dp),
+                        strokeColor = EspressoInk,
+                        accentColor = TerracottaPrimary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = PubWallIcons.PhoneAndroid,
-                                contentDescription = null,
-                                tint = OnOchreContainer,
-                                modifier = Modifier.size(15.dp)
+                        Column {
+                            Text(
+                                text = stringResource(R.string.studio_title),
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = EspressoInk
                             )
                             Text(
-                                text = stringResource(R.string.studio_device_cookie_badge),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = OnOchreContainer
+                                text = "${profile.artistName} · Cookie #${localState.shortCookieTag}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                        Surface(
+                            color = OchreContainer,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.35f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = PubWallIcons.PhoneAndroid,
+                                    contentDescription = null,
+                                    tint = OnOchreContainer,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.studio_device_cookie_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = OnOchreContainer
+                                )
+                            }
                         }
                     }
                 }

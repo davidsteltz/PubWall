@@ -878,15 +878,14 @@ fun GuestWallScreen(
                 visible = serverQuotaExceeded && !serverQuotaDismissed,
                 onDismiss = { serverQuotaDismissed = true }
             )
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 900.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
+                    .widthIn(max = 900.dp)
             ) {
-                // Top-Right Navigation: Manual Refresh (when paused) + Atlas Pill + Sign In CTA + Artist Studio Easel
+                // Top-Center Navigation: Manual Refresh (when paused) + Atlas Coordinates Pill
                 Row(
+                    modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -948,31 +947,33 @@ fun GuestWallScreen(
                             )
                         }
                     }
+                }
 
-                    // Optional Sign In with Google CTA (Top-Right)
-                    Button(
-                        onClick = { triggerGoogleSignIn() },
-                        enabled = !isSigningIn,
-                        shape = RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = EspressoInk,
-                            contentColor = LimestonePaperLight
-                        ),
-                        modifier = Modifier.testTag("guest_sign_in_button")
-                    ) {
-                        if (isSigningIn) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(15.dp),
-                                color = LimestonePaperLight,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Text(
-                                text = stringResource(R.string.action_sign_in_short),
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                        }
+                // Optional Sign In with Google CTA (Top-Right)
+                Button(
+                    onClick = { triggerGoogleSignIn() },
+                    enabled = !isSigningIn,
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EspressoInk,
+                        contentColor = LimestonePaperLight
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .testTag("guest_sign_in_button")
+                ) {
+                    if (isSigningIn) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            color = LimestonePaperLight,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.action_sign_in_short),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
                     }
                 }
             }
@@ -1119,7 +1120,7 @@ fun GuestWallScreen(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(top = 68.dp, end = 12.dp)
+                .padding(top = 56.dp, end = 12.dp)
                 .zIndex(2f)
                 .graphicsLayer { alpha = hudAlpha }
         )

@@ -200,7 +200,7 @@ fun WallMinimap(
 
     val density = LocalDensity.current
     val horizontalMarginPx = with(density) { 12.dp.toPx() }
-    val topBasePx = with(density) { 108.dp.toPx() }
+    val topBasePx = with(density) { 52.dp.toPx() }
     val bottomClearancePx = with(density) { 120.dp.toPx() }
     val minOffsetX = if (viewportSizePx.width > 0 && cardSizePx.width > 0) {
         -(viewportSizePx.width - cardSizePx.width - horizontalMarginPx * 2f).coerceAtLeast(0f)

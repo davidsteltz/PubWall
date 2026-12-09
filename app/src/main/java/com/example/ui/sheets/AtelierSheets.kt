@@ -97,6 +97,133 @@ fun toolIcon(tool: DrawingTool): ImageVector = when (tool) {
     DrawingTool.GOUACHE_PAINT -> PubWallIcons.FormatPaint
 }
 
+@Composable
+fun ThinEaselEmblem(
+    modifier: Modifier = Modifier.size(46.dp),
+    strokeColor: Color = EspressoInk,
+    accentColor: Color = TerracottaPrimary
+) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val thin = (w * 0.036f).coerceIn(1.2f, 2.2f)
+        val cap = androidx.compose.ui.graphics.StrokeCap.Round
+        val join = androidx.compose.ui.graphics.StrokeJoin.Round
+
+        // Top mast finial
+        drawLine(
+            color = strokeColor,
+            start = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.08f),
+            end = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.21f),
+            strokeWidth = thin,
+            cap = cap
+        )
+        // Framed artist canvas
+        drawRoundRect(
+            color = strokeColor,
+            topLeft = androidx.compose.ui.geometry.Offset(w * 0.19f, h * 0.21f),
+            size = androidx.compose.ui.geometry.Size(w * 0.62f, h * 0.41f),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.04f, w * 0.04f),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = thin, join = join)
+        )
+        // Subtle terracotta sketch horizon inside canvas
+        val artPath = androidx.compose.ui.graphics.Path().apply {
+            moveTo(w * 0.27f, h * 0.51f)
+            lineTo(w * 0.42f, h * 0.37f)
+            lineTo(w * 0.54f, h * 0.47f)
+            lineTo(w * 0.63f, h * 0.40f)
+            lineTo(w * 0.73f, h * 0.51f)
+        }
+        drawPath(
+            path = artPath,
+            color = accentColor.copy(alpha = 0.85f),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = thin * 0.9f, cap = cap, join = join)
+        )
+        // Horizontal paint ledge
+        drawLine(
+            color = strokeColor,
+            start = androidx.compose.ui.geometry.Offset(w * 0.12f, h * 0.62f),
+            end = androidx.compose.ui.geometry.Offset(w * 0.88f, h * 0.62f),
+            strokeWidth = thin,
+            cap = cap
+        )
+        // Three slender tripod legs
+        drawLine(
+            color = strokeColor,
+            start = androidx.compose.ui.geometry.Offset(w * 0.35f, h * 0.62f),
+            end = androidx.compose.ui.geometry.Offset(w * 0.24f, h * 0.92f),
+            strokeWidth = thin,
+            cap = cap
+        )
+        drawLine(
+            color = strokeColor,
+            start = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.62f),
+            end = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.87f),
+            strokeWidth = thin,
+            cap = cap
+        )
+        drawLine(
+            color = strokeColor,
+            start = androidx.compose.ui.geometry.Offset(w * 0.65f, h * 0.62f),
+            end = androidx.compose.ui.geometry.Offset(w * 0.76f, h * 0.92f),
+            strokeWidth = thin,
+            cap = cap
+        )
+    }
+}
+
+@Composable
+fun ThinCompassEmblem(
+    modifier: Modifier = Modifier.size(28.dp),
+    strokeColor: Color = EspressoInk,
+    accentColor: Color = TerracottaPrimary
+) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val r = w * 0.42f
+        val thin = (w * 0.055f).coerceIn(1.3f, 2.0f)
+        val cap = androidx.compose.ui.graphics.StrokeCap.Round
+        val join = androidx.compose.ui.graphics.StrokeJoin.Round
+
+        // Outer compass bezel
+        drawCircle(
+            color = strokeColor,
+            radius = r,
+            center = androidx.compose.ui.geometry.Offset(cx, cy),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = thin)
+        )
+        // Cardinal ticks
+        val tickOuter = r * 0.98f
+        val tickInner = r * 0.78f
+        drawLine(strokeColor, androidx.compose.ui.geometry.Offset(cx, cy - tickOuter), androidx.compose.ui.geometry.Offset(cx, cy - tickInner), thin * 0.85f, cap)
+        drawLine(strokeColor, androidx.compose.ui.geometry.Offset(cx, cy + tickInner), androidx.compose.ui.geometry.Offset(cx, cy + tickOuter), thin * 0.85f, cap)
+        drawLine(strokeColor, androidx.compose.ui.geometry.Offset(cx - tickOuter, cy), androidx.compose.ui.geometry.Offset(cx - tickInner, cy), thin * 0.85f, cap)
+        drawLine(strokeColor, androidx.compose.ui.geometry.Offset(cx + tickInner, cy), androidx.compose.ui.geometry.Offset(cx + tickOuter, cy), thin * 0.85f, cap)
+
+        // Compass needle diamond pointing NE/SW
+        val needle = androidx.compose.ui.graphics.Path().apply {
+            moveTo(cx + r * 0.52f, cy - r * 0.52f)
+            lineTo(cx + r * 0.14f, cy + r * 0.14f)
+            lineTo(cx - r * 0.52f, cy + r * 0.52f)
+            lineTo(cx - r * 0.14f, cy - r * 0.14f)
+            close()
+        }
+        drawPath(
+            path = needle,
+            color = accentColor,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = thin, join = join)
+        )
+        drawCircle(
+            color = strokeColor,
+            radius = w * 0.045f,
+            center = androidx.compose.ui.geometry.Offset(cx, cy)
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArtistStudioSheet(
@@ -131,76 +258,87 @@ fun ArtistStudioSheet(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.studio_title),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = EspressoInk
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                    ThinEaselEmblem(
+                        modifier = Modifier.size(48.dp),
+                        strokeColor = EspressoInk,
+                        accentColor = TerracottaPrimary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
                             Text(
-                                text = uiState.profile.artistName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = stringResource(R.string.studio_title),
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = EspressoInk
                             )
-                            if (uiState.totalAdmiresReceived > 0) {
-                                Surface(
-                                    color = TerracottaContainer.copy(alpha = 0.7f),
-                                    shape = RoundedCornerShape(50)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = uiState.profile.artistName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (uiState.totalAdmiresReceived > 0) {
+                                    Surface(
+                                        color = TerracottaContainer.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(50)
                                     ) {
-                                        Icon(
-                                            imageVector = PubWallIcons.Favorite,
-                                            contentDescription = null,
-                                            tint = TerracottaPrimary,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                        Text(
-                                            text = stringResource(
-                                                R.string.studio_admires_received_badge,
-                                                uiState.totalAdmiresReceived
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = EspressoInk
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = PubWallIcons.Favorite,
+                                                contentDescription = null,
+                                                tint = TerracottaPrimary,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.studio_admires_received_badge,
+                                                    uiState.totalAdmiresReceived
+                                                ),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = EspressoInk
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    Surface(
-                        color = SageContainer,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, SageSync.copy(alpha = 0.25f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Surface(
+                            color = SageContainer,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, SageSync.copy(alpha = 0.25f))
                         ) {
-                            Icon(
-                                imageVector = PubWallIcons.CloudDone,
-                                contentDescription = null,
-                                tint = SageSync,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.studio_sync_active),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = OnSageContainer
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = PubWallIcons.CloudDone,
+                                    contentDescription = null,
+                                    tint = SageSync,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.studio_sync_active),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = OnSageContainer
+                                )
+                            }
                         }
                     }
                 }
@@ -810,11 +948,21 @@ fun WallAtlasSheet(
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = stringResource(R.string.explorer_title),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = EspressoInk
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ThinCompassEmblem(
+                            modifier = Modifier.size(28.dp),
+                            strokeColor = EspressoInk,
+                            accentColor = TerracottaPrimary
+                        )
+                        Text(
+                            text = stringResource(R.string.explorer_title),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = EspressoInk
+                        )
+                    }
                     Text(
                         text = stringResource(R.string.explorer_subtitle),
                         style = MaterialTheme.typography.bodyMedium,

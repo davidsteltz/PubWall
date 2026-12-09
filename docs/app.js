@@ -1,5 +1,5 @@
-import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=23";
-import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=23";
+import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=24";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=24";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -28,7 +28,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=23";
+} from "./renderer.js?v=24";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -1794,7 +1794,7 @@ const minimapCardMove = {
 
 function clampMinimapCoords(left, top, cardWidth, cardHeight) {
   const margin = 12;
-  const minTop = 62;
+  const minTop = 12;
   const maxLeft = Math.max(margin, window.innerWidth - cardWidth - margin);
   const maxTop = Math.max(minTop, window.innerHeight - cardHeight - 16);
   return {
@@ -1955,6 +1955,7 @@ function renderHUD() {
 
   // Minimap visibility
   minimapCard.classList.toggle("hidden", !state.showMinimap);
+  minimapCard.classList.toggle("below-signin", !state.user);
   elMinimapToggle.classList.toggle("map-active", state.showMinimap);
 
   // Background grid switcher icon & label
@@ -2871,6 +2872,17 @@ function renderModal() {
 
     inner = `
       <div class="sheet-handle"></div>
+      <div class="studio-emblem-wrap" aria-hidden="true">
+        <svg class="studio-emblem-svg" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="24" y1="4" x2="24" y2="10"/>
+          <rect x="9" y="10" width="30" height="20" rx="2"/>
+          <polyline points="13 24.5 20.5 17.5 26 22.5 30.5 19 35 24.5" stroke="var(--terracotta)" stroke-width="1.2"/>
+          <line x1="6" y1="30" x2="42" y2="30"/>
+          <line x1="17" y1="30" x2="11.5" y2="44"/>
+          <line x1="24" y1="30" x2="24" y2="41.5"/>
+          <line x1="31" y1="30" x2="36.5" y2="44"/>
+        </svg>
+      </div>
       <div class="sheet-header">
         <div>
           <h2 class="sheet-title" id="modal-sheet-title">Artist Studio</h2>
@@ -3074,7 +3086,18 @@ function renderModal() {
       <div class="sheet-handle"></div>
       <div class="sheet-header">
         <div>
-          <h2 class="sheet-title" id="modal-sheet-title">Wall Atlas</h2>
+          <div class="sheet-title-row">
+            <svg class="atlas-compass-svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="14" cy="14" r="11.5"/>
+              <line x1="14" y1="2.8" x2="14" y2="5.4"/>
+              <line x1="14" y1="22.6" x2="14" y2="25.2"/>
+              <line x1="2.8" y1="14" x2="5.4" y2="14"/>
+              <line x1="22.6" y1="14" x2="25.2" y2="14"/>
+              <polygon points="19.6 8.4 15.8 15.8 8.4 19.6 12.2 12.2 19.6 8.4" stroke="var(--terracotta)" stroke-width="1.35"/>
+              <circle cx="14" cy="14" r="1.1" fill="currentColor" stroke="none"/>
+            </svg>
+            <h2 class="sheet-title" id="modal-sheet-title">Wall Atlas</h2>
+          </div>
           <p class="sheet-subtitle">The canvas expands infinitely as artists draw across sectors.</p>
         </div>
         <button class="minimap-close" id="btn-close-modal" aria-label="Close Wall Atlas">✕</button>

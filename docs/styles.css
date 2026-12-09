@@ -90,9 +90,9 @@ html, body {
 .hud-row {
   width: 100%;
   max-width: 920px;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: flex-end;
   gap: 8px;
 }
 
@@ -101,6 +101,14 @@ html, body {
   align-items: center;
   gap: 6px;
   pointer-events: auto;
+}
+
+.hud-center {
+  justify-self: center;
+}
+
+.hud-right-slot {
+  justify-self: end;
 }
 
 .pill-btn, .circle-btn {
@@ -293,7 +301,7 @@ html, body {
 /* Interactive Minimap */
 .minimap-card {
   position: fixed;
-  top: calc(66px + env(safe-area-inset-top, 0px));
+  top: calc(12px + env(safe-area-inset-top, 0px));
   right: 12px;
   width: 214px;
   background: rgba(251, 248, 242, 0.95);
@@ -307,6 +315,10 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.minimap-card.below-signin {
+  top: calc(58px + env(safe-area-inset-top, 0px));
 }
 
 .minimap-card.card-dragging {
@@ -1029,6 +1041,32 @@ html, body {
   border-radius: 99px;
   background: var(--limestone-border);
   margin: 0 auto 4px;
+}
+
+.studio-emblem-wrap {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 2px 0 4px;
+}
+
+.studio-emblem-svg {
+  width: 48px;
+  height: 48px;
+  color: var(--espresso);
+}
+
+.sheet-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.atlas-compass-svg {
+  width: 26px;
+  height: 26px;
+  color: var(--espresso);
+  flex-shrink: 0;
 }
 
 .sheet-header {

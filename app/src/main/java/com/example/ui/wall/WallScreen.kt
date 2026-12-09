@@ -543,15 +543,14 @@ fun WallScreen(
                 visible = uiState.showServerQuotaBanner,
                 onDismiss = { viewModel.dismissServerQuotaBanner() }
             )
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 900.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
+                    .widthIn(max = 900.dp)
             ) {
-                // Top-Right Navigation: Manual Refresh (when paused) + Live Atlas Pill + Artist Studio Easel
+                // Top-Center Navigation: Manual Refresh (when paused) + Live Atlas Coordinates Pill
                 Row(
+                    modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -778,7 +777,7 @@ fun WallScreen(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(top = 68.dp, end = 12.dp)
+                .padding(top = 10.dp, end = 12.dp)
                 .zIndex(2f)
                 .graphicsLayer { alpha = hudAlpha }
         )
