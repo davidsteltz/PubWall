@@ -1396,6 +1396,29 @@ class WallViewModel(
         }
     }
 
+    fun deleteSelectedStrokes(strokeIds: List<String>) {
+        val unique = strokeIds.filter { it.isNotBlank() }.distinct()
+        if (unique.isEmpty() || _uiState.value.isPerformingModAction) return
+        _uiState.update { it.copy(isPerformingModAction = true) }
+        viewModelScope.launch {
+            val res = repository.deleteStrokesByIds(unique)
+            _uiState.update { it.copy(isPerformingModAction = false) }
+            res.onSuccess { deleted ->
+                val deletedSet = deleted.toSet()
+                deletedStrokeIdsFlow.update { it + deletedSet }
+                sectorCacheFlow.update { cache ->
+                    cache.mapValues { (_, list) -> list.filterNot { it.id in deletedSet } }
+                }
+                if (!_uiState.value.performanceSettings.liveWallStream) {
+                    manualWallStrokes.update { list -> list.filterNot { it.id in deletedSet } }
+                }
+                showNotice("Deleted ${deleted.size} selected stroke${if (deleted.size == 1) "" else "s"}.")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Unable to delete selected strokes.")
+            }
+        }
+    }
+
     fun moderatorResolveReport(report: WallReportItem, alsoDeleteStroke: Boolean) {
         if (!_uiState.value.staffRole.canModerate || report.id.isBlank()) return
         if (_uiState.value.isPerformingModAction) return

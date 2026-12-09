@@ -1,4 +1,4 @@
-import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=25";
+import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=29";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
 import {
   ALL_PIGMENTS,
@@ -24,6 +24,7 @@ import {
   drawStrokeTactile,
   findContiguousStrokeIds,
   findNearestStroke,
+  findStrokesInRect,
   isMasterPaletteUnlocked,
   isMasterPigment,
   isStreetKitUnlocked,
@@ -35,7 +36,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=26";
+} from "./renderer.js?v=29";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -277,6 +278,8 @@ const state = {
   draftPoints: [],
   draftSeed: 1,
   zoomBox: null,
+  selectionBox: null,
+  selectedArea: null,
   inspectedArtist: null,
   inspectedStroke: null,
   inspectedToolName: "",
@@ -292,10 +295,11 @@ const state = {
   latestFreshInk: null,
   freshInkTimer: null,
   freshPulseRaf: null,
-  activeModal: null, // "studio" | "atlas" | "archive" | "safety" | "admin" | "mod_delete_stroke" | "mod_purge_artist" | "guidelines" | "report" | "block" | "clear" | "delete"
+  activeModal: null, // "studio" | "atlas" | "archive" | "safety" | "admin" | "mod_delete_stroke" | "delete_selected_area" | "mod_purge_artist" | "guidelines" | "report" | "block" | "clear" | "delete"
   reportTarget: null,
   blockTarget: null,
   modDeleteStrokeTarget: null,
+  deleteAreaTarget: null,
   modPurgeArtistTarget: null,
   staffRole: "none", // "none" | "moderator" | "admin"
   wallIsCapped: false,
@@ -743,7 +747,20 @@ function screenToWorld(sx, sy) {
 }
 
 let highlightClusterCache = { strokeId: "", count: -1, ids: new Set() };
-function getHighlightedStrokeIds(strokes) {
+function getHighlightedStrokeIds(strokes, spatialIndex = null) {
+  if (state.selectionBox) {
+    const w = Math.abs(state.selectionBox.x1 - state.selectionBox.x0);
+    const h = Math.abs(state.selectionBox.y1 - state.selectionBox.y0);
+    if (w > 6 || h > 6) {
+      const a = screenToWorld(Math.min(state.selectionBox.x0, state.selectionBox.x1), Math.min(state.selectionBox.y0, state.selectionBox.y1));
+      const b = screenToWorld(Math.max(state.selectionBox.x0, state.selectionBox.x1), Math.max(state.selectionBox.y0, state.selectionBox.y1));
+      const hits = findStrokesInRect(strokes, a.x, a.y, b.x, b.y, spatialIndex);
+      return hits.length > 0 ? new Set(hits.map((s) => s.id)) : null;
+    }
+  }
+  if (state.selectedArea && state.selectedArea.strokeIds && state.selectedArea.strokeIds.size > 0) {
+    return state.selectedArea.strokeIds;
+  }
   const seed = state.inspectedStroke;
   if (!seed || !seed.id) return null;
   if (highlightClusterCache.strokeId === seed.id && highlightClusterCache.count === strokes.length) {
@@ -770,8 +787,8 @@ function renderCanvas() {
     state.camera.centerY + halfWorldH + worldPad
   );
 
-  if (state.inspectedStroke) {
-    const highlightedIds = getHighlightedStrokeIds(strokes);
+  const highlightedIds = getHighlightedStrokeIds(strokes, spatialIndex);
+  if (highlightedIds && highlightedIds.size > 0) {
     drawHighlightHalo(ctx, visibleStrokes, highlightedIds, viewW, viewH, state.camera);
   }
 
@@ -809,6 +826,51 @@ function renderCanvas() {
 
   if (!state.wallGazer && state.activeStencil) {
     drawActiveStencilOverlay(ctx, state.activeStencil, viewW, viewH, state.camera);
+  }
+
+  if (state.selectedArea && !state.selectionBox) {
+    const halfW = viewW * 0.5;
+    const halfH = viewH * 0.5;
+    const sx0 = halfW + (state.selectedArea.minX - state.camera.centerX) * state.camera.zoom;
+    const sy0 = halfH + (state.selectedArea.minY - state.camera.centerY) * state.camera.zoom;
+    const sx1 = halfW + (state.selectedArea.maxX - state.camera.centerX) * state.camera.zoom;
+    const sy1 = halfH + (state.selectedArea.maxY - state.camera.centerY) * state.camera.zoom;
+    const rw = sx1 - sx0;
+    const rh = sy1 - sy0;
+    if (rw > 2 && rh > 2) {
+      ctx.save();
+      ctx.fillStyle = "rgba(201, 142, 52, 0.08)";
+      ctx.strokeStyle = "#C98E34";
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([8, 6]);
+      ctx.fillRect(sx0, sy0, rw, rh);
+      ctx.strokeRect(sx0, sy0, rw, rh);
+      ctx.restore();
+    }
+  }
+
+  if (state.selectionBox) {
+    const x = Math.min(state.selectionBox.x0, state.selectionBox.x1);
+    const y = Math.min(state.selectionBox.y0, state.selectionBox.y1);
+    const w = Math.abs(state.selectionBox.x1 - state.selectionBox.x0);
+    const h = Math.abs(state.selectionBox.y1 - state.selectionBox.y0);
+    if (w > 4 || h > 4) {
+      ctx.save();
+      ctx.fillStyle = "rgba(201, 142, 52, 0.14)";
+      ctx.strokeStyle = "#C98E34";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#C98E34";
+      const tick = 5;
+      ctx.fillRect(x - 1, y - 1, tick, tick);
+      ctx.fillRect(x + w - tick + 1, y - 1, tick, tick);
+      ctx.fillRect(x - 1, y + h - tick + 1, tick, tick);
+      ctx.fillRect(x + w - tick + 1, y + h - tick + 1, tick, tick);
+      ctx.restore();
+    }
   }
 
   if (state.zoomBox) {
@@ -1411,6 +1473,7 @@ function resetAllCanvasPointers() {
   activeStrokePointerId = null;
   activePenPointerId = null;
   state.zoomBox = null;
+  state.selectionBox = null;
 }
 
 function getTouchPointers() {
@@ -1495,6 +1558,7 @@ if (window.PointerEvent) {
         state.draftPoints = [];
       }
       state.zoomBox = null;
+      state.selectionBox = null;
       prevPinchDist = Math.hypot(touchPts[1].x - touchPts[0].x, touchPts[1].y - touchPts[0].y);
       prevPinchCenter = {
         x: (touchPts[0].x + touchPts[1].x) * 0.5,
@@ -1534,6 +1598,7 @@ if (window.PointerEvent) {
       }
       state.inspectedArtist = null;
       state.inspectedStroke = null;
+      state.selectedArea = null;
       drawingActive = true;
       activeStrokePointerId = e.pointerId;
       state.draftSeed = Math.floor(1 + Math.random() * 99999999);
@@ -1545,6 +1610,9 @@ if (window.PointerEvent) {
     } else if (effectiveMode === "zoom") {
       activeStrokePointerId = e.pointerId;
       state.zoomBox = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY };
+    } else if (effectiveMode === "select") {
+      activeStrokePointerId = e.pointerId;
+      state.selectionBox = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY };
     } else {
       activeStrokePointerId = e.pointerId;
     }
@@ -1624,6 +1692,10 @@ if (window.PointerEvent) {
       if (added) renderCanvas();
     } else if (effectiveMode === "pan") {
       panBy(dx, dy);
+    } else if (effectiveMode === "select" && state.selectionBox) {
+      state.selectionBox.x1 = e.clientX;
+      state.selectionBox.y1 = e.clientY;
+      renderCanvas();
     } else if (effectiveMode === "zoom" && state.zoomBox) {
       state.zoomBox.x1 = e.clientX;
       state.zoomBox.y1 = e.clientY;
@@ -1677,13 +1749,25 @@ if (window.PointerEvent) {
           const b = screenToWorld(Math.max(box.x0, box.x1), Math.max(box.y0, box.y1));
           zoomToWorldRect(a.x, a.y, b.x, b.y);
         }
+      } else if (effectiveMode === "select" && state.selectionBox && wasStrokePointer) {
+        const box = state.selectionBox;
+        state.selectionBox = null;
+        activeStrokePointerId = null;
+        if (Math.abs(box.x1 - box.x0) < 14 && Math.abs(box.y1 - box.y0) < 14) {
+          inspectCanvasAt(box.x0, box.y0);
+        } else {
+          const a = screenToWorld(Math.min(box.x0, box.x1), Math.min(box.y0, box.y1));
+          const b = screenToWorld(Math.max(box.x0, box.x1), Math.max(box.y0, box.y1));
+          selectAreaRect(a.x, a.y, b.x, b.y);
+        }
       } else if (
-        (effectiveMode === "select" || (state.wallGazer && effectiveMode === "pan")) &&
-        singleDragTotal < (effectiveMode === "select" ? 20 : 12) &&
+        state.wallGazer &&
+        effectiveMode === "pan" &&
+        singleDragTotal < 12 &&
         singleStartPos &&
         wasStrokePointer
       ) {
-        // Tap-to-inspect drawing artist (only in Select mode or Wall Gazer mode)
+        // Tap-to-inspect drawing artist in Wall Gazer mode
         inspectCanvasAt(singleStartPos.x, singleStartPos.y);
       }
     }
@@ -1720,6 +1804,7 @@ if (window.PointerEvent) {
           state.draftPoints = [];
         }
         state.zoomBox = null;
+        state.selectionBox = null;
         const t0 = e.touches[0], t1 = e.touches[1];
         prevPinchDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
         prevPinchCenter = { x: (t0.clientX + t1.clientX) * 0.5, y: (t0.clientY + t1.clientY) * 0.5 };
@@ -1745,6 +1830,7 @@ if (window.PointerEvent) {
         }
         state.inspectedArtist = null;
         state.inspectedStroke = null;
+        state.selectedArea = null;
         drawingActive = true;
         state.draftSeed = Math.floor(1 + Math.random() * 99999999);
         state.draftPoints = [screenToWorld(t.clientX, t.clientY)];
@@ -1752,6 +1838,8 @@ if (window.PointerEvent) {
         renderHUD();
       } else if (effectiveMode === "zoom") {
         state.zoomBox = { x0: t.clientX, y0: t.clientY, x1: t.clientX, y1: t.clientY };
+      } else if (effectiveMode === "select") {
+        state.selectionBox = { x0: t.clientX, y0: t.clientY, x1: t.clientX, y1: t.clientY };
       }
     },
     { passive: false }
@@ -1785,6 +1873,10 @@ if (window.PointerEvent) {
         if (appendDraftSample(t.clientX, t.clientY)) renderCanvas();
       } else if (effectiveMode === "pan") {
         panBy(dx, dy);
+      } else if (effectiveMode === "select" && state.selectionBox) {
+        state.selectionBox.x1 = t.clientX;
+        state.selectionBox.y1 = t.clientY;
+        renderCanvas();
       } else if (effectiveMode === "zoom" && state.zoomBox) {
         state.zoomBox.x1 = t.clientX;
         state.zoomBox.y1 = t.clientY;
@@ -1811,9 +1903,20 @@ if (window.PointerEvent) {
           const b = screenToWorld(Math.max(box.x0, box.x1), Math.max(box.y0, box.y1));
           zoomToWorldRect(a.x, a.y, b.x, b.y);
         }
+      } else if (effectiveMode === "select" && state.selectionBox) {
+        const box = state.selectionBox;
+        state.selectionBox = null;
+        if (Math.abs(box.x1 - box.x0) < 14 && Math.abs(box.y1 - box.y0) < 14) {
+          inspectCanvasAt(box.x0, box.y0);
+        } else {
+          const a = screenToWorld(Math.min(box.x0, box.x1), Math.min(box.y0, box.y1));
+          const b = screenToWorld(Math.max(box.x0, box.x1), Math.max(box.y0, box.y1));
+          selectAreaRect(a.x, a.y, b.x, b.y);
+        }
       } else if (
-        (effectiveMode === "select" || (state.wallGazer && effectiveMode === "pan")) &&
-        singleDragTotal < (effectiveMode === "select" ? 20 : 12) &&
+        state.wallGazer &&
+        effectiveMode === "pan" &&
+        singleDragTotal < 12 &&
         singleStartPos
       ) {
         inspectCanvasAt(singleStartPos.x, singleStartPos.y);
@@ -1829,7 +1932,81 @@ if (window.PointerEvent) {
   canvas.addEventListener("touchcancel", handleTouchEnd);
 }
 
+function clearCanvasSelection() {
+  state.selectionBox = null;
+  state.selectedArea = null;
+  state.inspectedArtist = null;
+  state.inspectedStroke = null;
+}
+
+function applySelectedStrokesArea(minX, minY, maxX, maxY, hits) {
+  if (!hits || hits.length === 0) {
+    clearCanvasSelection();
+    showNotice("No drawings in selected area.");
+    renderCanvas();
+    renderHUD();
+    return;
+  }
+
+  const byUser = new Map();
+  for (const s of hits) {
+    const uid = s.userId || "unknown";
+    if (!byUser.has(uid)) {
+      byUser.set(uid, {
+        userId: uid,
+        authorName: sanitizeCustomArtistName(s.authorName, "Wall Artist"),
+        strokes: []
+      });
+    }
+    byUser.get(uid).strokes.push(s);
+  }
+  const artists = Array.from(byUser.values()).sort((a, b) => b.strokes.length - a.strokes.length);
+  const strokeIds = new Set(hits.map((s) => s.id));
+  state.selectedArea = {
+    minX: Math.min(minX, maxX),
+    minY: Math.min(minY, maxY),
+    maxX: Math.max(minX, maxX),
+    maxY: Math.max(minY, maxY),
+    strokes: hits,
+    strokeIds,
+    artists
+  };
+
+  if (artists.length === 1) {
+    const only = artists[0];
+    const latest = only.strokes[only.strokes.length - 1];
+    const myId = state.user ? state.user.uid : localStore.deviceId;
+    state.inspectedIsSelf = only.userId === myId;
+    state.inspectedToolName = toolById(latest.toolId).displayName;
+    state.inspectedStroke = latest;
+    state.inspectedArtist = {
+      userId: only.userId,
+      authorName: only.authorName,
+      latestStrokeId: latest.id,
+      latestChunkId: latest.chunkId,
+      strokeCount: only.strokes.length,
+      previewStrokes: only.strokes.slice(-80),
+      focusCenterX: (minX + maxX) * 0.5,
+      focusCenterY: (minY + maxY) * 0.5
+    };
+  } else {
+    state.inspectedArtist = null;
+    state.inspectedStroke = null;
+    state.inspectedIsSelf = false;
+    state.inspectedToolName = "";
+  }
+  renderCanvas();
+  renderHUD();
+}
+
+function selectAreaRect(minX, minY, maxX, maxY) {
+  const strokes = activeStrokes();
+  const hits = findStrokesInRect(strokes, minX, minY, maxX, maxY, getSpatialIndex(strokes));
+  applySelectedStrokesArea(minX, minY, maxX, maxY, hits);
+}
+
 function inspectCanvasAt(screenX, screenY) {
+  state.selectedArea = null;
   const wPt = screenToWorld(screenX, screenY);
   const strokes = activeStrokes();
   const hit = findNearestStroke(
@@ -2188,19 +2365,25 @@ function renderHUD() {
   const shouldShowTip =
     state.showNavTip &&
     !state.inspectedArtist &&
+    !state.selectedArea &&
     !state.showPigments &&
     !state.wallGazer &&
     state.activeModal !== "guidelines";
   elNavTipCard.classList.toggle("hidden", !shouldShowTip);
 
-  // On-Canvas Stroke Inspector (Admire + Pigment Sampler + Safety)
+  // On-Canvas Stroke / Rectangular Area Inspector
+  const myIdForSelect = state.user ? state.user.uid : localStore.deviceId;
   if (state.inspectedArtist) {
     const t = state.inspectedArtist;
     const hitStroke = state.inspectedStroke;
+    const area = state.selectedArea;
     const sec = parseSector(t.latestChunkId);
     const secLabel = sec ? `S(${sec[0]},${sec[1]})` : t.latestChunkId;
     const title = state.inspectedIsSelf ? `Your Drawing (${t.authorName})` : `Artist: ${t.authorName}`;
-    const sub = [state.inspectedToolName, `${t.strokeCount} stroke${t.strokeCount === 1 ? "" : "s"}`, secLabel]
+    const countLabel = area
+      ? `${area.strokes.length} selected stroke${area.strokes.length === 1 ? "" : "s"}`
+      : `${t.strokeCount} stroke${t.strokeCount === 1 ? "" : "s"}`;
+    const sub = [area && area.strokes.length > 1 ? null : state.inspectedToolName, countLabel, secLabel]
       .filter(Boolean)
       .join(" · ");
     const strokeId = hitStroke ? hitStroke.id : t.latestStrokeId;
@@ -2208,6 +2391,9 @@ function renderHUD() {
     const isAdmired = state.admiredStrokeIds.has(strokeId);
     const canPickColor = !state.wallGazer && hitStroke && Number.isFinite(Number(hitStroke.colorArgb));
     const sampledColorCss = canPickColor ? argbToRgba(hitStroke.colorArgb, 1) : "#231F1C";
+    const deletableStrokes = area
+      ? area.strokes.filter((s) => canModerate() || s.userId === myIdForSelect)
+      : (hitStroke && (canModerate() || state.inspectedIsSelf) ? [hitStroke] : []);
 
     elInspector.classList.remove("hidden");
     elInspector.innerHTML = `
@@ -2218,7 +2404,7 @@ function renderHUD() {
         </div>
         <button class="minimap-close" id="btn-close-inspector" aria-label="Close inspector">✕</button>
       </div>
-      ${(!state.inspectedIsSelf || canPickColor) ? `
+      ${(!state.inspectedIsSelf || canPickColor || area) ? `
         <div class="inspector-actions">
           ${!state.inspectedIsSelf ? `
             <button class="btn admire-btn ${isAdmired ? "active" : ""}" id="btn-inspector-admire" style="flex:1;">
@@ -2232,12 +2418,15 @@ function renderHUD() {
               <span>Pick Color</span>
             </button>
           ` : ""}
+          ${area ? `
+            <button class="btn" id="btn-inspector-zoom-area" style="flex:1;">Zoom In</button>
+          ` : ""}
         </div>
       ` : ""}
-      ${((!state.inspectedIsSelf && state.user) || (canModerate() && strokeId)) ? `
+      ${((!state.inspectedIsSelf && state.user) || deletableStrokes.length > 0) ? `
         <div class="inspector-footer-row">
           <div>
-            ${canModerate() && strokeId ? `<button type="button" class="quiet-action-link danger" id="btn-inspector-mod-delete">Delete Stroke</button>` : ""}
+            ${deletableStrokes.length > 0 ? `<button type="button" class="quiet-action-link danger" id="btn-inspector-mod-delete">${deletableStrokes.length > 1 ? `Delete ${deletableStrokes.length} Strokes` : "Delete Stroke"}</button>` : ""}
           </div>
           ${!state.inspectedIsSelf && state.user ? `
             <div class="quiet-moderation-row" style="margin:0;padding:0;border:none;">
@@ -2250,8 +2439,7 @@ function renderHUD() {
       ` : ""}
     `;
     document.getElementById("btn-close-inspector").onclick = () => {
-      state.inspectedArtist = null;
-      state.inspectedStroke = null;
+      clearCanvasSelection();
       renderCanvas();
       renderHUD();
     };
@@ -2264,18 +2452,33 @@ function renderHUD() {
       pickBtn.onclick = () => {
         const argb = Number(hitStroke.colorArgb);
         if (!selectColor(argb)) return;
-        state.inspectedArtist = null;
-        state.inspectedStroke = null;
+        clearCanvasSelection();
         const matched = ALL_PIGMENTS.find((p) => p.argb === argb);
         showNotice(matched ? `Picked ${matched.name} pigment` : "Picked color from wall");
         renderCanvas();
       };
     }
+    const zoomAreaBtn = document.getElementById("btn-inspector-zoom-area");
+    if (zoomAreaBtn && area) {
+      zoomAreaBtn.onclick = () => {
+        zoomToWorldRect(area.minX, area.minY, area.maxX, area.maxY);
+      };
+    }
     const modDeleteBtn = document.getElementById("btn-inspector-mod-delete");
-    if (modDeleteBtn && strokeId) {
+    if (modDeleteBtn && deletableStrokes.length > 0) {
       modDeleteBtn.onclick = () => {
-        state.modDeleteStrokeTarget = { id: strokeId, authorName: t.authorName };
-        openModal("mod_delete_stroke");
+        if (deletableStrokes.length === 1 && !state.inspectedIsSelf && canModerate()) {
+          state.modDeleteStrokeTarget = { id: deletableStrokes[0].id, authorName: t.authorName };
+          openModal("mod_delete_stroke");
+        } else {
+          state.deleteAreaTarget = {
+            strokes: deletableStrokes,
+            label: state.inspectedIsSelf
+              ? `your ${deletableStrokes.length} selected stroke${deletableStrokes.length === 1 ? "" : "s"}`
+              : `${deletableStrokes.length} selected stroke${deletableStrokes.length === 1 ? "" : "s"} by ${t.authorName}`
+          };
+          openModal("delete_selected_area");
+        }
       };
     }
     if (!state.inspectedIsSelf && state.user) {
@@ -2288,6 +2491,66 @@ function renderHUD() {
         openModal("block");
       };
     }
+  } else if (state.selectedArea) {
+    const area = state.selectedArea;
+    const cx = (area.minX + area.maxX) * 0.5;
+    const cy = (area.minY + area.maxY) * 0.5;
+    const secLabel = `S(${sectorCoord(cx)},${sectorCoord(cy)})`;
+    const deletableStrokes = area.strokes.filter((s) => canModerate() || s.userId === myIdForSelect);
+    const deleteBtnLabel = canModerate()
+      ? `Delete All (${deletableStrokes.length})`
+      : `Delete Mine (${deletableStrokes.length})`;
+
+    elInspector.classList.remove("hidden");
+    elInspector.innerHTML = `
+      <div class="inspector-head">
+        <div>
+          <div class="inspector-title">Selected Area</div>
+          <div class="inspector-sub">${area.strokes.length} stroke${area.strokes.length === 1 ? "" : "s"} · ${area.artists.length} artists · ${secLabel}</div>
+        </div>
+        <button class="minimap-close" id="btn-close-inspector" aria-label="Close selection">✕</button>
+      </div>
+      <div class="inspector-artist-chips" role="list" aria-label="Artists in selected area">
+        ${area.artists.map((a) => `
+          <button type="button" class="inspector-artist-chip" data-area-artist="${escapeHtml(a.userId)}">
+            <span>${escapeHtml(a.authorName)}</span>
+            <span class="chip-count">${a.strokes.length}</span>
+          </button>
+        `).join("")}
+      </div>
+      <div class="inspector-actions">
+        <button class="btn" id="btn-inspector-zoom-area" style="flex:1;">Zoom to Area</button>
+        ${deletableStrokes.length > 0 ? `<button class="btn terracotta" id="btn-inspector-delete-area" style="flex:1;">${escapeHtml(deleteBtnLabel)}</button>` : ""}
+      </div>
+    `;
+    document.getElementById("btn-close-inspector").onclick = () => {
+      clearCanvasSelection();
+      renderCanvas();
+      renderHUD();
+    };
+    document.getElementById("btn-inspector-zoom-area").onclick = () => {
+      zoomToWorldRect(area.minX, area.minY, area.maxX, area.maxY);
+    };
+    const delAreaBtn = document.getElementById("btn-inspector-delete-area");
+    if (delAreaBtn && deletableStrokes.length > 0) {
+      delAreaBtn.onclick = () => {
+        state.deleteAreaTarget = {
+          strokes: deletableStrokes,
+          label: canModerate()
+            ? `${deletableStrokes.length} selected stroke${deletableStrokes.length === 1 ? "" : "s"} across ${area.artists.length} artists`
+            : `your ${deletableStrokes.length} stroke${deletableStrokes.length === 1 ? "" : "s"} in this area`
+        };
+        openModal("delete_selected_area");
+      };
+    }
+    elInspector.querySelectorAll("[data-area-artist]").forEach((chip) => {
+      chip.onclick = () => {
+        const uid = chip.dataset.areaArtist;
+        const group = area.artists.find((a) => a.userId === uid);
+        if (!group) return;
+        applySelectedStrokesArea(area.minX, area.minY, area.maxX, area.maxY, group.strokes);
+      };
+    });
   } else {
     elInspector.classList.add("hidden");
   }
@@ -2683,13 +2946,37 @@ async function handleModDeleteStroke(strokeId, authorName) {
   try {
     await cloud.moderatorDeleteStroke(strokeId);
     purgeStrokeIdsFromLocalWallCache([strokeId]);
-    if (state.inspectedStroke?.id === strokeId) {
-      state.inspectedArtist = null;
-      state.inspectedStroke = null;
+    if (state.inspectedStroke?.id === strokeId || state.selectedArea?.strokeIds?.has(strokeId)) {
+      clearCanvasSelection();
+      renderCanvas();
+      renderHUD();
     }
     showNotice(`Deleted stroke by ${sanitizeCustomArtistName(authorName, "Wall Artist")}.`);
   } catch (err) {
     showNotice(err?.message || "Unable to delete stroke.");
+  }
+}
+
+async function handleDeleteSelectedStrokes(strokesToDelete) {
+  if (!strokesToDelete || strokesToDelete.length === 0) return;
+  const ids = strokesToDelete.map((s) => s.id).filter(Boolean);
+  if (ids.length === 0) return;
+  try {
+    if (state.user) {
+      await cloud.deleteStrokesByIds(ids);
+      purgeStrokeIdsFromLocalWallCache(ids);
+    } else {
+      const idSet = new Set(ids);
+      localStore.strokes = localStore.strokes.filter((s) => !idSet.has(s.id));
+      localStore.publishedIds = localStore.publishedIds.filter((id) => !idSet.has(id));
+      saveLocalStore(localStore);
+    }
+    clearCanvasSelection();
+    renderCanvas();
+    renderHUD();
+    showNotice(`Deleted ${ids.length} selected stroke${ids.length === 1 ? "" : "s"}.`);
+  } catch (err) {
+    showNotice(err?.message || "Unable to delete selected strokes.");
   }
 }
 
@@ -3822,6 +4109,18 @@ function renderModal(options = {}) {
         <button class="btn terracotta" id="btn-confirm-mod-delete-stroke">Delete Stroke</button>
       </div>
     `;
+  } else if (state.activeModal === "delete_selected_area" && state.deleteAreaTarget) {
+    const t = state.deleteAreaTarget;
+    const count = t.strokes.length;
+    inner = `
+      <div class="sheet-handle"></div>
+      <h2 class="sheet-title" id="modal-sheet-title">Delete ${count} selected stroke${count === 1 ? "" : "s"}?</h2>
+      <p class="sheet-subtitle">This permanently removes ${escapeHtml(t.label)} from ${state.user ? "the live public wall for everyone" : "this browser"}.</p>
+      <div class="btn-row">
+        <button class="btn" id="btn-close-modal">Cancel</button>
+        <button class="btn terracotta" id="btn-confirm-delete-area">Delete ${count} Stroke${count === 1 ? "" : "s"}</button>
+      </div>
+    `;
   } else if (state.activeModal === "mod_purge_artist" && state.modPurgeArtistTarget) {
     const t = state.modPurgeArtistTarget;
     inner = `
@@ -4337,6 +4636,13 @@ function renderModal(options = {}) {
       state.modDeleteStrokeTarget = null;
       closeModal();
       await handleModDeleteStroke(target.id, target.authorName);
+    };
+  } else if (state.activeModal === "delete_selected_area" && state.deleteAreaTarget) {
+    document.getElementById("btn-confirm-delete-area").onclick = async () => {
+      const target = state.deleteAreaTarget;
+      state.deleteAreaTarget = null;
+      closeModal();
+      await handleDeleteSelectedStrokes(target.strokes);
     };
   } else if (state.activeModal === "mod_purge_artist" && state.modPurgeArtistTarget) {
     document.getElementById("btn-confirm-mod-purge").onclick = async () => {
@@ -4904,10 +5210,9 @@ window.addEventListener("keydown", (e) => {
       e.preventDefault();
       state.showPigments = false;
       renderHUD();
-    } else if (state.inspectedArtist) {
+    } else if (state.inspectedArtist || state.selectedArea || state.selectionBox) {
       e.preventDefault();
-      state.inspectedArtist = null;
-      state.inspectedStroke = null;
+      clearCanvasSelection();
       renderCanvas();
       renderHUD();
     }

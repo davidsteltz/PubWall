@@ -1265,6 +1265,89 @@ export function findNearestStroke(strokes, worldX, worldY, toleranceWorld, spati
   return best;
 }
 
+function segmentIntersectsRect(ax, ay, bx, by, rMinX, rMinY, rMaxX, rMaxY) {
+  // Liang-Barsky line clipping against axis-aligned rectangle
+  let t0 = 0;
+  let t1 = 1;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const checks = [
+    [-dx, ax - rMinX],
+    [dx, rMaxX - ax],
+    [-dy, ay - rMinY],
+    [dy, rMaxY - ay]
+  ];
+  for (let i = 0; i < 4; i++) {
+    const p = checks[i][0];
+    const q = checks[i][1];
+    if (Math.abs(p) < 1e-8) {
+      if (q < 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return t0 <= t1;
+}
+
+export function findStrokesInRect(strokes, minX, minY, maxX, maxY, spatialIndex = null) {
+  const rMinX = Math.min(minX, maxX);
+  const rMaxX = Math.max(minX, maxX);
+  const rMinY = Math.min(minY, maxY);
+  const rMaxY = Math.max(minY, maxY);
+  const candidates = spatialIndex
+    ? spatialIndex.queryVisible(rMinX - 32, rMinY - 32, rMaxX + 32, rMaxY + 32)
+    : strokes;
+
+  const hits = [];
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const s = candidates[idx];
+    const count = Math.min(s.pointsX.length, s.pointsY.length);
+    if (count === 0) continue;
+    const pad = (s.strokeWidth || 4) * 0.5;
+    if (s.maxX < rMinX - pad || s.minX > rMaxX + pad || s.maxY < rMinY - pad || s.minY > rMaxY + pad) {
+      continue;
+    }
+    const exMinX = rMinX - pad;
+    const exMaxX = rMaxX + pad;
+    const exMinY = rMinY - pad;
+    const exMaxY = rMaxY + pad;
+
+    let matched = false;
+    if (count === 1) {
+      const px = s.pointsX[0];
+      const py = s.pointsY[0];
+      matched = px >= exMinX && px <= exMaxX && py >= exMinY && py <= exMaxY;
+    } else {
+      for (let i = 0; i < count - 1; i++) {
+        if (
+          segmentIntersectsRect(
+            s.pointsX[i],
+            s.pointsY[i],
+            s.pointsX[i + 1],
+            s.pointsY[i + 1],
+            exMinX,
+            exMinY,
+            exMaxX,
+            exMaxY
+          )
+        ) {
+          matched = true;
+          break;
+        }
+      }
+    }
+    if (matched) hits.push(s);
+  }
+  return hits;
+}
+
 export function drawMinimap(canvas, strokes, camera, viewW, viewH, freshPulses = [], lockedBounds = null) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;

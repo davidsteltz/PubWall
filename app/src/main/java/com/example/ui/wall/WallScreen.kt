@@ -111,8 +111,11 @@ import com.example.data.WallStrokeMerger
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.ActiveStencilControlBar
+import com.example.ui.canvas.ConfirmDeleteSelectedStrokesDialog
 import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
+import com.example.ui.canvas.SelectedAreaInspectorCard
+import com.example.ui.canvas.SelectedWallArea
 import com.example.ui.canvas.WallGridStyle
 import com.example.ui.canvas.WallMinimap
 import com.example.ui.components.ServerQuotaBanner
@@ -230,6 +233,8 @@ fun WallScreen(
     var inspectedStroke by remember { mutableStateOf<WallStroke?>(null) }
     var inspectedStrokeTool by remember { mutableStateOf<DrawingTool?>(null) }
     var inspectedIsSelf by remember { mutableStateOf(false) }
+    var selectedArea by remember { mutableStateOf<SelectedWallArea?>(null) }
+    var pendingDeleteArea by remember { mutableStateOf<Pair<List<WallStroke>, String>?>(null) }
     var directReportTarget by remember { mutableStateOf<ArtistWallEntry?>(null) }
     var directBlockTarget by remember { mutableStateOf<ArtistWallEntry?>(null) }
     var directModDeleteStroke by remember { mutableStateOf<WallStroke?>(null) }
@@ -324,14 +329,16 @@ fun WallScreen(
 
     val zoomPercent = (uiState.camera.zoom * 100f).roundToInt()
 
-    val highlightedStrokeIds = remember(inspectedStroke?.id, strokes.size) {
-        inspectedStroke?.let { StrokeHitTester.findContiguousStrokeIds(it, strokes) } ?: emptySet()
+    val highlightedStrokeIds = remember(selectedArea, inspectedStroke?.id, strokes.size) {
+        selectedArea?.strokeIds
+            ?: inspectedStroke?.let { StrokeHitTester.findContiguousStrokeIds(it, strokes) }
+            ?: emptySet()
     }
     var spaceReturnMode by remember { mutableStateOf<InteractionMode?>(null) }
     val anyOverlayOpen = showStudioSheet || showAtlasSheet || showSafetySheet || showArchiveSheet ||
         showAdminSheet || showGuidelinesViewer || showPrivacyPolicySheet ||
         showDeleteAccountDialog || directReportTarget != null || directBlockTarget != null ||
-        !uiState.profile.guidelinesAccepted
+        pendingDeleteArea != null || !uiState.profile.guidelinesAccepted
 
     val rootFocusRequester = remember { FocusRequester() }
     LaunchedEffect(anyOverlayOpen) {
@@ -354,11 +361,12 @@ fun WallScreen(
                                 showPigmentDrawer = false
                                 true
                             }
-                            inspectedArtist != null || inspectedStroke != null -> {
+                            inspectedArtist != null || inspectedStroke != null || selectedArea != null -> {
                                 inspectedArtist = null
                                 inspectedStroke = null
                                 inspectedStrokeTool = null
                                 inspectedIsSelf = false
+                                selectedArea = null
                                 true
                             }
                             else -> false
@@ -445,12 +453,14 @@ fun WallScreen(
                 uiState.interactionMode
             },
             highlightedStrokeIds = highlightedStrokeIds,
+            selectedAreaWorldBounds = selectedArea?.worldBoundsArray,
             allowInspectInPan = uiState.wallGazerMode,
             richSurfaceGrain = uiState.performanceSettings.richSurfaceGrain,
             gridStyle = gridStyle,
             activeStencil = if (uiState.wallGazerMode) null else uiState.activeStencil,
             onUpdateStencil = { viewModel.updateActiveStencil(it) },
             onInspectTap = { worldPoint ->
+                selectedArea = null
                 val hit = StrokeHitTester.findNearestStroke(
                     strokes = strokes,
                     worldPoint = worldPoint,
@@ -483,6 +493,50 @@ fun WallScreen(
                     )
                 }
             },
+            onSelectWorldRect = { minX, minY, maxX, maxY ->
+                val hits = StrokeHitTester.findStrokesInRect(
+                    strokes = strokes,
+                    minX = minX,
+                    minY = minY,
+                    maxX = maxX,
+                    maxY = maxY,
+                    spatialIndex = spatialIndex
+                )
+                if (hits.isEmpty()) {
+                    selectedArea = null
+                    inspectedArtist = null
+                    inspectedStroke = null
+                    inspectedStrokeTool = null
+                    inspectedIsSelf = false
+                    gridNotice = "No drawings in selected area."
+                } else {
+                    val area = SelectedWallArea(minX, minY, maxX, maxY, hits)
+                    selectedArea = area
+                    if (area.artistGroups.size == 1) {
+                        val only = area.artistGroups.first()
+                        val latest = only.strokes.last()
+                        inspectedIsSelf = only.userId == currentUserId
+                        inspectedStroke = latest
+                        inspectedStrokeTool = latest.tool
+                        inspectedArtist = ArtistWallEntry(
+                            userId = only.userId,
+                            authorName = only.authorName,
+                            latestStrokeId = latest.id,
+                            latestChunkId = latest.chunkId,
+                            strokeCount = only.strokes.size,
+                            isInCurrentSector = true,
+                            previewStrokes = only.strokes.takeLast(80),
+                            focusCenterX = (minX + maxX) * 0.5f,
+                            focusCenterY = (minY + maxY) * 0.5f
+                        )
+                    } else {
+                        inspectedArtist = null
+                        inspectedStroke = null
+                        inspectedStrokeTool = null
+                        inspectedIsSelf = false
+                    }
+                }
+            },
             onViewportSizeChanged = {
                 viewportSize = it
                 viewModel.updateViewportSize(it.width.toFloat(), it.height.toFloat())
@@ -490,6 +544,7 @@ fun WallScreen(
             onBeginStroke = {
                 inspectedArtist = null
                 inspectedStroke = null
+                selectedArea = null
                 viewModel.beginStroke(it)
             },
             onExtendStroke = { viewModel.extendStroke(it) },
@@ -1063,6 +1118,7 @@ fun WallScreen(
                 exit = slideOutVertically { it / 2 } + fadeOut()
             ) {
                 val target = inspectedArtist
+                val areaForSingle = selectedArea
                 if (target != null) {
                     val sectorPair = WallSectorMath.parseSector(target.latestChunkId)
                     val sectorText = if (sectorPair != null) {
@@ -1071,8 +1127,14 @@ fun WallScreen(
                         target.latestChunkId
                     }
                     val subtitleParts = buildList {
-                        inspectedStrokeTool?.displayName?.let { add(it) }
-                        add("${target.strokeCount} stroke${if (target.strokeCount == 1) "" else "s"}")
+                        if (areaForSingle == null || areaForSingle.strokes.size <= 1) {
+                            inspectedStrokeTool?.displayName?.let { add(it) }
+                        }
+                        if (areaForSingle != null) {
+                            add("${areaForSingle.strokes.size} selected stroke${if (areaForSingle.strokes.size == 1) "" else "s"}")
+                        } else {
+                            add("${target.strokeCount} stroke${if (target.strokeCount == 1) "" else "s"}")
+                        }
                         add(sectorText)
                     }.joinToString(" · ")
 
@@ -1115,6 +1177,7 @@ fun WallScreen(
                                     onClick = {
                                         inspectedArtist = null
                                         inspectedStroke = null
+                                        selectedArea = null
                                     },
                                     modifier = Modifier.testTag("close_stroke_inspector_button")
                                 ) {
@@ -1213,35 +1276,78 @@ fun WallScreen(
                                     }
                                 }
                             }
-                            val showModDelete = uiState.staffRole.canModerate && inspectedStroke != null
-                            if (!inspectedIsSelf || showModDelete) {
+                            val deletableSingleArea = areaForSingle?.strokes?.filter {
+                                uiState.staffRole.canModerate || it.userId == currentUserId
+                            } ?: if (inspectedStroke != null && (uiState.staffRole.canModerate || inspectedIsSelf)) {
+                                listOfNotNull(inspectedStroke)
+                            } else {
+                                emptyList()
+                            }
+                            if (!inspectedIsSelf || deletableSingleArea.isNotEmpty() || areaForSingle != null) {
                                 HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.7f))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (showModDelete) {
-                                        TextButton(
-                                            onClick = { directModDeleteStroke = inspectedStroke },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                            modifier = Modifier.testTag("inspector_mod_delete_stroke_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = PubWallIcons.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = stringResource(R.string.admin_delete_stroke_action),
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.error
-                                            )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (deletableSingleArea.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = {
+                                                    if (deletableSingleArea.size == 1 && !inspectedIsSelf && uiState.staffRole.canModerate) {
+                                                        directModDeleteStroke = deletableSingleArea.first()
+                                                    } else {
+                                                        val desc = if (inspectedIsSelf) {
+                                                            "your ${deletableSingleArea.size} selected stroke${if (deletableSingleArea.size == 1) "" else "s"}"
+                                                        } else {
+                                                            "${deletableSingleArea.size} selected stroke${if (deletableSingleArea.size == 1) "" else "s"} by ${target.authorName}"
+                                                        }
+                                                        pendingDeleteArea = deletableSingleArea to desc
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier.testTag("inspector_mod_delete_stroke_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = PubWallIcons.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = if (deletableSingleArea.size > 1) {
+                                                        stringResource(R.string.selected_area_delete_count, deletableSingleArea.size)
+                                                    } else {
+                                                        stringResource(R.string.admin_delete_stroke_action)
+                                                    },
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            }
                                         }
-                                    } else {
-                                        Spacer(modifier = Modifier.width(1.dp))
+                                        if (areaForSingle != null) {
+                                            TextButton(
+                                                onClick = {
+                                                    viewModel.zoomToWorldRect(
+                                                        areaForSingle.minX,
+                                                        areaForSingle.minY,
+                                                        areaForSingle.maxX,
+                                                        areaForSingle.maxY,
+                                                        viewportSize.width.toFloat().coerceAtLeast(400f),
+                                                        viewportSize.height.toFloat().coerceAtLeast(400f)
+                                                    )
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier.testTag("inspector_zoom_selected_area_button")
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.selected_area_zoom_in_short),
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = EspressoInk
+                                                )
+                                            }
+                                        }
                                     }
                                     if (!inspectedIsSelf) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1278,6 +1384,63 @@ fun WallScreen(
                             }
                         }
                     }
+                }
+            }
+
+            // Floating Multi-Artist Selected Area Inspector Card
+            AnimatedVisibility(
+                visible = inspectedArtist == null && selectedArea != null,
+                enter = slideInVertically { it / 2 } + fadeIn(),
+                exit = slideOutVertically { it / 2 } + fadeOut()
+            ) {
+                val area = selectedArea
+                if (area != null) {
+                    val deletable = area.strokes.filter {
+                        uiState.staffRole.canModerate || it.userId == currentUserId
+                    }
+                    SelectedAreaInspectorCard(
+                        area = area,
+                        deletableStrokes = deletable,
+                        canModerate = uiState.staffRole.canModerate,
+                        onDismiss = { selectedArea = null },
+                        onSelectArtistGroup = { group ->
+                            val narrowed = SelectedWallArea(area.minX, area.minY, area.maxX, area.maxY, group.strokes)
+                            selectedArea = narrowed
+                            val latest = group.strokes.last()
+                            inspectedIsSelf = group.userId == currentUserId
+                            inspectedStroke = latest
+                            inspectedStrokeTool = latest.tool
+                            inspectedArtist = ArtistWallEntry(
+                                userId = group.userId,
+                                authorName = group.authorName,
+                                latestStrokeId = latest.id,
+                                latestChunkId = latest.chunkId,
+                                strokeCount = group.strokes.size,
+                                isInCurrentSector = true,
+                                previewStrokes = group.strokes.takeLast(80),
+                                focusCenterX = (area.minX + area.maxX) * 0.5f,
+                                focusCenterY = (area.minY + area.maxY) * 0.5f
+                            )
+                        },
+                        onZoomToArea = {
+                            viewModel.zoomToWorldRect(
+                                area.minX,
+                                area.minY,
+                                area.maxX,
+                                area.maxY,
+                                viewportSize.width.toFloat().coerceAtLeast(400f),
+                                viewportSize.height.toFloat().coerceAtLeast(400f)
+                            )
+                        },
+                        onRequestDelete = { list ->
+                            val desc = if (uiState.staffRole.canModerate) {
+                                "${list.size} selected strokes across ${area.artistGroups.size} artists"
+                            } else {
+                                "your ${list.size} stroke${if (list.size == 1) "" else "s"} in this area"
+                            }
+                            pendingDeleteArea = list to desc
+                        }
+                    )
                 }
             }
 
@@ -1831,8 +1994,25 @@ fun WallScreen(
                 if (inspectedStroke?.id == stroke.id) {
                     inspectedArtist = null
                     inspectedStroke = null
+                    selectedArea = null
                 }
                 directModDeleteStroke = null
+            }
+        )
+    }
+
+    pendingDeleteArea?.let { (strokesToDelete, description) ->
+        ConfirmDeleteSelectedStrokesDialog(
+            count = strokesToDelete.size,
+            description = description,
+            isLiveWall = true,
+            onDismiss = { pendingDeleteArea = null },
+            onConfirm = {
+                viewModel.deleteSelectedStrokes(strokesToDelete.map { it.id })
+                pendingDeleteArea = null
+                selectedArea = null
+                inspectedArtist = null
+                inspectedStroke = null
             }
         )
     }

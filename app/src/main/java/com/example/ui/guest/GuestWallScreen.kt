@@ -115,8 +115,11 @@ import com.example.data.WallStrokeMerger
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.ActiveStencilControlBar
+import com.example.ui.canvas.ConfirmDeleteSelectedStrokesDialog
 import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
+import com.example.ui.canvas.SelectedAreaInspectorCard
+import com.example.ui.canvas.SelectedWallArea
 import com.example.ui.canvas.WallGridStyle
 import com.example.ui.canvas.WallMinimap
 import com.example.ui.components.ServerQuotaBanner
@@ -677,12 +680,17 @@ fun GuestWallScreen(
         )
     }
 
-    val highlightedStrokeIds = remember(inspectedStroke?.id, displayedWallStrokes.size) {
-        inspectedStroke?.let { StrokeHitTester.findContiguousStrokeIds(it, displayedWallStrokes) } ?: emptySet()
+    var selectedArea by remember { mutableStateOf<SelectedWallArea?>(null) }
+    var pendingDeleteArea by remember { mutableStateOf<Pair<List<WallStroke>, String>?>(null) }
+
+    val highlightedStrokeIds = remember(selectedArea, inspectedStroke?.id, displayedWallStrokes.size) {
+        selectedArea?.strokeIds
+            ?: inspectedStroke?.let { StrokeHitTester.findContiguousStrokeIds(it, displayedWallStrokes) }
+            ?: emptySet()
     }
     var spaceReturnMode by remember { mutableStateOf<InteractionMode?>(null) }
     val anyOverlayOpen = showStudioSheet || showAtlasSheet || showArchiveSheet ||
-        showGuidelinesViewer || showPrivacyPolicySheet || showClearDataDialog
+        showGuidelinesViewer || showPrivacyPolicySheet || showClearDataDialog || pendingDeleteArea != null
 
     val rootFocusRequester = remember { FocusRequester() }
     LaunchedEffect(anyOverlayOpen) {
@@ -705,8 +713,9 @@ fun GuestWallScreen(
                                 showPigmentDrawer = false
                                 true
                             }
-                            inspectedStroke != null -> {
+                            inspectedStroke != null || selectedArea != null -> {
                                 inspectedStroke = null
+                                selectedArea = null
                                 true
                             }
                             else -> false
@@ -801,12 +810,14 @@ fun GuestWallScreen(
                 interactionMode
             },
             highlightedStrokeIds = highlightedStrokeIds,
+            selectedAreaWorldBounds = selectedArea?.worldBoundsArray,
             allowInspectInPan = isGazer,
             richSurfaceGrain = performanceSettings.richSurfaceGrain,
             gridStyle = gridStyle,
             activeStencil = if (isGazer) null else activeStencil,
             onUpdateStencil = { activeStencil = it.sanitized() },
             onInspectTap = { worldPoint ->
+                selectedArea = null
                 inspectedStroke = StrokeHitTester.findNearestStroke(
                     strokes = displayedWallStrokes,
                     worldPoint = worldPoint,
@@ -814,11 +825,35 @@ fun GuestWallScreen(
                     spatialIndex = spatialIndex
                 )
             },
+            onSelectWorldRect = { minX, minY, maxX, maxY ->
+                val hits = StrokeHitTester.findStrokesInRect(
+                    strokes = displayedWallStrokes,
+                    minX = minX,
+                    minY = minY,
+                    maxX = maxX,
+                    maxY = maxY,
+                    spatialIndex = spatialIndex
+                )
+                if (hits.isEmpty()) {
+                    selectedArea = null
+                    inspectedStroke = null
+                    notice = "No drawings in selected area."
+                } else {
+                    val area = SelectedWallArea(minX, minY, maxX, maxY, hits)
+                    selectedArea = area
+                    inspectedStroke = if (area.artistGroups.size == 1 && area.strokes.size == 1) {
+                        area.strokes.last()
+                    } else {
+                        null
+                    }
+                }
+            },
             onViewportSizeChanged = { viewportSize = it },
             onBeginStroke = { pt ->
                 if (isGazer) return@InfiniteWallCanvas
                 hasUserMovedCamera = true
                 inspectedStroke = null
+                selectedArea = null
                 if (isQuotaExhausted) {
                     notice = "Hourly limit reached ($MAX_STROKES_PER_HOUR/$MAX_STROKES_PER_HOUR). " +
                         "Resets in ${QuotaClock.formatCountdown(secondsUntilQuotaReset)}."
@@ -1317,6 +1352,41 @@ fun GuestWallScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Selected Area Inspector Card (multi-artist or marquee area)
+            AnimatedVisibility(
+                visible = inspectedStroke == null && selectedArea != null,
+                enter = slideInVertically { it / 2 } + fadeIn(),
+                exit = slideOutVertically { it / 2 } + fadeOut()
+            ) {
+                val area = selectedArea
+                if (area != null) {
+                    val deletable = area.strokes.filter { it.userId == localState.deviceId }
+                    SelectedAreaInspectorCard(
+                        area = area,
+                        deletableStrokes = deletable,
+                        canModerate = false,
+                        onDismiss = { selectedArea = null },
+                        onSelectArtistGroup = { group ->
+                            selectedArea = SelectedWallArea(area.minX, area.minY, area.maxX, area.maxY, group.strokes)
+                            inspectedStroke = group.strokes.last()
+                        },
+                        onZoomToArea = {
+                            zoomToRect(
+                                area.minX,
+                                area.minY,
+                                area.maxX,
+                                area.maxY,
+                                viewportSize.width.toFloat().coerceAtLeast(400f),
+                                viewportSize.height.toFloat().coerceAtLeast(400f)
+                            )
+                        },
+                        onRequestDelete = { list ->
+                            pendingDeleteArea = list to "your ${list.size} local stroke${if (list.size == 1) "" else "s"} in this area"
+                        }
+                    )
+                }
+            }
+
             // Compact Stroke Inspector Card (Pigment Sampler + Admire Count)
             AnimatedVisibility(
                 visible = inspectedStroke != null,
@@ -1369,7 +1439,10 @@ fun GuestWallScreen(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { inspectedStroke = null },
+                                    onClick = {
+                                        inspectedStroke = null
+                                        selectedArea = null
+                                    },
                                     modifier = Modifier.testTag("guest_dismiss_inspector_button")
                                 ) {
                                     Icon(
@@ -1965,6 +2038,7 @@ fun GuestWallScreen(
                 draftPoints = emptyList()
                 newlyUnlockedTool = null
                 inspectedStroke = null
+                selectedArea = null
                 localState = localStore.clearAllLocalData()
                 savedCorners = localStore.loadLocalBookmarks()
                 selectedTool = DrawingTool.GRAPHITE_PENCIL
@@ -1972,6 +2046,23 @@ fun GuestWallScreen(
                 strokeWidth = DrawingTool.GRAPHITE_PENCIL.defaultWidth
                 camera = CameraState(0f, 0f, 1f)
                 notice = "Cleared local device cookie & saved strokes."
+            }
+        )
+    }
+
+    pendingDeleteArea?.let { (strokesToDelete, description) ->
+        ConfirmDeleteSelectedStrokesDialog(
+            count = strokesToDelete.size,
+            description = description,
+            isLiveWall = false,
+            onDismiss = { pendingDeleteArea = null },
+            onConfirm = {
+                val ids = strokesToDelete.map { it.id }.toSet()
+                localState = localStore.removeStrokesByIds(ids)
+                pendingDeleteArea = null
+                selectedArea = null
+                inspectedStroke = null
+                notice = "Deleted ${ids.size} selected stroke${if (ids.size == 1) "" else "s"}."
             }
         )
     }

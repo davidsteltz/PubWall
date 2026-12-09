@@ -569,6 +569,106 @@ object StrokeHitTester {
         return bestStroke
     }
 
+    /**
+     * Finds all strokes whose polyline geometry intersects the axis-aligned world rectangle.
+     */
+    fun findStrokesInRect(
+        strokes: List<WallStroke>,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float,
+        spatialIndex: SpatialStrokeIndex? = null
+    ): List<WallStroke> {
+        val rMinX = minOf(minX, maxX)
+        val rMaxX = maxOf(minX, maxX)
+        val rMinY = minOf(minY, maxY)
+        val rMaxY = maxOf(minY, maxY)
+        val candidates = spatialIndex?.queryVisible(
+            worldLeft = rMinX - 32f,
+            worldTop = rMinY - 32f,
+            worldRight = rMaxX + 32f,
+            worldBottom = rMaxY + 32f
+        ) ?: strokes
+
+        val hits = ArrayList<WallStroke>()
+        for (s in candidates) {
+            val count = minOf(s.pointsX.size, s.pointsY.size)
+            if (count == 0) continue
+            val pad = (s.strokeWidth.toFloat() * 0.5f).coerceAtLeast(1f)
+            if (s.maxX < rMinX - pad || s.minX > rMaxX + pad ||
+                s.maxY < rMinY - pad || s.minY > rMaxY + pad
+            ) {
+                continue
+            }
+            val exMinX = rMinX - pad
+            val exMaxX = rMaxX + pad
+            val exMinY = rMinY - pad
+            val exMaxY = rMaxY + pad
+            val matched = if (count == 1) {
+                val px = s.pointsX[0].toFloat()
+                val py = s.pointsY[0].toFloat()
+                px in exMinX..exMaxX && py in exMinY..exMaxY
+            } else {
+                var any = false
+                for (i in 0 until count - 1) {
+                    if (segmentIntersectsRect(
+                            ax = s.pointsX[i].toFloat(),
+                            ay = s.pointsY[i].toFloat(),
+                            bx = s.pointsX[i + 1].toFloat(),
+                            by = s.pointsY[i + 1].toFloat(),
+                            rMinX = exMinX,
+                            rMinY = exMinY,
+                            rMaxX = exMaxX,
+                            rMaxY = exMaxY
+                        )
+                    ) {
+                        any = true
+                        break
+                    }
+                }
+                any
+            }
+            if (matched) hits.add(s)
+        }
+        return hits
+    }
+
+    private fun segmentIntersectsRect(
+        ax: Float,
+        ay: Float,
+        bx: Float,
+        by: Float,
+        rMinX: Float,
+        rMinY: Float,
+        rMaxX: Float,
+        rMaxY: Float
+    ): Boolean {
+        var t0 = 0f
+        var t1 = 1f
+        val dx = bx - ax
+        val dy = by - ay
+        val pArr = floatArrayOf(-dx, dx, -dy, dy)
+        val qArr = floatArrayOf(ax - rMinX, rMaxX - ax, ay - rMinY, rMaxY - ay)
+        for (i in 0..3) {
+            val p = pArr[i]
+            val q = qArr[i]
+            if (kotlin.math.abs(p) < 1e-6f) {
+                if (q < 0f) return false
+            } else {
+                val r = q / p
+                if (p < 0f) {
+                    if (r > t1) return false
+                    if (r > t0) t0 = r
+                } else {
+                    if (r < t0) return false
+                    if (r < t1) t1 = r
+                }
+            }
+        }
+        return t0 <= t1
+    }
+
     private fun distToSegmentSq(
         px: Float,
         py: Float,

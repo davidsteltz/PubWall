@@ -1008,6 +1008,28 @@ class WallRepository(
         }
     }
 
+    suspend fun deleteStrokesByIds(strokeIds: List<String>): Result<List<String>> {
+        val unique = strokeIds.filter { it.isNotBlank() }.distinct()
+        if (unique.isEmpty()) return Result.success(emptyList())
+        val path = "wall_strokes"
+        return try {
+            requireUserId()
+            for (chunk in unique.chunked(200)) {
+                val batch = db.batch()
+                for (id in chunk) {
+                    batch.delete(db.collection("wall_strokes").document(id))
+                }
+                batch.commit().await()
+            }
+            Result.success(unique)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun moderatorDeleteArtistStrokes(
         targetUserId: String,
         maxCount: Int = 50

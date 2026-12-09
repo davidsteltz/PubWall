@@ -684,6 +684,21 @@ export class CloudWallBridge {
     await this.sdk.deleteDoc(this.sdk.doc(this.db, "wall_strokes", strokeId));
   }
 
+  async deleteStrokesByIds(strokeIds) {
+    const unique = Array.from(new Set((strokeIds || []).filter(Boolean)));
+    if (unique.length === 0) return [];
+    const chunkSize = 200;
+    for (let i = 0; i < unique.length; i += chunkSize) {
+      const slice = unique.slice(i, i + chunkSize);
+      const batch = this.sdk.writeBatch(this.db);
+      for (const id of slice) {
+        batch.delete(this.sdk.doc(this.db, "wall_strokes", id));
+      }
+      await batch.commit();
+    }
+    return unique;
+  }
+
   async moderatorDeleteArtistStrokes(targetUid, maxCount = 50) {
     if (!targetUid) throw new Error("Target artist UID is required.");
     const q = this.sdk.query(

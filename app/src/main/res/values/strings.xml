@@ -242,6 +242,19 @@
     <string name="street_kit_surprise_title">Surprise Unlocked: Street Kit!</string>
     <string name="street_kit_surprise_subtitle">1,000 strokes milestone — 3 spray cans &amp; 6 hold-and-spray stencils are now in your brush drawer.</string>
     <string name="street_kit_surprise_action">Equip Spray</string>
+
+    <!-- Rectangular Area Selection -->
+    <string name="selected_area_title">Selected Area</string>
+    <string name="selected_area_subtitle">%1$d strokes · %2$d artists · S(%3$d,%4$d)</string>
+    <string name="selected_area_zoom_action">Zoom to Area</string>
+    <string name="selected_area_zoom_in_short">Zoom In</string>
+    <string name="selected_area_delete_all">Delete All (%1$d)</string>
+    <string name="selected_area_delete_mine">Delete Mine (%1$d)</string>
+    <string name="selected_area_delete_count">Delete %1$d Strokes</string>
+    <string name="selected_area_confirm_delete_title">Delete %1$d selected strokes?</string>
+    <string name="selected_area_confirm_delete_cloud">This permanently removes %1$s from the live public wall for everyone.</string>
+    <string name="selected_area_confirm_delete_local">This permanently removes %1$s from this device.</string>
+    <string name="selected_area_confirm_delete_action">Delete (%1$d)</string>
 </resources>
 
 

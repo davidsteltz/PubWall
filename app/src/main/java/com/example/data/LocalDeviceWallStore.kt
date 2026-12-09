@@ -152,6 +152,19 @@ class LocalDeviceWallStore(context: Context) {
         return updatedState
     }
 
+    fun removeStrokesByIds(ids: Set<String>): LocalDeviceState {
+        if (ids.isEmpty()) return loadState()
+        val current = loadState()
+        val remaining = current.strokes.filterNot { it.localId in ids }
+        if (remaining.size == current.strokes.size) return current
+        val updatedState = current.copy(
+            strokes = remaining,
+            publishedStrokeIds = current.publishedStrokeIds - ids
+        )
+        persistState(updatedState)
+        return updatedState
+    }
+
     fun updatePreferences(
         artistName: String? = null,
         selectedTool: DrawingTool? = null,

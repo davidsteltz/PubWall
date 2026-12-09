@@ -34,6 +34,7 @@ import com.example.data.DrawingTool
 import com.example.data.SpatialStrokeIndex
 import com.example.data.StencilMask
 import com.example.data.StrokeBlendMode
+import com.example.data.StrokeHitTester
 import com.example.data.StrokePoint
 import com.example.data.WallStroke
 import com.example.ui.canvas.TactileStrokeRenderer.drawActiveStencilOverlay
@@ -75,7 +76,9 @@ fun InfiniteWallCanvas(
     strokeBlendMode: StrokeBlendMode = StrokeBlendMode.NORMAL,
     spatialIndex: SpatialStrokeIndex? = null,
     highlightedStrokeIds: Set<String> = emptySet(),
+    selectedAreaWorldBounds: FloatArray? = null,
     onInspectTap: ((StrokePoint) -> Unit)? = null,
+    onSelectWorldRect: ((minX: Float, minY: Float, maxX: Float, maxY: Float) -> Unit)? = null,
     allowInspectInPan: Boolean = false,
     richSurfaceGrain: Boolean = true,
     gridStyle: WallGridStyle = WallGridStyle.SQUARE,
@@ -85,6 +88,8 @@ fun InfiniteWallCanvas(
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var zoomBoxStart by remember { mutableStateOf<Offset?>(null) }
     var zoomBoxCurrent by remember { mutableStateOf<Offset?>(null) }
+    var selectBoxStart by remember { mutableStateOf<Offset?>(null) }
+    var selectBoxCurrent by remember { mutableStateOf<Offset?>(null) }
     var sprayHoldWorldPos by remember { mutableStateOf<StrokePoint?>(null) }
     val resolvedSpatialIndex = spatialIndex ?: remember(strokes) { SpatialStrokeIndex.build(strokes) }
 
@@ -93,6 +98,7 @@ fun InfiniteWallCanvas(
     val latestTool by rememberUpdatedState(selectedTool)
     val latestSize by rememberUpdatedState(canvasSize)
     val latestOnInspectTap by rememberUpdatedState(onInspectTap)
+    val latestOnSelectWorldRect by rememberUpdatedState(onSelectWorldRect)
     val latestAllowInspectInPan by rememberUpdatedState(allowInspectInPan)
     val latestActiveStencil by rememberUpdatedState(activeStencil)
     val latestOnUpdateStencil by rememberUpdatedState(onUpdateStencil)
@@ -208,7 +214,11 @@ fun InfiniteWallCanvas(
                                 zoomBoxStart = firstDown.position
                                 zoomBoxCurrent = firstDown.position
                             }
-                            InteractionMode.PAN, InteractionMode.SELECT -> Unit
+                            InteractionMode.SELECT -> {
+                                selectBoxStart = firstDown.position
+                                selectBoxCurrent = firstDown.position
+                            }
+                            InteractionMode.PAN -> Unit
                         }
                     }
 
@@ -251,7 +261,21 @@ fun InfiniteWallCanvas(
                                         }
                                     }
                                     InteractionMode.SELECT -> {
-                                        if (totalSingleDrag < 20f) {
+                                        val start = selectBoxStart
+                                        val end = selectBoxCurrent
+                                        selectBoxStart = null
+                                        selectBoxCurrent = null
+                                        if (start != null && end != null) {
+                                            val dx = abs(end.x - start.x)
+                                            val dy = abs(end.y - start.y)
+                                            if (dx < 18f && dy < 18f) {
+                                                latestOnInspectTap?.invoke(screenToWorld(start))
+                                            } else {
+                                                val wA = screenToWorld(Offset(min(start.x, end.x), min(start.y, end.y)))
+                                                val wB = screenToWorld(Offset(max(start.x, end.x), max(start.y, end.y)))
+                                                latestOnSelectWorldRect?.invoke(wA.x, wA.y, wB.x, wB.y)
+                                            }
+                                        } else if (totalSingleDrag < 20f) {
                                             latestOnInspectTap?.invoke(screenToWorld(firstDown.position))
                                         }
                                     }
@@ -271,6 +295,8 @@ fun InfiniteWallCanvas(
                                 }
                                 zoomBoxStart = null
                                 zoomBoxCurrent = null
+                                selectBoxStart = null
+                                selectBoxCurrent = null
                             }
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
@@ -344,6 +370,8 @@ fun InfiniteWallCanvas(
                                         val dy = pos.y - lastSinglePos.y
                                         if (dx != 0f || dy != 0f) {
                                             totalSingleDrag += hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                                            selectBoxCurrent = pos
+                                            active.consume()
                                         }
                                     }
                                     InteractionMode.ZOOM_REGION -> {
@@ -372,10 +400,30 @@ fun InfiniteWallCanvas(
             worldBottom = camera.centerY + halfH / camera.zoom + worldPad
         )
 
-        // 2. Highlight glow underlay for an inspected stroke and its contiguous drawing cluster
-        if (highlightedStrokeIds.isNotEmpty()) {
+        // 2. Highlight glow underlay for inspected stroke, selected area, or live drag marquee
+        val sStart = selectBoxStart
+        val sEnd = selectBoxCurrent
+        val effectiveHighlightIds = if (
+            sStart != null && sEnd != null &&
+            (abs(sEnd.x - sStart.x) > 8f || abs(sEnd.y - sStart.y) > 8f)
+        ) {
+            val wA = screenToWorld(Offset(min(sStart.x, sEnd.x), min(sStart.y, sEnd.y)))
+            val wB = screenToWorld(Offset(max(sStart.x, sEnd.x), max(sStart.y, sEnd.y)))
+            StrokeHitTester.findStrokesInRect(
+                strokes = strokes,
+                minX = wA.x,
+                minY = wA.y,
+                maxX = wB.x,
+                maxY = wB.y,
+                spatialIndex = resolvedSpatialIndex
+            ).map { it.id }.toSet()
+        } else {
+            highlightedStrokeIds
+        }
+
+        if (effectiveHighlightIds.isNotEmpty()) {
             for (stroke in visibleStrokes) {
-                if (stroke.id !in highlightedStrokeIds) continue
+                if (stroke.id !in effectiveHighlightIds) continue
                 val count = min(stroke.pointsX.size, stroke.pointsY.size)
                 if (count == 0) continue
                 val screenW = (stroke.strokeWidth.toFloat() * camera.zoom).coerceAtLeast(3f)
@@ -433,7 +481,62 @@ fun InfiniteWallCanvas(
             drawActiveStencilOverlay(stencil = stencil, camera = camera)
         }
 
-        // 5. Zoom-to-Section Loupe Selection Overlay
+        // 5. Persistent selected world-space area box (when marquee selection is active)
+        if (selectedAreaWorldBounds != null && selectedAreaWorldBounds.size == 4 && sStart == null) {
+            val sx0 = halfW + (selectedAreaWorldBounds[0] - camera.centerX) * camera.zoom
+            val sy0 = halfH + (selectedAreaWorldBounds[1] - camera.centerY) * camera.zoom
+            val sx1 = halfW + (selectedAreaWorldBounds[2] - camera.centerX) * camera.zoom
+            val sy1 = halfH + (selectedAreaWorldBounds[3] - camera.centerY) * camera.zoom
+            val rw = sx1 - sx0
+            val rh = sy1 - sy0
+            if (rw > 2f && rh > 2f) {
+                drawRect(
+                    color = OchreGold.copy(alpha = 0.08f),
+                    topLeft = Offset(sx0, sy0),
+                    size = Size(rw, rh)
+                )
+                drawRect(
+                    color = OchreGold,
+                    topLeft = Offset(sx0, sy0),
+                    size = Size(rw, rh),
+                    style = Stroke(
+                        width = 2f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                    )
+                )
+            }
+        }
+
+        // 5b. Active rectangular drag selection marquee (Select mode)
+        if (sStart != null && sEnd != null) {
+            val left = min(sStart.x, sEnd.x)
+            val top = min(sStart.y, sEnd.y)
+            val width = abs(sEnd.x - sStart.x)
+            val height = abs(sEnd.y - sStart.y)
+            if (width > 6f || height > 6f) {
+                drawRect(
+                    color = OchreGold.copy(alpha = 0.14f),
+                    topLeft = Offset(left, top),
+                    size = Size(width, height)
+                )
+                drawRect(
+                    color = OchreGold,
+                    topLeft = Offset(left, top),
+                    size = Size(width, height),
+                    style = Stroke(
+                        width = 2.2f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                    )
+                )
+                val tick = 7f
+                drawRect(color = OchreGold, topLeft = Offset(left - 1f, top - 1f), size = Size(tick, tick))
+                drawRect(color = OchreGold, topLeft = Offset(left + width - tick + 1f, top - 1f), size = Size(tick, tick))
+                drawRect(color = OchreGold, topLeft = Offset(left - 1f, top + height - tick + 1f), size = Size(tick, tick))
+                drawRect(color = OchreGold, topLeft = Offset(left + width - tick + 1f, top + height - tick + 1f), size = Size(tick, tick))
+            }
+        }
+
+        // 6. Zoom-to-Section Loupe Selection Overlay
         val zStart = zoomBoxStart
         val zEnd = zoomBoxCurrent
         if (zStart != null && zEnd != null) {
