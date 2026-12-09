@@ -7,4 +7,3 @@ PubWall is an infinite limestone canvas built for slow, thoughtful sketching. Et
 - Tactile Mediums: Start with Stone Scratch and 2B Graphite, then build daily streaks to unlock Vine Charcoal, Felt Marker, Sumi Brush, and Atelier Gouache.
 - Mindful Pace: A limited strokes-per-hour rhythm keeps the wall collaborative and unhurried.
 - Infinite Exploration: Pan, zoom, switch to read-only Wall Gazer mode, or toggle the Minimap and Wall Atlas to jump across sectors.
-- Studio Muse: Tap the built-in AI assistant for visual wall critiques, art Q&A, and one-tap pigment sketch ideas.
