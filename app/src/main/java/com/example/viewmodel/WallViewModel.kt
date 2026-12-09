@@ -55,6 +55,7 @@ import kotlin.random.Random
 enum class InteractionMode {
     DRAW,
     PAN,
+    SELECT,
     ZOOM_REGION
 }
 
@@ -695,7 +696,8 @@ class WallViewModel(
         _uiState.update { it.copy(interactionMode = mode, activeDraftPoints = emptyList()) }
         if (prev != mode) {
             when (mode) {
-                InteractionMode.PAN -> showNotice("Pan mode — drag to roam, tap any drawing to see the artist.")
+                InteractionMode.PAN -> showNotice("Pan mode — drag freely to explore without selecting strokes.")
+                InteractionMode.SELECT -> showNotice("Select mode — tap any drawing to inspect, admire, or hide.")
                 InteractionMode.ZOOM_REGION -> showNotice("Zoom Box — drag a rectangle to zoom right into a spot.")
                 InteractionMode.DRAW -> showNotice("Draw mode — sketch on the wall, or pinch with 2 fingers to zoom.")
             }
@@ -1042,7 +1044,11 @@ class WallViewModel(
             (viewportHeightPx * 0.85f) / rectH
         ).coerceIn(MIN_ZOOM, MAX_ZOOM)
 
-        _uiState.update { it.copy(interactionMode = InteractionMode.DRAW) }
+        _uiState.update { state ->
+            state.copy(
+                interactionMode = if (state.wallGazerMode) InteractionMode.PAN else InteractionMode.DRAW
+            )
+        }
         jumpToWorldPoint(centerX, centerY, targetZoom, animate = true)
     }
 

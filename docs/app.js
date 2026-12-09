@@ -1,5 +1,5 @@
-import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=19";
-import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=19";
+import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=20";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=20";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -27,7 +27,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=19";
+} from "./renderer.js?v=20";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -647,6 +647,7 @@ const elDock = document.getElementById("atelier-dock");
 const elGazerBar = document.getElementById("gazer-bar");
 const elToolRow = document.getElementById("tool-row");
 const elPigmentToggle = document.getElementById("btn-pigment-toggle");
+const elActiveToolLabel = document.getElementById("active-tool-label");
 const elPigmentDot = document.getElementById("pigment-dot");
 
 let viewW = window.innerWidth;
@@ -1500,39 +1501,14 @@ if (window.PointerEvent) {
           const b = screenToWorld(Math.max(box.x0, box.x1), Math.max(box.y0, box.y1));
           zoomToWorldRect(a.x, a.y, b.x, b.y);
         }
-      } else if (effectiveMode === "pan" && singleDragTotal < 12 && singleStartPos && wasStrokePointer) {
-        // Tap-to-inspect drawing artist
-        const wPt = screenToWorld(singleStartPos.x, singleStartPos.y);
-        const strokes = activeStrokes();
-        const hit = findNearestStroke(
-          strokes,
-          wPt.x,
-          wPt.y,
-          Math.max(8, Math.min(85, 26 / state.camera.zoom)),
-          getSpatialIndex(strokes)
-        );
-        if (!hit) {
-          state.inspectedArtist = null;
-          state.inspectedStroke = null;
-        } else {
-          const artistStrokes = strokes.filter((s) => s.userId === hit.userId);
-          const myId = state.user ? state.user.uid : localStore.deviceId;
-          state.inspectedIsSelf = hit.userId === myId;
-          state.inspectedToolName = toolById(hit.toolId).displayName;
-          state.inspectedStroke = hit;
-          state.inspectedArtist = {
-            userId: hit.userId,
-            authorName: sanitizeCustomArtistName(hit.authorName, "Wall Artist"),
-            latestStrokeId: hit.id,
-            latestChunkId: hit.chunkId,
-            strokeCount: artistStrokes.length,
-            previewStrokes: artistStrokes.slice(-80),
-            focusCenterX: (hit.minX + hit.maxX) * 0.5,
-            focusCenterY: (hit.minY + hit.maxY) * 0.5
-          };
-        }
-        renderCanvas();
-        renderHUD();
+      } else if (
+        (effectiveMode === "select" || (state.wallGazer && effectiveMode === "pan")) &&
+        singleDragTotal < (effectiveMode === "select" ? 20 : 12) &&
+        singleStartPos &&
+        wasStrokePointer
+      ) {
+        // Tap-to-inspect drawing artist (only in Select mode or Wall Gazer mode)
+        inspectCanvasAt(singleStartPos.x, singleStartPos.y);
       }
     }
 
@@ -1659,6 +1635,12 @@ if (window.PointerEvent) {
           const b = screenToWorld(Math.max(box.x0, box.x1), Math.max(box.y0, box.y1));
           zoomToWorldRect(a.x, a.y, b.x, b.y);
         }
+      } else if (
+        (effectiveMode === "select" || (state.wallGazer && effectiveMode === "pan")) &&
+        singleDragTotal < (effectiveMode === "select" ? 20 : 12) &&
+        singleStartPos
+      ) {
+        inspectCanvasAt(singleStartPos.x, singleStartPos.y);
       }
     }
     multiTouchActive = false;
@@ -1669,6 +1651,40 @@ if (window.PointerEvent) {
   };
   canvas.addEventListener("touchend", handleTouchEnd);
   canvas.addEventListener("touchcancel", handleTouchEnd);
+}
+
+function inspectCanvasAt(screenX, screenY) {
+  const wPt = screenToWorld(screenX, screenY);
+  const strokes = activeStrokes();
+  const hit = findNearestStroke(
+    strokes,
+    wPt.x,
+    wPt.y,
+    Math.max(8, Math.min(85, 26 / state.camera.zoom)),
+    getSpatialIndex(strokes)
+  );
+  if (!hit) {
+    state.inspectedArtist = null;
+    state.inspectedStroke = null;
+  } else {
+    const artistStrokes = strokes.filter((s) => s.userId === hit.userId);
+    const myId = state.user ? state.user.uid : localStore.deviceId;
+    state.inspectedIsSelf = hit.userId === myId;
+    state.inspectedToolName = toolById(hit.toolId).displayName;
+    state.inspectedStroke = hit;
+    state.inspectedArtist = {
+      userId: hit.userId,
+      authorName: sanitizeCustomArtistName(hit.authorName, "Wall Artist"),
+      latestStrokeId: hit.id,
+      latestChunkId: hit.chunkId,
+      strokeCount: artistStrokes.length,
+      previewStrokes: artistStrokes.slice(-80),
+      focusCenterX: (hit.minX + hit.maxX) * 0.5,
+      focusCenterY: (hit.minY + hit.maxY) * 0.5
+    };
+  }
+  renderCanvas();
+  renderHUD();
 }
 
 canvas.addEventListener(
@@ -1907,6 +1923,7 @@ function renderHUD() {
   const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
   canvas.classList.toggle("mode-pan", effectiveMode === "pan");
   canvas.classList.toggle("mode-zoom", effectiveMode === "zoom");
+  canvas.classList.toggle("mode-select", effectiveMode === "select");
 
   // Minimap visibility
   minimapCard.classList.toggle("hidden", !state.showMinimap);
@@ -2077,6 +2094,9 @@ function renderHUD() {
   elDock.classList.toggle("hidden", state.wallGazer);
   elPigmentDrawer.classList.toggle("hidden", state.wallGazer || !state.showPigments);
   elPigmentToggle.classList.toggle("open", state.showPigments);
+  if (elActiveToolLabel) {
+    elActiveToolLabel.textContent = state.selectedTool.shortName;
+  }
   elPigmentDot.style.background = argbToRgba(state.selectedColor, state.strokeOpacity);
 
   // Mode buttons
@@ -2130,10 +2150,10 @@ function renderHUD() {
     });
   }
 
-  // Tool chips
+  // Tool chips (inside unified Craft Drawer)
   elToolRow.innerHTML = DRAWING_TOOLS.map((tool) => {
     const unlocked = isToolUnlocked(tool, profile.totalStrokes, profile.activeDays);
-    const selected = state.selectedTool.id === tool.id && state.mode === "draw";
+    const selected = state.selectedTool.id === tool.id;
     return `<button class="tool-chip ${selected ? "selected" : ""} ${unlocked ? "" : "locked"}" data-tool="${tool.id}">
       ${unlocked ? "" : "🔒 "}${escapeHtml(tool.shortName)}
     </button>`;
@@ -3165,7 +3185,7 @@ function renderModal() {
       <div class="sheet-header">
         <div>
           <h2 class="sheet-title" id="modal-sheet-title">Wall Safety &amp; Hidden Artists</h2>
-          <p class="sheet-subtitle">Preview each artist's drawings, locate them on the wall, or tap any drawing in Pan / Wall Gazer mode to inspect, report, or hide.</p>
+          <p class="sheet-subtitle">Preview each artist's drawings, locate them on the wall, or tap any drawing in Select or Wall Gazer mode to inspect, report, or hide.</p>
         </div>
         <button class="minimap-close" id="btn-close-modal" aria-label="Close Wall Safety">✕</button>
       </div>
@@ -3398,7 +3418,7 @@ function renderModal() {
       <ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.6;">
         <li>Keep artwork PG-13 and respectful — no hate speech, harassment, slurs, or explicit imagery.</li>
         <li>Share the space fairly — 30 strokes per hour keeps a friendly pace for every artist.</li>
-        <li>Report inappropriate drawings or hide artists anytime from Wall Safety or by tapping any stroke in Pan / Wall Gazer mode.</li>
+        <li>Report inappropriate drawings or hide artists anytime from Wall Safety or by tapping any stroke in Select or Wall Gazer mode.</li>
       </ul>
       <div class="btn-row">
         <button class="btn" id="btn-guidelines-signout">Sign Out</button>
@@ -3954,7 +3974,7 @@ function renderModal() {
 
 function locateArtist(entry) {
   closeModal();
-  state.mode = "pan";
+  state.mode = state.wallGazer ? "pan" : "select";
   state.inspectedIsSelf = false;
   const anchorStroke = entry.previewStrokes.length ? entry.previewStrokes[entry.previewStrokes.length - 1] : null;
   state.inspectedStroke = anchorStroke;
@@ -4234,8 +4254,8 @@ function dismissNavTip() {
 
 document.getElementById("btn-nav-tip-pan").onclick = () => {
   dismissNavTip();
-  state.mode = "pan";
-  showNotice("Pan mode — drag to roam, tap any drawing to see the artist.");
+  state.mode = "select";
+  showNotice("Select mode — tap any drawing to inspect, admire, or hide.");
   renderCanvas();
   renderHUD();
 };
@@ -4311,42 +4331,139 @@ if (elOpacitySlider && elOpacityLabel) {
     elPigmentDot.style.background = argbToRgba(state.selectedColor, state.strokeOpacity);
   };
 }
-document.querySelectorAll("[data-mode]").forEach((btn) => {
-  btn.onclick = () => {
-    const nextMode = btn.dataset.mode;
-    const changed = state.mode !== nextMode;
-    state.mode = nextMode;
-    if (state.mode === "draw") state.inspectedArtist = null;
-    if (changed) {
-      if (nextMode === "pan") {
-        dismissNavTip();
-        showNotice("Pan mode — drag to roam, tap any drawing to see the artist.");
-      } else if (nextMode === "zoom") {
-        showNotice("Zoom Box — drag a rectangle to zoom right into a spot.");
-      } else if (nextMode === "draw") {
-        showNotice("Draw mode — sketch on the wall, or scroll / pinch to zoom.");
-      }
+function setInteractionMode(nextMode, announce = true) {
+  let resolved = nextMode;
+  if (nextMode === "zoom" && state.mode === "zoom") {
+    resolved = state.wallGazer ? "pan" : "draw";
+  }
+  if (state.wallGazer && (resolved === "draw" || resolved === "select")) {
+    state.wallGazer = false;
+  }
+  const changed = state.mode !== resolved;
+  state.mode = resolved;
+  if (state.mode === "draw") {
+    state.inspectedArtist = null;
+    state.inspectedStroke = null;
+  }
+  if (changed && announce) {
+    if (resolved === "pan") {
+      dismissNavTip();
+      showNotice("Pan mode — drag freely to explore without selecting strokes.");
+    } else if (resolved === "select") {
+      dismissNavTip();
+      showNotice("Select mode — tap any drawing to inspect, admire, or hide.");
+    } else if (resolved === "zoom") {
+      showNotice("Zoom Box — drag a rectangle to zoom right into a spot.");
+    } else if (resolved === "draw") {
+      showNotice("Draw mode — sketch on the wall (hold Space to pan).");
     }
-    renderCanvas();
-    renderHUD();
-  };
+  }
+  renderCanvas();
+  renderHUD();
+}
+
+document.querySelectorAll("[data-mode]").forEach((btn) => {
+  btn.onclick = () => setInteractionMode(btn.dataset.mode, true);
 });
+
+let spaceReturnMode = null;
+
+function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+}
 
 window.addEventListener("resize", () => {
   resizeCanvas();
   clampActiveMinimapPosition();
 });
+
 window.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
-  if (state.activeModal && state.activeModal !== "guidelines") {
+  if (e.key === "Escape") {
+    if (state.activeModal && state.activeModal !== "guidelines") {
+      e.preventDefault();
+      closeModal();
+    } else if (state.showPigments) {
+      e.preventDefault();
+      state.showPigments = false;
+      renderHUD();
+    } else if (state.inspectedArtist) {
+      e.preventDefault();
+      state.inspectedArtist = null;
+      state.inspectedStroke = null;
+      renderCanvas();
+      renderHUD();
+    }
+    return;
+  }
+
+  if (state.activeModal || isTypingTarget(e.target)) return;
+
+  // Ctrl/Cmd + Z -> Undo last stroke
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
     e.preventDefault();
-    closeModal();
-  } else if (state.inspectedArtist) {
+    if (!state.wallGazer) undoLastStroke();
+    return;
+  }
+
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+  // Hold Spacebar -> temporary Pan tool, snap back on release
+  if (e.code === "Space") {
     e.preventDefault();
-    state.inspectedArtist = null;
-    state.inspectedStroke = null;
-    renderCanvas();
-    renderHUD();
+    if (!e.repeat && !state.wallGazer && spaceReturnMode === null && state.mode !== "pan") {
+      spaceReturnMode = state.mode;
+      state.mode = "pan";
+      renderHUD();
+    }
+    return;
+  }
+
+  if (e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (k === "d") {
+    e.preventDefault();
+    spaceReturnMode = null;
+    setInteractionMode("draw", false);
+  } else if (k === "h") {
+    e.preventDefault();
+    spaceReturnMode = null;
+    setInteractionMode("pan", false);
+  } else if (k === "s" || k === "v") {
+    e.preventDefault();
+    spaceReturnMode = null;
+    setInteractionMode("select", false);
+  } else if (k === "z") {
+    e.preventDefault();
+    spaceReturnMode = null;
+    setInteractionMode("zoom", false);
+  } else if (k === "g") {
+    e.preventDefault();
+    spaceReturnMode = null;
+    elGazerBtn.click();
+  }
+});
+
+window.addEventListener("keyup", (e) => {
+  if (e.code === "Space" && spaceReturnMode !== null) {
+    const prev = spaceReturnMode;
+    spaceReturnMode = null;
+    if (!state.wallGazer) {
+      state.mode = prev;
+      renderHUD();
+    }
+  }
+});
+
+window.addEventListener("blur", () => {
+  if (spaceReturnMode !== null) {
+    const prev = spaceReturnMode;
+    spaceReturnMode = null;
+    if (!state.wallGazer) {
+      state.mode = prev;
+      renderHUD();
+    }
   }
 });
 setInterval(() => {

@@ -68,6 +68,10 @@ html, body {
   cursor: zoom-in;
 }
 
+#wall-canvas.mode-select {
+  cursor: default;
+}
+
 /* Floating HUD */
 .hud-top {
   position: fixed;
@@ -88,7 +92,7 @@ html, body {
   max-width: 920px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
 }
 
@@ -450,8 +454,14 @@ html, body {
   margin: 2px 0;
 }
 
-.zoom-pill button.map-active {
+.zoom-pill button.map-active,
+.zoom-pill button.selected {
   background: var(--terracotta);
+  color: var(--limestone-paper);
+}
+
+.zoom-pill button.gazer-active {
+  background: var(--sage);
   color: var(--limestone-paper);
 }
 
@@ -754,31 +764,91 @@ html, body {
   background: rgba(36, 32, 29, 0.96);
   border: 1px solid var(--charcoal-elevated);
   border-radius: 26px;
-  padding: 10px 12px;
+  padding: 8px 10px;
   box-shadow: var(--shadow-lg);
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.gazer-bar {
   flex-direction: row;
   align-items: center;
+  gap: 6px;
+}
+
+.atelier-dock {
+  width: auto;
+  max-width: calc(100vw - 24px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.atelier-dock::-webkit-scrollbar { display: none; }
+
+.gazer-bar {
   justify-content: space-between;
   border-color: rgba(66, 104, 89, 0.7);
 }
 
-.dock-top {
-  display: flex;
+.dock-quota-btn {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--charcoal-elevated);
+  color: var(--limestone-paper);
+  border-radius: var(--radius-pill);
+  padding: 8px 11px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s ease, transform 0.12s ease;
+}
+
+.dock-quota-btn:active {
+  transform: scale(0.96);
+}
+
+.dock-quota-btn.quota-empty {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.dock-icon-btn {
+  border: none;
+  background: var(--charcoal-elevated);
+  color: var(--limestone-paper);
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, opacity 0.12s ease, transform 0.12s ease;
+}
+
+.dock-icon-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.dock-icon-btn:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+.dock-divider {
+  width: 1px;
+  height: 22px;
+  background: rgba(251, 248, 242, 0.16);
+  flex-shrink: 0;
+  margin: 0 2px;
 }
 
 .mode-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex-shrink: 0;
 }
 
 .mode-chip {
@@ -786,16 +856,17 @@ html, body {
   background: var(--charcoal-elevated);
   color: var(--limestone-paper);
   border-radius: var(--radius-pill);
-  padding: 8px 12px;
+  padding: 8px 11px;
   font-family: inherit;
   font-size: 13px;
   font-weight: 600;
   line-height: 1;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .mode-chip.selected {
@@ -804,26 +875,57 @@ html, body {
 }
 
 .pigment-toggle {
-  border: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
   background: var(--charcoal-elevated);
   color: var(--limestone-paper);
   border-radius: var(--radius-pill);
-  padding: 7px 11px;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
   gap: 7px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .pigment-toggle.open {
   background: var(--terracotta);
+  border-color: var(--ochre);
+}
+
+.pigment-chevron {
+  transition: transform 0.15s ease;
+  opacity: 0.85;
+}
+
+.pigment-toggle.open .pigment-chevron {
+  transform: rotate(180deg);
 }
 
 .pigment-dot {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
   border-radius: 50%;
   border: 1.5px solid var(--limestone-paper);
+  flex-shrink: 0;
+}
+
+@media (max-width: 460px) {
+  .active-tool-label {
+    display: none;
+  }
+  .mode-chip {
+    padding: 8px 9px;
+    font-size: 12.5px;
+  }
+  .dock-quota-btn {
+    padding: 8px 9px;
+    font-size: 12px;
+  }
 }
 
 .tool-row {

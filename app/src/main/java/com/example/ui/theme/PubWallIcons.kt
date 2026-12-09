@@ -379,6 +379,25 @@ object PubWallIcons {
             "M3,17v2h6v-2H3zM3,5v2h10V5H3zM13,21v-2h8v-2h-8v-2h-2v6h2zM7,9v2H3v2h4v2h2V9H7zM21,13v-2H11v2h10zM15,9h2V7h4V5h-4V3h-2v6z"
         )
     }
+
+    val Easel: ImageVector by lazy {
+        icon(
+            "Easel",
+            "M11,2h2v2.5h-2z",
+            "M4,4.5H20V14.5H4Z M6,6.5V12.5H18V6.5Z",
+            "M2.5,14h19v2h-19z",
+            "M8.2,16l-2.4,6h2.15l2.35,-6z",
+            "M11.1,16h1.8v5h-1.8z",
+            "M15.8,16l2.4,6h-2.15l-2.35,-6z"
+        )
+    }
+
+    val SelectPointer: ImageVector by lazy {
+        icon(
+            "SelectPointer",
+            "M6.5,3L6.5,19.2L10.8,15.3L13.7,21.2L15.7,20.2L12.8,14.3L18.4,14.3Z"
+        )
+    }
 }
 
 

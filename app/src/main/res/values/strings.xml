@@ -14,6 +14,7 @@
     <!-- Modes & Controls -->
     <string name="mode_draw">Draw</string>
     <string name="mode_pan">Pan</string>
+    <string name="mode_select">Select</string>
     <string name="mode_zoom_box">Zoom Box</string>
     <string name="action_undo">Undo last stroke</string>
     <string name="action_zoom_in">Zoom in</string>
@@ -91,7 +92,7 @@
     <string name="guidelines_accept">I Agree — Enter Wall</string>
     <string name="guidelines_view_action">Community Guidelines</string>
     <string name="safety_title">Wall Safety &amp; Hidden Artists</string>
-    <string name="safety_subtitle">Preview each artist\'s work, locate them on the wall, or tap any drawing in Pan / Wall Gazer mode to inspect, report, or hide.</string>
+    <string name="safety_subtitle">Preview each artist\'s work, locate them on the wall, or tap any drawing in Select or Wall Gazer mode to inspect, report, or hide.</string>
     <string name="safety_open_action">Wall Safety &amp; Hidden Artists</string>
     <string name="safety_artists_section">Artists on the Wall</string>
     <string name="safety_blocked_section">Hidden Artists</string>
@@ -154,9 +155,9 @@
     <string name="privacy_policy_url" translatable="false"></string>
 
     <!-- Navigation Tip & Artist Signature Hints -->
-    <string name="nav_tip_title">Draw vs. Explore</string>
-    <string name="nav_tip_body">Switch to Pan or tap the Eye (Wall Gazer) to roam freely and tap drawings to see artists — or pinch with 2 fingers anytime.</string>
-    <string name="nav_tip_try_pan">Try Pan</string>
+    <string name="nav_tip_title">Toolbox &amp; Navigation</string>
+    <string name="nav_tip_body">Use the bottom toolbox to Draw, Pan, or Select strokes—tap the brush pill for tools &amp; pigments. Wall Gazer (eye) and Zoom controls live on the right edge.</string>
+    <string name="nav_tip_try_pan">Try Select</string>
     <string name="nav_tip_got_it">Got it</string>
     <string name="studio_handle_hint_cloud">Starts as First Name + Last Initial. Customize freely.</string>
     <string name="studio_handle_hint_local">Customize your artist signature freely.</string>
@@ -209,6 +210,7 @@
     <string name="action_manual_refresh_wall">Refresh wall strokes</string>
 
     <!-- Master Pigments, Opacity & Blending -->
+    <string name="brushes_section_label">BRUSHES &amp; MEDIUMS</string>
     <string name="pigments_starter_label">STUDIO PIGMENTS</string>
     <string name="pigments_master_label">MASTER PIGMENTS</string>
     <string name="pigments_master_locked_hint">Unlock all 6 tools</string>

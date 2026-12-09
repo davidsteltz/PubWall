@@ -46,6 +46,7 @@ import com.example.data.AtelierPalette
 import com.example.data.AtelierPigment
 import com.example.data.DrawingTool
 import com.example.data.StrokeBlendMode
+import com.example.ui.sheets.toolIcon
 import com.example.ui.theme.CharcoalPanel
 import com.example.ui.theme.CharcoalPanelElevated
 import com.example.ui.theme.EspressoInk
@@ -79,7 +80,10 @@ fun PigmentCraftDrawer(
     onStrokeWidthChange: (Float) -> Unit,
     onStrokeOpacityChange: (Float) -> Unit,
     onSelectBlendMode: (StrokeBlendMode) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    totalStrokes: Long = 0L,
+    activeDays: Long = 0L,
+    onSelectTool: ((DrawingTool) -> Unit)? = null
 ) {
     Surface(
         color = CharcoalPanel.copy(alpha = 0.97f),
@@ -95,6 +99,75 @@ fun PigmentCraftDrawer(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (onSelectTool != null) {
+                Text(
+                    text = stringResource(R.string.brushes_section_label),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = LimestonePaperLight.copy(alpha = 0.72f)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DrawingTool.entries.forEach { tool ->
+                        val unlocked = tool.isUnlocked(totalStrokes, activeDays)
+                        val selected = selectedTool == tool
+                        Surface(
+                            onClick = { onSelectTool(tool) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = when {
+                                selected -> TerracottaPrimary
+                                unlocked -> CharcoalPanelElevated
+                                else -> CharcoalPanelElevated.copy(alpha = 0.45f)
+                            },
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = when {
+                                    selected -> OchreGold
+                                    unlocked -> LimestonePaperLight.copy(alpha = 0.14f)
+                                    else -> LimestonePaperLight.copy(alpha = 0.08f)
+                                }
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("tool_chip_${tool.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (unlocked) toolIcon(tool) else Icons.Filled.Lock,
+                                    contentDescription = tool.displayName,
+                                    tint = when {
+                                        selected -> LimestonePaperLight
+                                        unlocked -> LimestonePaperLight.copy(alpha = 0.9f)
+                                        else -> LimestonePaperLight.copy(alpha = 0.45f)
+                                    },
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = tool.shortName,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = when {
+                                        selected -> LimestonePaperLight
+                                        unlocked -> LimestonePaperLight.copy(alpha = 0.92f)
+                                        else -> LimestonePaperLight.copy(alpha = 0.5f)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = CharcoalPanelElevated)
+            }
+
             // Row 1: Studio Starter Pigments
             Text(
                 text = stringResource(R.string.pigments_starter_label),

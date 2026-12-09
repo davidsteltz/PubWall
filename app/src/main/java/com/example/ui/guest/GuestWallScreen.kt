@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,7 +37,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.outlined.Person
 import com.example.ui.theme.PubWallIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -68,6 +69,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -662,8 +670,77 @@ fun GuestWallScreen(
     val highlightedStrokeIds = remember(inspectedStroke?.id, displayedWallStrokes.size) {
         inspectedStroke?.let { StrokeHitTester.findContiguousStrokeIds(it, displayedWallStrokes) } ?: emptySet()
     }
+    var spaceReturnMode by remember { mutableStateOf<InteractionMode?>(null) }
+    val anyOverlayOpen = showStudioSheet || showAtlasSheet || showArchiveSheet || showMuseSheet ||
+        showGuidelinesViewer || showPrivacyPolicySheet || showClearDataDialog
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (anyOverlayOpen) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.Spacebar -> {
+                        if (event.type == KeyEventType.KeyDown) {
+                            if (!isGazer && spaceReturnMode == null && interactionMode != InteractionMode.PAN) {
+                                spaceReturnMode = interactionMode
+                                interactionMode = InteractionMode.PAN
+                            }
+                            true
+                        } else if (event.type == KeyEventType.KeyUp) {
+                            spaceReturnMode?.let { prev ->
+                                spaceReturnMode = null
+                                if (!isGazer) interactionMode = prev
+                            }
+                            true
+                        } else false
+                    }
+                    Key.D -> if (event.type == KeyEventType.KeyDown) {
+                        if (isGazer) guestMode = GuestWallMode.TRY_NOW
+                        interactionMode = InteractionMode.DRAW
+                        true
+                    } else false
+                    Key.H -> if (event.type == KeyEventType.KeyDown) {
+                        interactionMode = InteractionMode.PAN
+                        true
+                    } else false
+                    Key.S, Key.V -> if (event.type == KeyEventType.KeyDown) {
+                        if (isGazer) guestMode = GuestWallMode.TRY_NOW
+                        interactionMode = InteractionMode.SELECT
+                        true
+                    } else false
+                    Key.Z -> if (event.type == KeyEventType.KeyDown) {
+                        if (event.isCtrlPressed || event.isMetaPressed) {
+                            if (localState.strokes.isNotEmpty() && !isGazer) {
+                                localState = localStore.undoLastStroke()
+                                notice = "Undid last stroke and refunded quota."
+                            }
+                        } else {
+                            interactionMode = if (interactionMode == InteractionMode.ZOOM_REGION) {
+                                if (isGazer) InteractionMode.PAN else InteractionMode.DRAW
+                            } else {
+                                InteractionMode.ZOOM_REGION
+                            }
+                        }
+                        true
+                    } else false
+                    Key.G -> if (event.type == KeyEventType.KeyDown) {
+                        if (isGazer) {
+                            guestMode = GuestWallMode.TRY_NOW
+                            interactionMode = InteractionMode.DRAW
+                        } else {
+                            draftPoints = emptyList()
+                            showPigmentDrawer = false
+                            guestMode = GuestWallMode.WALL_GAZER
+                            interactionMode = InteractionMode.PAN
+                        }
+                        true
+                    } else false
+                    else -> false
+                }
+            }
+    ) {
         val isWideScreen = maxWidth >= 680.dp
 
         InfiniteWallCanvas(
@@ -683,6 +760,7 @@ fun GuestWallScreen(
                 interactionMode
             },
             highlightedStrokeIds = highlightedStrokeIds,
+            allowInspectInPan = isGazer,
             richSurfaceGrain = performanceSettings.richSurfaceGrain,
             onInspectTap = { worldPoint ->
                 inspectedStroke = StrokeHitTester.findNearestStroke(
@@ -764,121 +842,10 @@ fun GuestWallScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 900.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left: 30/hr Quota Pill + Undo + Wall Gazer Toggle + Optional Sign In CTA
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (!isGazer) {
-                        Surface(
-                            color = if (isQuotaExhausted) MaterialTheme.colorScheme.errorContainer else LimestonePaperLight.copy(alpha = 0.94f),
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isQuotaExhausted) MaterialTheme.colorScheme.error else LimestoneBorder
-                            ),
-                            shadowElevation = 4.dp,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { showStudioSheet = true }
-                                .testTag("local_quota_pill")
-                        ) {
-                            Text(
-                                text = if (isQuotaExhausted) {
-                                    "0/$MAX_STROKES_PER_HOUR · ${QuotaClock.formatCountdown(secondsUntilQuotaReset)}"
-                                } else {
-                                    "$strokesRemaining/$MAX_STROKES_PER_HOUR"
-                                },
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else EspressoInk,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                            )
-                        }
-
-                        Surface(
-                            color = LimestonePaperLight.copy(alpha = 0.94f),
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, LimestoneBorder),
-                            shadowElevation = 4.dp
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    if (localState.strokes.isNotEmpty()) {
-                                        localState = localStore.undoLastStroke()
-                                        notice = "Undid last stroke and refunded quota."
-                                    }
-                                },
-                                enabled = localState.strokes.isNotEmpty(),
-                                modifier = Modifier.testTag("guest_undo_button")
-                            ) {
-                                Icon(
-                                    imageVector = PubWallIcons.Undo,
-                                    contentDescription = stringResource(R.string.action_undo),
-                                    tint = if (localState.strokes.isNotEmpty()) EspressoInk else EspressoInk.copy(alpha = 0.3f)
-                                )
-                            }
-                        }
-                    }
-
-                    // Toggle Wall Gazer <-> Local Draw Mode
-                    Surface(
-                        color = if (isGazer) SageSync else LimestonePaperLight.copy(alpha = 0.94f),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, if (isGazer) SageSync else LimestoneBorder),
-                        shadowElevation = 4.dp
-                    ) {
-                        IconButton(
-                            onClick = {
-                                if (isGazer) {
-                                    guestMode = GuestWallMode.TRY_NOW
-                                    interactionMode = InteractionMode.DRAW
-                                } else {
-                                    draftPoints = emptyList()
-                                    showPigmentDrawer = false
-                                    guestMode = GuestWallMode.WALL_GAZER
-                                    interactionMode = InteractionMode.PAN
-                                }
-                            },
-                            modifier = Modifier.testTag("guest_gazer_toggle_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isGazer) PubWallIcons.VisibilityFilled else PubWallIcons.VisibilityOutlined,
-                                contentDescription = stringResource(R.string.gazer_mode_toggle),
-                                tint = if (isGazer) LimestonePaperLight else EspressoInk
-                            )
-                        }
-                    }
-
-                    // Optional Sign In with Google CTA
-                    Button(
-                        onClick = { triggerGoogleSignIn() },
-                        enabled = !isSigningIn,
-                        shape = RoundedCornerShape(50),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = EspressoInk,
-                            contentColor = LimestonePaperLight
-                        ),
-                        modifier = Modifier.testTag("guest_sign_in_button")
-                    ) {
-                        if (isSigningIn) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                color = LimestonePaperLight,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Text(
-                                text = stringResource(R.string.action_sign_in_short),
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        }
-                    }
-                }
-
-                // Right: Manual Refresh (when paused) + Atlas Coordinate Pill + Local Artist Studio (above Minimap & Map controls)
+                // Top-Right Navigation: Manual Refresh (when paused) + Atlas Pill + Sign In CTA + Artist Studio Easel
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -942,6 +909,32 @@ fun GuestWallScreen(
                         }
                     }
 
+                    // Optional Sign In with Google CTA (Top-Right)
+                    Button(
+                        onClick = { triggerGoogleSignIn() },
+                        enabled = !isSigningIn,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EspressoInk,
+                            contentColor = LimestonePaperLight
+                        ),
+                        modifier = Modifier.testTag("guest_sign_in_button")
+                    ) {
+                        if (isSigningIn) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                color = LimestonePaperLight,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.action_sign_in_short),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                    }
+
                     Surface(
                         color = LimestonePaperLight.copy(alpha = 0.94f),
                         shape = CircleShape,
@@ -953,7 +946,7 @@ fun GuestWallScreen(
                             modifier = Modifier.testTag("local_open_studio_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Person,
+                                imageVector = PubWallIcons.Easel,
                                 contentDescription = stringResource(R.string.action_open_studio),
                                 tint = EspressoInk
                             )
@@ -1109,7 +1102,7 @@ fun GuestWallScreen(
                 .graphicsLayer { alpha = hudAlpha }
         )
 
-        // Right-Edge Floating Controls: Studio Muse AI + Quick Zoom & Minimap Toggle
+        // Right-Edge Navigation Rail: Studio Muse AI + Wall Gazer, Zoom Box, Zoom +/-, & Minimap Toggle
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1146,6 +1139,73 @@ fun GuestWallScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.padding(vertical = 4.dp)
                 ) {
+                    // Wall Gazer Toggle
+                    IconButton(
+                        onClick = {
+                            if (isGazer) {
+                                guestMode = GuestWallMode.TRY_NOW
+                                interactionMode = InteractionMode.DRAW
+                            } else {
+                                draftPoints = emptyList()
+                                showPigmentDrawer = false
+                                guestMode = GuestWallMode.WALL_GAZER
+                                interactionMode = InteractionMode.PAN
+                            }
+                        },
+                        modifier = Modifier.testTag("guest_gazer_toggle_button")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (isGazer) SageSync else Color.Transparent)
+                        ) {
+                            Icon(
+                                imageVector = if (isGazer) PubWallIcons.VisibilityFilled else PubWallIcons.VisibilityOutlined,
+                                contentDescription = stringResource(R.string.gazer_mode_toggle),
+                                tint = if (isGazer) LimestonePaperLight else EspressoInk,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    // Zoom Box Mode Toggle
+                    val zoomBoxActive = interactionMode == InteractionMode.ZOOM_REGION
+                    IconButton(
+                        onClick = {
+                            interactionMode = if (zoomBoxActive) {
+                                if (isGazer) InteractionMode.PAN else InteractionMode.DRAW
+                            } else {
+                                InteractionMode.ZOOM_REGION
+                            }
+                        },
+                        modifier = Modifier.testTag("guest_mode_zoom_box")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (zoomBoxActive) TerracottaPrimary else Color.Transparent)
+                        ) {
+                            Icon(
+                                imageVector = PubWallIcons.ZoomIn,
+                                contentDescription = stringResource(R.string.mode_zoom_box),
+                                tint = if (zoomBoxActive) LimestonePaperLight else EspressoInk,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier
+                            .width(26.dp)
+                            .padding(vertical = 2.dp),
+                        thickness = 1.dp,
+                        color = LimestoneBorder
+                    )
+
                     IconButton(
                         onClick = { zoomAround(1.35f, 0f, 0f) },
                         modifier = Modifier.testTag("guest_zoom_in_button")
@@ -1398,8 +1458,8 @@ fun GuestWallScreen(
                                 onClick = {
                                     localStore.dismissNavTip()
                                     showNavTip = false
-                                    interactionMode = InteractionMode.PAN
-                                    notice = "Pan mode — drag to roam around the wall."
+                                    interactionMode = InteractionMode.SELECT
+                                    notice = "Select mode — tap any drawing to inspect it."
                                 },
                                 modifier = Modifier.testTag("guest_nav_tip_try_pan_button")
                             ) {
@@ -1503,6 +1563,9 @@ fun GuestWallScreen(
                         selectedBlendMode = selectedBlendMode,
                         masterPigmentsUnlocked = masterPigmentsUnlocked,
                         isWideScreen = isWideScreen,
+                        totalStrokes = profile.totalStrokes,
+                        activeDays = profile.activeDays,
+                        onSelectTool = { selectAndPersistTool(it) },
                         onSelectColor = { selectAndPersistColor(it) },
                         onLockedMasterPigmentTap = {
                             notice = "Master Pigments unlock once all 6 mediums are mastered (85 strokes or 7 active days)."
@@ -1517,126 +1580,155 @@ fun GuestWallScreen(
                     )
                 }
 
+                // Streamlined Single-Line Bottom Toolbox
                 Surface(
                     color = CharcoalPanel.copy(alpha = 0.96f),
                     shape = RoundedCornerShape(26.dp),
                     border = BorderStroke(1.dp, CharcoalPanelElevated),
                     shadowElevation = 10.dp,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = if (isWideScreen) 700.dp else 540.dp)
+                        .widthIn(max = if (isWideScreen) 660.dp else 540.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        // Local Quota Pill
+                        Surface(
+                            color = if (isQuotaExhausted) MaterialTheme.colorScheme.errorContainer else CharcoalPanelElevated,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isQuotaExhausted) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.1f)
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { showStudioSheet = true }
+                                .minimumInteractiveComponentSize()
+                                .testTag("local_quota_pill")
                         ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                GuestModeChip(
-                                    label = stringResource(R.string.mode_draw),
-                                    icon = PubWallIcons.Brush,
-                                    selected = interactionMode == InteractionMode.DRAW,
-                                    testTag = "guest_mode_draw",
-                                    onClick = { interactionMode = InteractionMode.DRAW }
-                                )
-                                GuestModeChip(
-                                    label = stringResource(R.string.mode_pan),
-                                    icon = PubWallIcons.PanTool,
-                                    selected = interactionMode == InteractionMode.PAN,
-                                    testTag = "guest_mode_pan",
-                                    onClick = { interactionMode = InteractionMode.PAN }
-                                )
-                                GuestModeChip(
-                                    label = stringResource(R.string.mode_zoom_box),
-                                    icon = PubWallIcons.ZoomIn,
-                                    selected = interactionMode == InteractionMode.ZOOM_REGION,
-                                    testTag = "guest_mode_zoom_box",
-                                    onClick = { interactionMode = InteractionMode.ZOOM_REGION }
-                                )
-                            }
+                            Text(
+                                text = if (isQuotaExhausted) {
+                                    "0/$MAX_STROKES_PER_HOUR · ${QuotaClock.formatCountdown(secondsUntilQuotaReset)}"
+                                } else {
+                                    "$strokesRemaining/$MAX_STROKES_PER_HOUR"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else LimestonePaperLight,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
 
-                            Surface(
-                                color = if (showPigmentDrawer) TerracottaPrimary else CharcoalPanelElevated,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable { showPigmentDrawer = !showPigmentDrawer }
-                                    .minimumInteractiveComponentSize()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(18.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                AtelierPalette.colorFromArgb(selectedColorArgb)
-                                                    .copy(alpha = strokeOpacity.coerceIn(0.28f, 1f))
-                                            )
-                                            .border(1.5.dp, LimestonePaperLight, CircleShape)
-                                    )
-                                    Icon(PubWallIcons.Palette, contentDescription = "Pigment", tint = LimestonePaperLight, modifier = Modifier.size(16.dp))
+                        // Undo Button
+                        Surface(
+                            color = CharcoalPanelElevated,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(enabled = localState.strokes.isNotEmpty()) {
+                                    if (localState.strokes.isNotEmpty()) {
+                                        localState = localStore.undoLastStroke()
+                                        notice = "Undid last stroke and refunded quota."
+                                    }
                                 }
+                                .minimumInteractiveComponentSize()
+                                .testTag("guest_undo_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = PubWallIcons.Undo,
+                                    contentDescription = stringResource(R.string.action_undo),
+                                    tint = if (localState.strokes.isNotEmpty()) LimestonePaperLight else LimestonePaperLight.copy(alpha = 0.28f),
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
 
-                        Row(
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                .width(1.dp)
+                                .height(22.dp)
+                                .background(LimestonePaperLight.copy(alpha = 0.16f))
+                        )
+
+                        // Interaction Modes: Draw / Pan / Select
+                        GuestModeChip(
+                            label = stringResource(R.string.mode_draw),
+                            icon = PubWallIcons.Brush,
+                            selected = interactionMode == InteractionMode.DRAW,
+                            testTag = "guest_mode_draw",
+                            onClick = { interactionMode = InteractionMode.DRAW }
+                        )
+                        GuestModeChip(
+                            label = stringResource(R.string.mode_pan),
+                            icon = PubWallIcons.PanTool,
+                            selected = interactionMode == InteractionMode.PAN,
+                            testTag = "guest_mode_pan",
+                            onClick = { interactionMode = InteractionMode.PAN }
+                        )
+                        GuestModeChip(
+                            label = stringResource(R.string.mode_select),
+                            icon = PubWallIcons.SelectPointer,
+                            selected = interactionMode == InteractionMode.SELECT,
+                            testTag = "guest_mode_select",
+                            onClick = { interactionMode = InteractionMode.SELECT }
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(22.dp)
+                                .background(LimestonePaperLight.copy(alpha = 0.16f))
+                        )
+
+                        // Active Brush + Pigment Craft Drawer Trigger
+                        Surface(
+                            color = if (showPigmentDrawer) TerracottaPrimary else CharcoalPanelElevated,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(
+                                1.dp,
+                                if (showPigmentDrawer) OchreGold else Color.White.copy(alpha = 0.12f)
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { showPigmentDrawer = !showPigmentDrawer }
+                                .minimumInteractiveComponentSize()
+                                .testTag("guest_toggle_pigment_drawer_button")
                         ) {
-                            DrawingTool.entries.forEach { tool ->
-                                val unlocked = tool.isUnlocked(profile.totalStrokes, profile.activeDays)
-                                val selected = selectedTool == tool && interactionMode == InteractionMode.DRAW
-                                Surface(
-                                    color = when {
-                                        selected -> LimestonePaperLight
-                                        unlocked -> CharcoalPanelElevated
-                                        else -> CharcoalPanelElevated.copy(alpha = 0.45f)
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { selectAndPersistTool(tool) }
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("guest_tool_${tool.id}")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (unlocked) toolIcon(tool) else Icons.Filled.Lock,
-                                            contentDescription = tool.displayName,
-                                            tint = when {
-                                                selected -> EspressoInk
-                                                unlocked -> LimestonePaperLight
-                                                else -> LimestonePaperLight.copy(alpha = 0.42f)
-                                            },
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = tool.shortName,
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                            ),
-                                            color = when {
-                                                selected -> EspressoInk
-                                                unlocked -> LimestonePaperLight
-                                                else -> LimestonePaperLight.copy(alpha = 0.45f)
-                                            }
-                                        )
-                                    }
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = toolIcon(selectedTool),
+                                    contentDescription = selectedTool.displayName,
+                                    tint = LimestonePaperLight,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                if (isWideScreen) {
+                                    Text(
+                                        text = selectedTool.shortName,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = LimestonePaperLight
+                                    )
                                 }
+                                Box(
+                                    modifier = Modifier
+                                        .size(17.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            AtelierPalette.colorFromArgb(selectedColorArgb)
+                                                .copy(alpha = strokeOpacity.coerceIn(0.28f, 1f))
+                                        )
+                                        .border(1.5.dp, LimestonePaperLight, CircleShape)
+                                )
                             }
                         }
                     }

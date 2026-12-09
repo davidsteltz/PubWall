@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,7 +37,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.outlined.Person
 import com.example.ui.theme.PubWallIcons
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,6 +65,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -311,8 +318,70 @@ fun WallScreen(
     val highlightedStrokeIds = remember(inspectedStroke?.id, strokes.size) {
         inspectedStroke?.let { StrokeHitTester.findContiguousStrokeIds(it, strokes) } ?: emptySet()
     }
+    var spaceReturnMode by remember { mutableStateOf<InteractionMode?>(null) }
+    val anyOverlayOpen = showStudioSheet || showAtlasSheet || showSafetySheet || showArchiveSheet ||
+        showAdminSheet || showMuseSheet || showGuidelinesViewer || showPrivacyPolicySheet ||
+        showDeleteAccountDialog || directReportTarget != null || directBlockTarget != null ||
+        !uiState.profile.guidelinesAccepted
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (anyOverlayOpen) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.Spacebar -> {
+                        if (event.type == KeyEventType.KeyDown) {
+                            if (!uiState.wallGazerMode && spaceReturnMode == null && uiState.interactionMode != InteractionMode.PAN) {
+                                spaceReturnMode = uiState.interactionMode
+                                viewModel.selectMode(InteractionMode.PAN)
+                            }
+                            true
+                        } else if (event.type == KeyEventType.KeyUp) {
+                            spaceReturnMode?.let { prev ->
+                                spaceReturnMode = null
+                                if (!uiState.wallGazerMode) viewModel.selectMode(prev)
+                            }
+                            true
+                        } else false
+                    }
+                    Key.D -> if (event.type == KeyEventType.KeyDown) {
+                        if (uiState.wallGazerMode) viewModel.setWallGazerMode(false)
+                        viewModel.selectMode(InteractionMode.DRAW)
+                        true
+                    } else false
+                    Key.H -> if (event.type == KeyEventType.KeyDown) {
+                        viewModel.selectMode(InteractionMode.PAN)
+                        true
+                    } else false
+                    Key.S, Key.V -> if (event.type == KeyEventType.KeyDown) {
+                        if (uiState.wallGazerMode) viewModel.setWallGazerMode(false)
+                        viewModel.selectMode(InteractionMode.SELECT)
+                        true
+                    } else false
+                    Key.Z -> if (event.type == KeyEventType.KeyDown) {
+                        if (event.isCtrlPressed || event.isMetaPressed) {
+                            if (uiState.canUndo) viewModel.undoLastStroke()
+                        } else {
+                            val next = if (uiState.interactionMode == InteractionMode.ZOOM_REGION) {
+                                if (uiState.wallGazerMode) InteractionMode.PAN else InteractionMode.DRAW
+                            } else {
+                                InteractionMode.ZOOM_REGION
+                            }
+                            viewModel.selectMode(next)
+                        }
+                        true
+                    } else false
+                    Key.G -> if (event.type == KeyEventType.KeyDown) {
+                        showPigmentDrawer = false
+                        viewModel.toggleWallGazerMode()
+                        true
+                    } else false
+                    else -> false
+                }
+            }
+    ) {
         val isWideScreen = maxWidth >= 680.dp
 
         // Full-bleed infinite shared drawing canvas
@@ -333,6 +402,7 @@ fun WallScreen(
                 uiState.interactionMode
             },
             highlightedStrokeIds = highlightedStrokeIds,
+            allowInspectInPan = uiState.wallGazerMode,
             richSurfaceGrain = uiState.performanceSettings.richSurfaceGrain,
             onInspectTap = { worldPoint ->
                 val hit = StrokeHitTester.findNearestStroke(
@@ -434,106 +504,10 @@ fun WallScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 900.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left: Quota Pill + Undo + Wall Gazer Toggle
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (!uiState.wallGazerMode) {
-                        // Hourly Quota Ring Pill
-                        Surface(
-                            color = if (uiState.isQuotaExhausted) {
-                                MaterialTheme.colorScheme.errorContainer
-                            } else {
-                                LimestonePaperLight.copy(alpha = 0.94f)
-                            },
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(
-                                1.dp,
-                                if (uiState.isQuotaExhausted) MaterialTheme.colorScheme.error else LimestoneBorder
-                            ),
-                            shadowElevation = 4.dp,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { showStudioSheet = true }
-                                .minimumInteractiveComponentSize()
-                                .testTag("quota_status_pill")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (uiState.isSyncingStroke) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 2.dp,
-                                        color = TerracottaPrimary
-                                    )
-                                }
-                                Text(
-                                    text = "${uiState.strokesRemainingThisHour}/${uiState.maxStrokesPerHour}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (uiState.isQuotaExhausted) {
-                                        MaterialTheme.colorScheme.onErrorContainer
-                                    } else {
-                                        EspressoInk
-                                    }
-                                )
-                            }
-                        }
-
-                        // Undo Button
-                        Surface(
-                            color = LimestonePaperLight.copy(alpha = 0.94f),
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, LimestoneBorder),
-                            shadowElevation = 4.dp
-                        ) {
-                            IconButton(
-                                onClick = { viewModel.undoLastStroke() },
-                                enabled = uiState.canUndo,
-                                modifier = Modifier.testTag("undo_stroke_button")
-                            ) {
-                                Icon(
-                                    imageVector = PubWallIcons.Undo,
-                                    contentDescription = stringResource(R.string.action_undo),
-                                    tint = if (uiState.canUndo) EspressoInk else EspressoInk.copy(alpha = 0.3f)
-                                )
-                            }
-                        }
-                    }
-
-                    // Wall Gazer Read-Only Mode Toggle
-                    Surface(
-                        color = if (uiState.wallGazerMode) SageSync else LimestonePaperLight.copy(alpha = 0.94f),
-                        shape = CircleShape,
-                        border = BorderStroke(
-                            1.dp,
-                            if (uiState.wallGazerMode) SageSync else LimestoneBorder
-                        ),
-                        shadowElevation = 4.dp
-                    ) {
-                        IconButton(
-                            onClick = {
-                                showPigmentDrawer = false
-                                viewModel.toggleWallGazerMode()
-                            },
-                            modifier = Modifier.testTag("wall_gazer_toggle_button")
-                        ) {
-                            Icon(
-                                imageVector = if (uiState.wallGazerMode) PubWallIcons.VisibilityFilled else PubWallIcons.VisibilityOutlined,
-                                contentDescription = stringResource(R.string.gazer_mode_toggle),
-                                tint = if (uiState.wallGazerMode) LimestonePaperLight else EspressoInk
-                            )
-                        }
-                    }
-                }
-
-                // Right: Manual Refresh (when paused) + Live Atlas Pill + Artist Studio Button (above Minimap & Map controls)
+                // Top-Right Navigation: Manual Refresh (when paused) + Live Atlas Pill + Artist Studio Easel
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -611,7 +585,7 @@ fun WallScreen(
                         }
                     }
 
-                    // Artist Studio / Progression Button
+                    // Artist Studio / Progression Button (Easel Icon)
                     Surface(
                         color = EspressoInk,
                         shape = CircleShape,
@@ -622,7 +596,7 @@ fun WallScreen(
                             modifier = Modifier.testTag("open_studio_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Person,
+                                imageVector = PubWallIcons.Easel,
                                 contentDescription = stringResource(R.string.action_open_studio),
                                 tint = LimestonePaperLight
                             )
@@ -784,7 +758,7 @@ fun WallScreen(
                 .graphicsLayer { alpha = hudAlpha }
         )
 
-        // Right-Edge Floating Controls: Studio Muse AI + Quick Zoom & Minimap Toggle
+        // Right-Edge Navigation Rail: Studio Muse AI + Wall Gazer, Zoom Box, Zoom +/-, & Minimap Toggle
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -821,6 +795,67 @@ fun WallScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.padding(vertical = 4.dp)
                 ) {
+                    // Wall Gazer Eye Toggle
+                    IconButton(
+                        onClick = {
+                            showPigmentDrawer = false
+                            viewModel.toggleWallGazerMode()
+                        },
+                        modifier = Modifier.testTag("wall_gazer_toggle_button")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (uiState.wallGazerMode) SageSync else Color.Transparent)
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.wallGazerMode) PubWallIcons.VisibilityFilled else PubWallIcons.VisibilityOutlined,
+                                contentDescription = stringResource(R.string.gazer_mode_toggle),
+                                tint = if (uiState.wallGazerMode) LimestonePaperLight else EspressoInk,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    // Zoom Box Mode Toggle
+                    val zoomBoxActive = uiState.interactionMode == InteractionMode.ZOOM_REGION
+                    IconButton(
+                        onClick = {
+                            val next = if (zoomBoxActive) {
+                                if (uiState.wallGazerMode) InteractionMode.PAN else InteractionMode.DRAW
+                            } else {
+                                InteractionMode.ZOOM_REGION
+                            }
+                            viewModel.selectMode(next)
+                        },
+                        modifier = Modifier.testTag("mode_zoom_box_button")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (zoomBoxActive) TerracottaPrimary else Color.Transparent)
+                        ) {
+                            Icon(
+                                imageVector = PubWallIcons.ZoomIn,
+                                contentDescription = stringResource(R.string.mode_zoom_box),
+                                tint = if (zoomBoxActive) LimestonePaperLight else EspressoInk,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier
+                            .width(26.dp)
+                            .padding(vertical = 2.dp),
+                        thickness = 1.dp,
+                        color = LimestoneBorder
+                    )
+
                     IconButton(
                         onClick = { viewModel.stepZoom(1.35f) },
                         modifier = Modifier.testTag("zoom_in_button")
@@ -944,7 +979,7 @@ fun WallScreen(
                                 onClick = {
                                     tipStore.dismissNavTip()
                                     showNavTip = false
-                                    viewModel.selectMode(InteractionMode.PAN)
+                                    viewModel.selectMode(InteractionMode.SELECT)
                                 },
                                 modifier = Modifier.testTag("nav_tip_try_pan_button")
                             ) {
@@ -1258,7 +1293,7 @@ fun WallScreen(
                     }
                 }
             } else {
-            // Pigment, Opacity & Blending Craft Popover
+            // Unified Brushes, Pigments, Tip Size, Opacity & Blending Popover
             AnimatedVisibility(
                 visible = showPigmentDrawer,
                 enter = slideInVertically { it / 2 } + fadeIn(),
@@ -1276,6 +1311,18 @@ fun WallScreen(
                     selectedBlendMode = uiState.selectedBlendMode,
                     masterPigmentsUnlocked = masterPigmentsUnlocked,
                     isWideScreen = isWideScreen,
+                    totalStrokes = uiState.profile.totalStrokes,
+                    activeDays = uiState.profile.activeDays,
+                    onSelectTool = { tool ->
+                        val unlocked = tool.isUnlocked(
+                            uiState.profile.totalStrokes,
+                            uiState.profile.activeDays
+                        )
+                        viewModel.selectTool(tool)
+                        if (!unlocked) {
+                            showStudioSheet = true
+                        }
+                    },
                     onSelectColor = { viewModel.selectColor(it) },
                     onLockedMasterPigmentTap = {
                         viewModel.selectColor(AtelierPalette.masterPigments.first().argb)
@@ -1287,113 +1334,165 @@ fun WallScreen(
                 )
             }
 
-            // Main Atelier Dock Bar
+            // Streamlined Single-Line Bottom Toolbox
             Surface(
                 color = CharcoalPanel.copy(alpha = 0.96f),
                 shape = RoundedCornerShape(26.dp),
                 border = BorderStroke(1.dp, CharcoalPanelElevated),
                 shadowElevation = 10.dp,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = if (isWideScreen) 720.dp else 540.dp)
+                    .widthIn(max = if (isWideScreen) 660.dp else 540.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Row 1: Interaction Modes (Draw / Pan / Zoom Box) + Pigment Toggle
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    // Hourly Quota Pill
+                    Surface(
+                        color = if (uiState.isQuotaExhausted) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            CharcoalPanelElevated
+                        },
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.isQuotaExhausted) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.1f)
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showStudioSheet = true }
+                            .minimumInteractiveComponentSize()
+                            .testTag("quota_status_pill")
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            ModeChip(
-                                label = stringResource(R.string.mode_draw),
-                                icon = PubWallIcons.Brush,
-                                selected = uiState.interactionMode == InteractionMode.DRAW,
-                                testTag = "mode_draw_button",
-                                onClick = { viewModel.selectMode(InteractionMode.DRAW) }
-                            )
-                            ModeChip(
-                                label = stringResource(R.string.mode_pan),
-                                icon = PubWallIcons.PanTool,
-                                selected = uiState.interactionMode == InteractionMode.PAN,
-                                testTag = "mode_pan_button",
-                                onClick = { viewModel.selectMode(InteractionMode.PAN) }
-                            )
-                            ModeChip(
-                                label = stringResource(R.string.mode_zoom_box),
-                                icon = PubWallIcons.ZoomIn,
-                                selected = uiState.interactionMode == InteractionMode.ZOOM_REGION,
-                                testTag = "mode_zoom_box_button",
-                                onClick = { viewModel.selectMode(InteractionMode.ZOOM_REGION) }
-                            )
-                        }
-
-                        // Active Pigment Swatch Button
-                        Surface(
-                            color = if (showPigmentDrawer) TerracottaPrimary else CharcoalPanelElevated,
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { showPigmentDrawer = !showPigmentDrawer }
-                                .minimumInteractiveComponentSize()
-                                .testTag("toggle_pigment_drawer_button")
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            AtelierPalette.colorFromArgb(uiState.selectedColorArgb)
-                                                .copy(alpha = uiState.strokeOpacity.coerceIn(0.28f, 1f))
-                                        )
-                                        .border(1.5.dp, LimestonePaperLight, CircleShape)
-                                )
-                                Icon(
-                                    imageVector = PubWallIcons.Palette,
-                                    contentDescription = "Pigment and tip width",
-                                    tint = LimestonePaperLight,
-                                    modifier = Modifier.size(16.dp)
+                            if (uiState.isSyncingStroke) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 2.dp,
+                                    color = OchreGold
                                 )
                             }
+                            Text(
+                                text = "${uiState.strokesRemainingThisHour}/${uiState.maxStrokesPerHour}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (uiState.isQuotaExhausted) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    LimestonePaperLight
+                                }
+                            )
                         }
                     }
 
-                    // Row 2: Unlockable Physical Mediums Strip
-                    Row(
+                    // Undo Button
+                    Surface(
+                        color = CharcoalPanelElevated,
+                        shape = CircleShape,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .clip(CircleShape)
+                            .clickable(enabled = uiState.canUndo) { viewModel.undoLastStroke() }
+                            .minimumInteractiveComponentSize()
+                            .testTag("undo_stroke_button")
                     ) {
-                        DrawingTool.entries.forEach { tool ->
-                            val unlocked = tool.isUnlocked(
-                                uiState.profile.totalStrokes,
-                                uiState.profile.activeDays
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = PubWallIcons.Undo,
+                                contentDescription = stringResource(R.string.action_undo),
+                                tint = if (uiState.canUndo) LimestonePaperLight else LimestonePaperLight.copy(alpha = 0.28f),
+                                modifier = Modifier.size(18.dp)
                             )
-                            val selected = uiState.selectedTool == tool &&
-                                uiState.interactionMode == InteractionMode.DRAW
+                        }
+                    }
 
-                            ToolDockItem(
-                                tool = tool,
-                                unlocked = unlocked,
-                                selected = selected,
-                                onClick = {
-                                    if (unlocked) {
-                                        viewModel.selectTool(tool)
-                                    } else {
-                                        viewModel.selectTool(tool)
-                                        showStudioSheet = true
-                                    }
-                                }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(22.dp)
+                            .background(LimestonePaperLight.copy(alpha = 0.16f))
+                    )
+
+                    // Interaction Modes: Draw / Pan / Select
+                    ModeChip(
+                        label = stringResource(R.string.mode_draw),
+                        icon = PubWallIcons.Brush,
+                        selected = uiState.interactionMode == InteractionMode.DRAW,
+                        testTag = "mode_draw_button",
+                        onClick = { viewModel.selectMode(InteractionMode.DRAW) }
+                    )
+                    ModeChip(
+                        label = stringResource(R.string.mode_pan),
+                        icon = PubWallIcons.PanTool,
+                        selected = uiState.interactionMode == InteractionMode.PAN,
+                        testTag = "mode_pan_button",
+                        onClick = { viewModel.selectMode(InteractionMode.PAN) }
+                    )
+                    ModeChip(
+                        label = stringResource(R.string.mode_select),
+                        icon = PubWallIcons.SelectPointer,
+                        selected = uiState.interactionMode == InteractionMode.SELECT,
+                        testTag = "mode_select_button",
+                        onClick = { viewModel.selectMode(InteractionMode.SELECT) }
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(22.dp)
+                            .background(LimestonePaperLight.copy(alpha = 0.16f))
+                    )
+
+                    // Active Brush + Pigment Craft Drawer Trigger
+                    Surface(
+                        color = if (showPigmentDrawer) TerracottaPrimary else CharcoalPanelElevated,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(
+                            1.dp,
+                            if (showPigmentDrawer) OchreGold else Color.White.copy(alpha = 0.12f)
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showPigmentDrawer = !showPigmentDrawer }
+                            .minimumInteractiveComponentSize()
+                            .testTag("toggle_pigment_drawer_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = toolIcon(uiState.selectedTool),
+                                contentDescription = uiState.selectedTool.displayName,
+                                tint = LimestonePaperLight,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            if (isWideScreen) {
+                                Text(
+                                    text = uiState.selectedTool.shortName,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = LimestonePaperLight
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(17.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        AtelierPalette.colorFromArgb(uiState.selectedColorArgb)
+                                            .copy(alpha = uiState.strokeOpacity.coerceIn(0.28f, 1f))
+                                    )
+                                    .border(1.5.dp, LimestonePaperLight, CircleShape)
                             )
                         }
                     }
@@ -1497,7 +1596,7 @@ fun WallScreen(
                 if (matching != null) {
                     val cx = ((matching.minX + matching.maxX) * 0.5).toFloat()
                     val cy = ((matching.minY + matching.maxY) * 0.5).toFloat()
-                    viewModel.selectMode(InteractionMode.PAN)
+                    viewModel.selectMode(if (uiState.wallGazerMode) InteractionMode.PAN else InteractionMode.SELECT)
                     viewModel.jumpToWorldPoint(cx, cy, 1.3f)
                     inspectedIsSelf = matching.userId == currentUserId
                     inspectedStroke = matching
@@ -1527,7 +1626,7 @@ fun WallScreen(
                 if (latest != null) {
                     val cx = ((latest.minX + latest.maxX) * 0.5).toFloat()
                     val cy = ((latest.minY + latest.maxY) * 0.5).toFloat()
-                    viewModel.selectMode(InteractionMode.PAN)
+                    viewModel.selectMode(if (uiState.wallGazerMode) InteractionMode.PAN else InteractionMode.SELECT)
                     viewModel.jumpToWorldPoint(cx, cy, 1.25f)
                     inspectedIsSelf = latest.userId == currentUserId
                     inspectedStroke = latest
@@ -1576,7 +1675,7 @@ fun WallScreen(
             isSubmittingReport = uiState.isSubmittingReport,
             onDismiss = { showSafetySheet = false },
             onLocateArtist = { entry ->
-                viewModel.selectMode(InteractionMode.PAN)
+                viewModel.selectMode(if (uiState.wallGazerMode) InteractionMode.PAN else InteractionMode.SELECT)
                 viewModel.jumpToWorldPoint(entry.focusCenterX, entry.focusCenterY, 1.25f)
                 inspectedIsSelf = false
                 inspectedStroke = entry.previewStrokes.lastOrNull()

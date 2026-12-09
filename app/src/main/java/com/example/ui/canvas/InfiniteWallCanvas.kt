@@ -70,6 +70,7 @@ fun InfiniteWallCanvas(
     spatialIndex: SpatialStrokeIndex? = null,
     highlightedStrokeIds: Set<String> = emptySet(),
     onInspectTap: ((StrokePoint) -> Unit)? = null,
+    allowInspectInPan: Boolean = false,
     richSurfaceGrain: Boolean = true
 ) {
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
@@ -81,6 +82,7 @@ fun InfiniteWallCanvas(
     val latestMode by rememberUpdatedState(interactionMode)
     val latestSize by rememberUpdatedState(canvasSize)
     val latestOnInspectTap by rememberUpdatedState(onInspectTap)
+    val latestAllowInspectInPan by rememberUpdatedState(allowInspectInPan)
 
     fun screenToWorld(offset: Offset): StrokePoint {
         val halfW = latestSize.width * 0.5f
@@ -139,7 +141,7 @@ fun InfiniteWallCanvas(
                             zoomBoxStart = firstDown.position
                             zoomBoxCurrent = firstDown.position
                         }
-                        InteractionMode.PAN -> Unit
+                        InteractionMode.PAN, InteractionMode.SELECT -> Unit
                     }
 
                     while (true) {
@@ -176,7 +178,12 @@ fun InfiniteWallCanvas(
                                         }
                                     }
                                     InteractionMode.PAN -> {
-                                        if (totalSingleDrag < 14f) {
+                                        if (latestAllowInspectInPan && totalSingleDrag < 14f) {
+                                            latestOnInspectTap?.invoke(screenToWorld(firstDown.position))
+                                        }
+                                    }
+                                    InteractionMode.SELECT -> {
+                                        if (totalSingleDrag < 20f) {
                                             latestOnInspectTap?.invoke(screenToWorld(firstDown.position))
                                         }
                                     }
@@ -226,6 +233,13 @@ fun InfiniteWallCanvas(
                                         totalSingleDrag += hypot(dx.toDouble(), dy.toDouble()).toFloat()
                                         onPanDelta(dx, dy)
                                         active.consume()
+                                    }
+                                }
+                                InteractionMode.SELECT -> {
+                                    val dx = pos.x - lastSinglePos.x
+                                    val dy = pos.y - lastSinglePos.y
+                                    if (dx != 0f || dy != 0f) {
+                                        totalSingleDrag += hypot(dx.toDouble(), dy.toDouble()).toFloat()
                                     }
                                 }
                                 InteractionMode.ZOOM_REGION -> {
