@@ -679,8 +679,48 @@ const elDock = document.getElementById("atelier-dock");
 const elGazerBar = document.getElementById("gazer-bar");
 const elToolRow = document.getElementById("tool-row");
 const elPigmentToggle = document.getElementById("btn-pigment-toggle");
+const elActiveToolIcon = document.getElementById("active-tool-icon");
 const elActiveToolLabel = document.getElementById("active-tool-label");
 const elPigmentDot = document.getElementById("pigment-dot");
+
+function lockIconSvg(size = 14) {
+  return `<svg class="tool-chip-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+}
+
+function toolIconSvg(toolId, size = 15) {
+  const attrs = `class="tool-chip-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"`;
+  switch (toolId) {
+    case "stone_scratch":
+      // Carving / etching knife with handle, bolster, and sharp curved blade
+      return `<svg ${attrs}><path d="M19.8 4.2a2 2 0 0 0-2.8 0L11.8 9.4l2.8 2.8 5.2-5.2a2 2 0 0 0 0-2.8z"/><path d="M11.8 9.4L3 19.6c4.4.1 8.5-1.7 11.6-7.4"/></svg>`;
+    case "graphite_pencil":
+      // Classic wooden pencil
+      return `<svg ${attrs}><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/><path d="M14 6l4 4"/></svg>`;
+    case "vine_charcoal":
+      // Organic tilted charcoal stick with soft charcoal dust dots
+      return `<svg ${attrs}><path d="M15.8 3.2l5 5-9.6 9.6-5-5 9.6-9.6z"/><path d="M6.2 12.8l-2 5.4 5.4-2"/><circle cx="17.5" cy="18.5" r="1" fill="currentColor" stroke="none"/><circle cx="20" cy="16" r="0.85" fill="currentColor" stroke="none"/></svg>`;
+    case "felt_marker":
+      // Broad chisel-tip felt marker
+      return `<svg ${attrs}><path d="M14.5 3.5l6 6-8.5 8.5-5.5.5.5-5.5 7.5-9.5z"/><path d="M12 6.5l5.5 5.5"/><path d="M5 19.5l3-3"/></svg>`;
+    case "sumi_brush":
+      // Calligraphy sumi ink brush with flowing tapered bristle tip
+      return `<svg ${attrs}><path d="M19.5 3.5c.8.8.8 2 0 2.8l-6.8 6.8-2.8-2.8 6.8-6.8c.8-.8 2-.8 2.8 0z"/><path d="M9.9 10.3c-2.2.4-3.7 1.9-4.1 4.1-.3 1.7-1.2 2.8-2.3 3.4 2.3.9 5.5.7 7.3-1.1 1.4-1.4 1.6-3.3 1.1-4.8z"/></svg>`;
+    case "gouache_paint":
+      // Wide flat painter's brush with ferrule & bristles
+      return `<svg ${attrs}><path d="M16 3l5 5-5.5 5.5-5-5L16 3z"/><path d="M10.5 8.5l5 5"/><path d="M10.5 8.5L5.2 13.8a3.2 3.2 0 0 0 0 4.5l.5.5a3.2 3.2 0 0 0 4.5 0l5.3-5.3"/><path d="M7.5 16.5l2-2"/></svg>`;
+    case "spray_fine":
+      // Precision fine-cap spray can with tight focused jet
+      return `<svg ${attrs}><rect x="5" y="10" width="9" height="11" rx="1.8"/><path d="M7.5 10V7.5h4V10"/><path d="M9.5 7.5V5.5"/><path d="M14.5 6.5h4.5"/><circle cx="20.5" cy="6.5" r="0.9" fill="currentColor" stroke="none"/></svg>`;
+    case "spray_mist":
+      // Soft mist spray can with airy wide cloud dots
+      return `<svg ${attrs}><rect x="4.5" y="10" width="9" height="11" rx="1.8"/><path d="M7 10V7.5h4V10"/><path d="M9 7.5V5.5"/><circle cx="15.5" cy="6.5" r="0.9" fill="currentColor" stroke="none"/><circle cx="18.2" cy="4.8" r="0.95" fill="currentColor" stroke="none"/><circle cx="18.5" cy="8.2" r="0.95" fill="currentColor" stroke="none"/><circle cx="21" cy="6.5" r="0.85" fill="currentColor" stroke="none"/></svg>`;
+    case "spray_fat":
+      // Fat-cap spray can with wide bold fan mist
+      return `<svg ${attrs}><rect x="4" y="10" width="9.5" height="11" rx="1.8"/><path d="M6.5 10V7.5h4.5V10"/><path d="M8.75 7.5V5.5"/><path d="M14.5 6.5l5.5-2.5"/><path d="M14.5 6.5h6"/><path d="M14.5 6.5l5.5 2.5"/></svg>`;
+    default:
+      return `<svg ${attrs}><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`;
+  }
+}
 
 let viewW = window.innerWidth;
 let viewH = window.innerHeight;
@@ -2257,6 +2297,9 @@ function renderHUD() {
   elDock.classList.toggle("hidden", state.wallGazer);
   elPigmentDrawer.classList.toggle("hidden", state.wallGazer || !state.showPigments);
   elPigmentToggle.classList.toggle("open", state.showPigments);
+  if (elActiveToolIcon) {
+    elActiveToolIcon.innerHTML = toolIconSvg(state.selectedTool.id, 15);
+  }
   if (elActiveToolLabel) {
     elActiveToolLabel.textContent = state.selectedTool.shortName;
   }
@@ -2353,7 +2396,7 @@ function renderHUD() {
     const unlocked = isToolUnlocked(tool, profile.totalStrokes, profile.activeDays);
     const selected = state.selectedTool.id === tool.id;
     return `<button class="tool-chip ${selected ? "selected" : ""} ${unlocked ? "" : "locked"}" data-tool="${tool.id}">
-      ${unlocked ? "" : "🔒 "}${escapeHtml(tool.shortName)}
+      ${unlocked ? toolIconSvg(tool.id, 15) : lockIconSvg(14)}<span>${escapeHtml(tool.shortName)}</span>
     </button>`;
   }).join("");
   elToolRow.querySelectorAll(".tool-chip").forEach((btn) => {
@@ -2724,7 +2767,7 @@ async function refreshArtistAlertStatus() {
   if (!isAdminUser()) return;
   try {
     state.artistAlertStatus = await cloud.fetchArtistAlertStatus();
-    if (state.activeModal === "admin") renderModal();
+    if (state.activeModal === "admin") renderModal({ liveUpdate: true });
   } catch {
     // Ignore if doc hasn't been initialized yet
   }
@@ -3062,6 +3105,45 @@ function updateTimelapseStageDom() {
 }
 
 // --- Modals ---
+let lastRenderedModalType = null;
+let lastRenderedModalHtml = "";
+let modalPointerActive = false;
+let modalPendingLiveRefresh = false;
+let modalScrollCooldownTimer = null;
+
+modalRoot.addEventListener("pointerdown", () => {
+  modalPointerActive = true;
+}, true);
+
+let modalPointerFlushTimer = null;
+
+function flushDeferredModalRefresh() {
+  if (!modalPointerActive && !modalScrollCooldownTimer && modalPendingLiveRefresh && state.activeModal) {
+    modalPendingLiveRefresh = false;
+    renderModal({ liveUpdate: true });
+  }
+}
+
+function schedulePointerFlush() {
+  if (modalPointerFlushTimer) clearTimeout(modalPointerFlushTimer);
+  modalPointerFlushTimer = setTimeout(() => {
+    modalPointerFlushTimer = null;
+    flushDeferredModalRefresh();
+  }, 80);
+}
+
+window.addEventListener("pointerup", () => {
+  if (!modalPointerActive) return;
+  modalPointerActive = false;
+  schedulePointerFlush();
+});
+
+window.addEventListener("pointercancel", () => {
+  if (!modalPointerActive) return;
+  modalPointerActive = false;
+  schedulePointerFlush();
+});
+
 function syncAdminConsoleListeners(isOpen) {
   if (!cloud.configured || !cloud.initialized) return;
   if (!isOpen || !state.user || (state.staffRole !== "admin" && state.staffRole !== "moderator")) {
@@ -3070,15 +3152,17 @@ function syncAdminConsoleListeners(isOpen) {
   }
   cloud.subscribeAllReports((reports) => {
     state.adminReports = reports;
-    if (state.activeModal === "admin" || state.activeModal === "studio" || state.activeModal === "atlas") renderModal();
+    if (state.activeModal === "admin" || state.activeModal === "studio" || state.activeModal === "atlas") {
+      renderModal({ liveUpdate: true });
+    }
   }, () => {});
   cloud.subscribeAllUsers(state.user.uid, (users) => {
     state.adminArtists = users;
-    if (state.activeModal === "admin") renderModal();
+    if (state.activeModal === "admin") renderModal({ liveUpdate: true });
   }, () => {});
   cloud.subscribeStaffMembers((members) => {
     state.staffMembers = members;
-    if (state.activeModal === "admin") renderModal();
+    if (state.activeModal === "admin") renderModal({ liveUpdate: true });
   }, () => {});
   if (state.staffRole === "admin") {
     refreshArtistAlertStatus();
@@ -3089,6 +3173,7 @@ function openModal(name) {
   stopTimelapse();
   const prev = state.activeModal;
   state.activeModal = name;
+  modalPendingLiveRefresh = false;
   renderModal();
   if (name === "archive") {
     fetchWallArchive();
@@ -3104,15 +3189,32 @@ function closeModal() {
   stopTimelapse();
   const wasAdmin = state.activeModal === "admin";
   state.activeModal = null;
+  lastRenderedModalType = null;
+  lastRenderedModalHtml = "";
+  modalPointerActive = false;
+  modalPendingLiveRefresh = false;
+  if (modalScrollCooldownTimer) {
+    clearTimeout(modalScrollCooldownTimer);
+    modalScrollCooldownTimer = null;
+  }
   modalRoot.innerHTML = "";
   if (wasAdmin) {
     syncAdminConsoleListeners(false);
   }
 }
 
-function renderModal() {
+function renderModal(options = {}) {
   if (!state.activeModal) {
+    lastRenderedModalType = null;
+    lastRenderedModalHtml = "";
+    modalPendingLiveRefresh = false;
     modalRoot.innerHTML = "";
+    return;
+  }
+
+  // Never interrupt active scrolling or pointer clicks inside an open modal with background Firestore snapshots
+  if (options.liveUpdate && (modalPointerActive || modalScrollCooldownTimer)) {
+    modalPendingLiveRefresh = true;
     return;
   }
 
@@ -3270,7 +3372,7 @@ function renderModal() {
               <div class="medium-card ${eq ? "equipped" : ""} ${unlocked ? "" : "locked"}" data-studio-tool="${tool.id}">
                 <div class="medium-top">
                   <div>
-                    <div class="medium-name">${unlocked ? "" : "🔒 "}${escapeHtml(tool.displayName)} ${eq ? '<span class="badge ochre" style="margin-left:4px;">EQUIPPED</span>' : ""}</div>
+                    <div class="medium-name"><span class="medium-icon ${unlocked ? "" : "locked"}">${unlocked ? toolIconSvg(tool.id, 15) : lockIconSvg(14)}</span><span>${escapeHtml(tool.displayName)}</span> ${eq ? '<span class="badge ochre" style="margin-left:2px;">EQUIPPED</span>' : ""}</div>
                     <div class="medium-desc">${escapeHtml(tool.subtitle)}</div>
                   </div>
                   <span style="font-size:13px;font-weight:700;color:${unlocked ? "var(--sage)" : "var(--muted)"}">${unlocked ? "✓" : `${prog}%`}</span>
@@ -3800,10 +3902,77 @@ function renderModal() {
     `;
   }
 
-  modalRoot.innerHTML = `<div class="modal-backdrop" id="modal-backdrop"><div class="sheet" id="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-sheet-title" tabindex="-1">${inner}</div></div>`;
+  const existingBackdrop = document.getElementById("modal-backdrop");
+  const existingSheet = document.getElementById("modal-sheet");
+  const isSameModal = Boolean(
+    existingBackdrop &&
+    existingSheet &&
+    lastRenderedModalType === state.activeModal
+  );
+
+  // Skip redundant DOM rebuilds when background snapshots don't change the visible modal markup
+  if (isSameModal && lastRenderedModalHtml === inner && !options.resetScroll) {
+    return;
+  }
+
+  let prevScrollTop = 0;
+  let prevFocusId = null;
+  let prevFocusValue = null;
+  let prevSelectionStart = null;
+  let prevSelectionEnd = null;
+
+  if (isSameModal) {
+    prevScrollTop = options.resetScroll ? 0 : existingSheet.scrollTop;
+    const activeEl = document.activeElement;
+    if (activeEl && existingSheet.contains(activeEl) && activeEl.id && activeEl !== existingSheet) {
+      prevFocusId = activeEl.id;
+      if (
+        (activeEl.tagName === "INPUT" && activeEl.type !== "checkbox" && activeEl.type !== "radio") ||
+        activeEl.tagName === "TEXTAREA" ||
+        activeEl.tagName === "SELECT"
+      ) {
+        prevFocusValue = activeEl.value;
+      }
+      try {
+        if (typeof activeEl.selectionStart === "number") {
+          prevSelectionStart = activeEl.selectionStart;
+          prevSelectionEnd = activeEl.selectionEnd;
+        }
+      } catch {}
+    }
+    existingSheet.innerHTML = inner;
+  } else {
+    modalRoot.innerHTML = `<div class="modal-backdrop" id="modal-backdrop"><div class="sheet" id="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-sheet-title" tabindex="-1">${inner}</div></div>`;
+  }
+
+  lastRenderedModalType = state.activeModal;
+  lastRenderedModalHtml = inner;
 
   const modalSheetEl = document.getElementById("modal-sheet");
-  if (modalSheetEl) modalSheetEl.focus();
+  if (modalSheetEl && !isSameModal) {
+    modalSheetEl.addEventListener("scroll", () => {
+      if (modalScrollCooldownTimer) clearTimeout(modalScrollCooldownTimer);
+      modalScrollCooldownTimer = setTimeout(() => {
+        modalScrollCooldownTimer = null;
+        flushDeferredModalRefresh();
+      }, 220);
+    }, { passive: true });
+    try { modalSheetEl.focus({ preventScroll: true }); } catch { modalSheetEl.focus(); }
+  } else if (modalSheetEl && isSameModal) {
+    modalSheetEl.scrollTop = prevScrollTop;
+    if (prevFocusId) {
+      const target = document.getElementById(prevFocusId);
+      if (target) {
+        if (prevFocusValue !== null && options.liveUpdate && target.value !== prevFocusValue) {
+          target.value = prevFocusValue;
+        }
+        try { target.focus({ preventScroll: true }); } catch { target.focus(); }
+        if (prevSelectionStart !== null && typeof target.setSelectionRange === "function") {
+          try { target.setSelectionRange(prevSelectionStart, prevSelectionEnd ?? prevSelectionStart); } catch {}
+        }
+      }
+    }
+  }
 
   const backdrop = document.getElementById("modal-backdrop");
   backdrop.onclick = (e) => {
@@ -4064,20 +4233,14 @@ function renderModal() {
       btn.onclick = () => {
         state.adminTab = btn.dataset.adminTab;
         if (state.adminTab === "staff" && isAdminUser()) refreshArtistAlertStatus();
-        renderModal();
+        renderModal({ resetScroll: true });
       };
     });
     const searchInput = document.getElementById("admin-artist-search");
     if (searchInput) {
       searchInput.oninput = (e) => {
         state.adminSearch = e.target.value;
-        const pos = e.target.selectionStart;
         renderModal();
-        const reFocused = document.getElementById("admin-artist-search");
-        if (reFocused) {
-          reFocused.focus();
-          try { reFocused.setSelectionRange(pos, pos); } catch {}
-        }
       };
     }
     const reportsById = new Map((state.adminReports || []).map((r) => [r.id, r]));
@@ -4521,7 +4684,7 @@ async function initOptionalFirebase() {
           }
           renderCanvas();
           renderHUD();
-          if (state.activeModal === "studio") renderModal();
+          if (state.activeModal === "studio") renderModal({ liveUpdate: true });
         },
         (err) => {
           showNotice(formatCloudError(err, "Unable to sync artist profile."));
@@ -4531,7 +4694,7 @@ async function initOptionalFirebase() {
         user.uid,
         (bookmarks) => {
           state.cloudBookmarks = bookmarks;
-          if (state.activeModal === "atlas") renderModal();
+          if (state.activeModal === "atlas") renderModal({ liveUpdate: true });
         },
         () => {}
       );
@@ -4550,7 +4713,9 @@ async function initOptionalFirebase() {
         }
         if (changed) {
           renderHUD();
-          if (state.activeModal === "studio" || state.activeModal === "atlas" || state.activeModal === "admin") renderModal();
+          if (state.activeModal === "studio" || state.activeModal === "atlas" || state.activeModal === "admin") {
+            renderModal({ liveUpdate: true });
+          }
         }
       });
       syncWallSubscription();

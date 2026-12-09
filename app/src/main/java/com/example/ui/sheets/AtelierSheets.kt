@@ -89,7 +89,7 @@ import com.example.ui.theme.TerracottaPrimary
 import com.example.viewmodel.WallUiState
 
 fun toolIcon(tool: DrawingTool): ImageVector = when (tool) {
-    DrawingTool.STONE_SCRATCH -> Icons.Filled.Create
+    DrawingTool.STONE_SCRATCH -> PubWallIcons.CarvingKnife
     DrawingTool.GRAPHITE_PENCIL -> Icons.Filled.Edit
     DrawingTool.VINE_CHARCOAL -> PubWallIcons.Gesture
     DrawingTool.FELT_MARKER -> PubWallIcons.Draw

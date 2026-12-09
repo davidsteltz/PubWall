@@ -942,6 +942,16 @@ html, body {
   flex-shrink: 0;
 }
 
+.active-tool-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  opacity: 0.94;
+}
+
 @media (max-width: 460px) {
   .active-tool-label {
     display: none;
@@ -990,6 +1000,13 @@ html, body {
 
 .tool-chip.locked {
   opacity: 0.45;
+}
+
+.tool-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 /* 1,000-Stroke Secret Street Kit & Hold-and-Spray Stencils */
@@ -1420,9 +1437,30 @@ html, body {
 }
 
 .medium-name {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   font-size: 14px;
   font-weight: 700;
   color: var(--espresso);
+}
+
+.medium-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: rgba(184, 74, 50, 0.11);
+  color: var(--terracotta);
+  flex-shrink: 0;
+}
+
+.medium-icon.locked {
+  background: rgba(107, 96, 86, 0.12);
+  color: var(--muted);
 }
 
 .medium-desc {

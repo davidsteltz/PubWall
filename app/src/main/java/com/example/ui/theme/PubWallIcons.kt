@@ -442,6 +442,14 @@ object PubWallIcons {
         )
     }
 
+    val CarvingKnife: ImageVector by lazy {
+        icon(
+            "CarvingKnife",
+            "M19.8,4.2c-0.78,-0.78 -2.05,-0.78 -2.83,0L11.5,9.67l2.83,2.83l5.47,-5.47c0.78,-0.78 0.78,-2.05 0,-2.83z",
+            "M10.7,10.47L2.5,19.8C6.8,19.9 11.2,17.8 13.53,13.3L10.7,10.47z"
+        )
+    }
+
     val SprayCan: ImageVector by lazy {
         icon(
             "SprayCan",
