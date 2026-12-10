@@ -1,6 +1,6 @@
-import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=33";
+import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=34";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
-import { StudioSoundEngine } from "./studio-audio.js?v=33";
+import { StudioSoundEngine } from "./studio-audio.js?v=34";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -37,7 +37,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=33";
+} from "./renderer.js?v=34";
 
 const WEB_BUNDLE_REV = (() => {
   try {

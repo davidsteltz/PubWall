@@ -1,4 +1,4 @@
-import { FIREBASE_WEB_CONFIG, isFirebaseWebConfigured } from "./firebase-web-config.js?v=33";
+import { FIREBASE_WEB_CONFIG, isFirebaseWebConfigured } from "./firebase-web-config.js?v=34";
 import {
   ATELIER_PIGMENTS,
   MAX_STROKES_PER_HOUR,
@@ -6,7 +6,7 @@ import {
   formatPublicArtistName,
   maskRawGoogleNameIfUnchanged,
   sanitizeCustomArtistName
-} from "./renderer.js?v=33";
+} from "./renderer.js?v=34";
 
 const FB_VERSION = "11.1.0";
 export const BOOTSTRAP_ADMIN_EMAIL = "davidsteltz@gmail.com";
