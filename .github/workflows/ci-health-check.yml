@@ -1,0 +1,66 @@
+name: PubWall Automated Health Check
+
+on:
+  push:
+    paths-ignore:
+      - "docs/archive/**"
+  pull_request:
+    paths-ignore:
+      - "docs/archive/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pubwall-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-and-rules-check:
+    name: Web, A11y & Rules Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+
+      - name: Run PubWall health checks
+        run: node scripts/health-check.mjs
+
+  android-build-and-test:
+    name: Android Compile & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure CI debug keystore exists
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Compile Android app & run JVM unit tests
+        run: ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon
