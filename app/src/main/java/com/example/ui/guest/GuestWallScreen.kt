@@ -132,8 +132,12 @@ import com.example.ui.canvas.SelectedWallArea
 import com.example.ui.canvas.ToolTextureSwatch
 import com.example.ui.canvas.WallGridStyle
 import com.example.ui.canvas.WallMinimap
+import com.example.ui.components.HudZone
 import com.example.ui.components.ServerQuotaBanner
+import com.example.ui.components.animateZoneAlpha
+import com.example.ui.components.hudZoneTracking
 import com.example.ui.components.isServerQuotaExceededError
+import com.example.ui.components.rememberHudFlowFadeController
 import com.example.ui.sheets.ClearLocalDataConfirmDialog
 import com.example.ui.sheets.CommunityGuidelinesDialog
 import com.example.ui.sheets.LocalArtistStudioSheet
@@ -208,13 +212,19 @@ fun GuestWallScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner, soundEngine) {
+    val hudFade = rememberHudFlowFadeController(animationsEnabled = performanceSettings.animationsEnabled)
+
+    DisposableEffect(lifecycleOwner, soundEngine, hudFade) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> isAppInForeground = true
-                Lifecycle.Event.ON_PAUSE -> soundEngine.endStroke()
+                Lifecycle.Event.ON_PAUSE -> {
+                    soundEngine.endStroke()
+                    hudFade.wakeNow()
+                }
                 Lifecycle.Event.ON_STOP -> {
                     soundEngine.endStroke()
+                    hudFade.wakeNow()
                     isAppInForeground = false
                 }
                 else -> Unit
@@ -534,12 +544,21 @@ fun GuestWallScreen(
     val spatialIndex = remember(displayedWallStrokes) { SpatialStrokeIndex.build(displayedWallStrokes) }
     val currentSector = WallSectorMath.sectorCoord(camera.centerX) to WallSectorMath.sectorCoord(camera.centerY)
     val zoomPercent = (camera.zoom * 100f).roundToInt()
-    val isActivelyDrawing = !isGazer && draftPoints.isNotEmpty()
-    val hudAlpha by animateFloatAsState(
-        targetValue = if (isActivelyDrawing && animationsOn) 0.14f else 1f,
-        animationSpec = tween(durationMillis = if (!animationsOn) 0 else if (isActivelyDrawing) 140 else 220),
-        label = "guest_hud_draw_fade"
-    )
+    val topHudAlpha by hudFade.animateZoneAlpha(HudZone.TOP, animationsOn)
+    val minimapHudAlpha by hudFade.animateZoneAlpha(HudZone.MINIMAP, animationsOn)
+    val rightHudAlpha by hudFade.animateZoneAlpha(HudZone.RIGHT, animationsOn)
+    val bottomHudAlpha by hudFade.animateZoneAlpha(HudZone.BOTTOM, animationsOn)
+
+    LaunchedEffect(showMinimap) {
+        if (!showMinimap) {
+            hudFade.clearZoneBounds(HudZone.MINIMAP)
+        }
+    }
+    LaunchedEffect(isGazer, showStudioSheet, showAtlasSheet, showArchiveSheet, showGuidelinesViewer, showPrivacyPolicySheet, showClearDataDialog) {
+        if (isGazer || showStudioSheet || showAtlasSheet || showArchiveSheet || showGuidelinesViewer || showPrivacyPolicySheet || showClearDataDialog) {
+            hudFade.wakeNow()
+        }
+    }
 
     fun triggerGoogleSignIn() {
         if (isSigningIn) return
@@ -929,6 +948,7 @@ fun GuestWallScreen(
                 }
             },
             onFinishStroke = {
+                hudFade.onStrokeEnd(cancelled = false)
                 if (isGazer || draftPoints.isEmpty()) return@InfiniteWallCanvas
                 val prepared = StrokeSimplifier.prepareForPersistence(draftPoints)
                 draftPoints = emptyList()
@@ -953,6 +973,7 @@ fun GuestWallScreen(
             },
             onStrokeSoundBegin = { sx, sy, vw ->
                 if (!isGazer && !isQuotaExhausted) {
+                    hudFade.onStrokeBegin(sx, sy)
                     soundEngine.beginStroke(selectedTool, sx, sy, vw)
                     if (selectedTool == DrawingTool.STONE_SCRATCH) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -961,11 +982,15 @@ fun GuestWallScreen(
             },
             onStrokeSoundMove = { sx, sy, vw ->
                 if (!isGazer && !isQuotaExhausted) {
+                    hudFade.onStrokeMove(sx, sy)
                     soundEngine.updateStroke(selectedTool, sx, sy, vw)
                 }
             },
             onStrokeSoundEnd = { soundEngine.endStroke() },
-            onCancelDraft = { draftPoints = emptyList() },
+            onCancelDraft = {
+                hudFade.onStrokeEnd(cancelled = true)
+                draftPoints = emptyList()
+            },
             onPanDelta = { dx, dy -> panByScreenDelta(dx, dy) },
             onZoomGesture = { f, fx, fy -> zoomAround(f, fx, fy) },
             onZoomToWorldRect = { minX, minY, maxX, maxY, vw, vh ->
@@ -980,7 +1005,8 @@ fun GuestWallScreen(
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 10.dp)
-                .graphicsLayer { alpha = hudAlpha },
+                .hudZoneTracking(hudFade, HudZone.TOP)
+                .graphicsLayer { alpha = topHudAlpha },
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -1239,7 +1265,8 @@ fun GuestWallScreen(
                 .statusBarsPadding()
                 .padding(top = 56.dp, end = 12.dp)
                 .zIndex(2f)
-                .graphicsLayer { alpha = hudAlpha }
+                .hudZoneTracking(hudFade, HudZone.MINIMAP)
+                .graphicsLayer { alpha = minimapHudAlpha }
         )
 
         // Right-Edge Navigation Rail: Wall Gazer, Zoom Box, Zoom +/-, & Minimap Toggle
@@ -1249,7 +1276,8 @@ fun GuestWallScreen(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = 12.dp)
-                .graphicsLayer { alpha = hudAlpha }
+                .hudZoneTracking(hudFade, HudZone.RIGHT)
+                .graphicsLayer { alpha = rightHudAlpha }
         ) {
             Surface(
                 color = LimestonePaperLight.copy(alpha = 0.94f),
@@ -1451,7 +1479,8 @@ fun GuestWallScreen(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 12.dp)
-                .graphicsLayer { alpha = hudAlpha },
+                .hudZoneTracking(hudFade, HudZone.BOTTOM)
+                .graphicsLayer { alpha = bottomHudAlpha },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

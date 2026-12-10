@@ -1,6 +1,6 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=36";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=37";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
-import { StudioSoundEngine } from "./studio-audio.js?v=36";
+import { StudioSoundEngine } from "./studio-audio.js?v=37";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -37,7 +37,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=36";
+} from "./renderer.js?v=37";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -414,6 +414,9 @@ function applyPerformanceSettings(next) {
     state.latestFreshInk = null;
     if (state.freshInkTimer) { clearTimeout(state.freshInkTimer); state.freshInkTimer = null; }
   }
+  if (!localStore.perfSettings.animationsEnabled) {
+    hudFade.wakeNow();
+  }
   syncWallSubscription();
   syncAdmiresSubscription();
   renderCanvas();
@@ -660,11 +663,165 @@ function showNotice(msg) {
 // --- DOM References ---
 const canvas = document.getElementById("wall-canvas");
 const ctx = canvas.getContext("2d");
+const elHudTop = document.querySelector(".hud-top");
+const elHudRight = document.querySelector(".hud-right");
+const elHudBottom = document.querySelector(".hud-bottom");
 const minimapCard = document.getElementById("minimap-card");
 const minimapHeader = document.getElementById("minimap-header");
 const minimapCanvas = document.getElementById("minimap-canvas");
 const modalRoot = document.getElementById("modal-root");
 const emptyWhisper = document.getElementById("empty-whisper");
+
+// --- Sketching Flow Hold + Per-Zone Edge-Proximity 0% HUD Fade ---
+const HUD_FADE_OUT_DELAY_MS = 180;
+const HUD_BURST_WINDOW_MS = 1400;
+const HUD_SINGLE_HOLD_MS = 650;
+const HUD_BURST_HOLD_MS = 1300;
+const HUD_EDGE_ENTER_PAD = 52;
+const HUD_EDGE_EXIT_PAD = 72;
+
+const hudFade = (() => {
+  const zones = [
+    { el: elHudTop, childSelector: ".hud-group, .server-quota-bar:not(.hidden), .banner:not(.hidden), .fresh-ink-pill:not(.hidden)", rects: [], hidden: false },
+    { el: elHudRight, childSelector: null, rects: [], hidden: false },
+    { el: elHudBottom, childSelector: ".nav-tip-card:not(.hidden), .inspector-card:not(.hidden), .pigment-drawer:not(.hidden), .atelier-dock:not(.hidden), .gazer-bar:not(.hidden)", rects: [], hidden: false },
+    { el: minimapCard, childSelector: null, rects: [], hidden: false }
+  ];
+
+  let strokeLive = false;
+  let flowDimmed = false;
+  let burstCount = 0;
+  let lastStrokeEndMs = 0;
+  let fadeDelayTimer = null;
+  let wakeTimer = null;
+
+  function clearEdgeHides() {
+    for (const z of zones) {
+      if (z.hidden && z.el) {
+        z.el.classList.remove("hud-edge-hide");
+      }
+      z.hidden = false;
+    }
+  }
+
+  function cacheZoneRects() {
+    for (const z of zones) {
+      z.rects = [];
+      if (!z.el || z.el.classList.contains("hidden")) continue;
+      if (z.childSelector) {
+        const nodes = z.el.querySelectorAll(z.childSelector);
+        for (const node of nodes) {
+          const r = node.getBoundingClientRect();
+          if (r.width > 1 && r.height > 1) z.rects.push(r);
+        }
+      } else {
+        const r = z.el.getBoundingClientRect();
+        if (r.width > 1 && r.height > 1) z.rects.push(r);
+      }
+    }
+  }
+
+  function pointNearAnyRect(x, y, rects, pad) {
+    for (const r of rects) {
+      if (x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function wakeNow() {
+    if (fadeDelayTimer) { clearTimeout(fadeDelayTimer); fadeDelayTimer = null; }
+    if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = null; }
+    strokeLive = false;
+    flowDimmed = false;
+    document.body.classList.remove("stroke-live", "hud-flow-dim");
+    clearEdgeHides();
+  }
+
+  function updatePointer(clientX, clientY) {
+    if (!strokeLive || !perfSettings().animationsEnabled) return;
+    for (const z of zones) {
+      if (!z.el || z.rects.length === 0) continue;
+      const pad = z.hidden ? HUD_EDGE_EXIT_PAD : HUD_EDGE_ENTER_PAD;
+      const shouldHide = pointNearAnyRect(clientX, clientY, z.rects, pad);
+      if (shouldHide !== z.hidden) {
+        z.hidden = shouldHide;
+        z.el.classList.toggle("hud-edge-hide", shouldHide);
+      }
+    }
+  }
+
+  function beginStroke(clientX, clientY) {
+    if (!perfSettings().animationsEnabled) {
+      wakeNow();
+      return;
+    }
+    if (fadeDelayTimer) { clearTimeout(fadeDelayTimer); fadeDelayTimer = null; }
+    if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = null; }
+
+    const now = performance.now();
+    if (lastStrokeEndMs > 0 && now - lastStrokeEndMs <= HUD_BURST_WINDOW_MS) {
+      burstCount += 1;
+    } else {
+      burstCount = 1;
+    }
+
+    strokeLive = true;
+    document.body.classList.add("stroke-live");
+    cacheZoneRects();
+    updatePointer(clientX, clientY);
+
+    if (flowDimmed || burstCount >= 2) {
+      flowDimmed = true;
+      document.body.classList.add("hud-flow-dim");
+    } else {
+      fadeDelayTimer = setTimeout(() => {
+        fadeDelayTimer = null;
+        if (strokeLive && perfSettings().animationsEnabled) {
+          flowDimmed = true;
+          document.body.classList.add("hud-flow-dim");
+        }
+      }, HUD_FADE_OUT_DELAY_MS);
+    }
+  }
+
+  function endStroke(cancelled = false) {
+    if (fadeDelayTimer) { clearTimeout(fadeDelayTimer); fadeDelayTimer = null; }
+    strokeLive = false;
+    document.body.classList.remove("stroke-live");
+    clearEdgeHides();
+
+    if (cancelled || !perfSettings().animationsEnabled) {
+      wakeNow();
+      return;
+    }
+    lastStrokeEndMs = performance.now();
+    if (!flowDimmed) return;
+
+    const holdMs = burstCount >= 2 ? HUD_BURST_HOLD_MS : HUD_SINGLE_HOLD_MS;
+    if (wakeTimer) clearTimeout(wakeTimer);
+    wakeTimer = setTimeout(() => {
+      wakeTimer = null;
+      flowDimmed = false;
+      document.body.classList.remove("hud-flow-dim");
+    }, holdMs);
+  }
+
+  // Instant wake when the user intentionally moves onto or presses any HUD control during post-lift hold
+  const wakeIfHolding = (e) => {
+    if (strokeLive || !flowDimmed) return;
+    if (e.type === "pointerenter" && e.pointerType !== "mouse") return;
+    wakeNow();
+  };
+  for (const z of zones) {
+    if (!z.el) continue;
+    z.el.addEventListener("pointerdown", wakeIfHolding, true);
+    z.el.addEventListener("pointerenter", wakeIfHolding, true);
+  }
+
+  return { beginStroke, updatePointer, endStroke, wakeNow };
+})();
 
 const elAtlasBtn = document.getElementById("btn-atlas");
 const elAtlasLabel = document.getElementById("atlas-label");
@@ -1012,7 +1169,6 @@ function renderCanvas() {
     }
   }
 
-  document.body.classList.toggle("drawing-active", perfSettings().animationsEnabled && state.draftPoints.length > 0);
   emptyWhisper.classList.toggle("hidden", strokes.length > 0 || state.draftPoints.length > 0);
 
   if (state.showMinimap) {
@@ -1408,6 +1564,7 @@ function ingestCloudStrokes(strokes) {
 // --- Stroke Commit & Undo ---
 async function finishDraftStroke() {
   studioAudio.endStroke();
+  hudFade.endStroke(false);
   const raw = state.draftPoints;
   const seed = state.draftSeed;
   state.draftPoints = [];
@@ -1628,6 +1785,7 @@ function resetAllCanvasPointers() {
   } else {
     drawingActive = false;
     state.draftPoints = [];
+    hudFade.endStroke(true);
   }
   activePointers.clear();
   multiTouchActive = false;
@@ -1723,6 +1881,7 @@ if (window.PointerEvent) {
         activeStrokePointerId = null;
         state.draftPoints = [];
         studioAudio.endStroke();
+        hudFade.endStroke(true);
       }
       state.zoomBox = null;
       state.selectionBox = null;
@@ -1772,6 +1931,7 @@ if (window.PointerEvent) {
       const startWorld = screenToWorld(e.clientX, e.clientY);
       state.draftPoints = [startWorld];
       startSprayHoldDwell(startWorld);
+      hudFade.beginStroke(e.clientX, e.clientY);
       studioAudio.beginStroke(state.selectedTool?.id, e.clientX, e.clientY, viewW, state.strokeWidth);
       renderCanvas();
       renderHUD();
@@ -1854,6 +2014,7 @@ if (window.PointerEvent) {
         }
       }
       if (appendDraftSample(e.clientX, e.clientY)) added = true;
+      hudFade.updatePointer(e.clientX, e.clientY);
       studioAudio.updateStroke(e.clientX, e.clientY, viewW);
       if (state.selectedTool?.isSprayTool) {
         sprayHoldAnchor = screenToWorld(e.clientX, e.clientY);
@@ -1971,6 +2132,7 @@ if (window.PointerEvent) {
         if (drawingActive) {
           drawingActive = false;
           state.draftPoints = [];
+          hudFade.endStroke(true);
         }
         state.zoomBox = null;
         state.selectionBox = null;
@@ -2003,6 +2165,7 @@ if (window.PointerEvent) {
         drawingActive = true;
         state.draftSeed = Math.floor(1 + Math.random() * 99999999);
         state.draftPoints = [screenToWorld(t.clientX, t.clientY)];
+        hudFade.beginStroke(t.clientX, t.clientY);
         studioAudio.beginStroke(state.selectedTool?.id, t.clientX, t.clientY, viewW, state.strokeWidth);
         renderCanvas();
         renderHUD();
@@ -2040,6 +2203,7 @@ if (window.PointerEvent) {
       singleDragTotal += Math.hypot(dx, dy);
       const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
       if (effectiveMode === "draw" && drawingActive) {
+        hudFade.updatePointer(t.clientX, t.clientY);
         studioAudio.updateStroke(t.clientX, t.clientY, viewW);
         if (appendDraftSample(t.clientX, t.clientY)) renderCanvas();
       } else if (effectiveMode === "pan") {
@@ -3667,6 +3831,7 @@ function syncAdminConsoleListeners(isOpen) {
 }
 
 function openModal(name) {
+  hudFade.wakeNow();
   stopTimelapse();
   const prev = state.activeModal;
   state.activeModal = name;

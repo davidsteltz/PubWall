@@ -128,7 +128,11 @@ import com.example.ui.canvas.SelectedWallArea
 import com.example.ui.canvas.ToolTextureSwatch
 import com.example.ui.canvas.WallGridStyle
 import com.example.ui.canvas.WallMinimap
+import com.example.ui.components.HudZone
 import com.example.ui.components.ServerQuotaBanner
+import com.example.ui.components.animateZoneAlpha
+import com.example.ui.components.hudZoneTracking
+import com.example.ui.components.rememberHudFlowFadeController
 import com.example.ui.sheets.AdminDashboardSheet
 import com.example.ui.sheets.ArtistStudioSheet
 import com.example.ui.sheets.CommunityGuidelinesDialog
@@ -214,13 +218,19 @@ fun WallScreen(
         soundEngine.setEnabled(uiState.performanceSettings.studioSoundEnabled)
     }
 
-    DisposableEffect(lifecycleOwner, soundEngine, viewModel) {
+    val hudFade = rememberHudFlowFadeController(animationsEnabled = uiState.performanceSettings.animationsEnabled)
+
+    DisposableEffect(lifecycleOwner, soundEngine, viewModel, hudFade) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> viewModel.setAppInForeground(true)
-                Lifecycle.Event.ON_PAUSE -> soundEngine.endStroke()
+                Lifecycle.Event.ON_PAUSE -> {
+                    soundEngine.endStroke()
+                    hudFade.wakeNow()
+                }
                 Lifecycle.Event.ON_STOP -> {
                     soundEngine.endStroke()
+                    hudFade.wakeNow()
                     viewModel.setAppInForeground(false)
                 }
                 else -> Unit
@@ -360,12 +370,16 @@ fun WallScreen(
         }
     }
 
-    val isActivelyDrawing = !uiState.wallGazerMode && uiState.activeDraftPoints.isNotEmpty()
-    val hudAlpha by animateFloatAsState(
-        targetValue = if (isActivelyDrawing && animationsOn) 0.14f else 1f,
-        animationSpec = tween(durationMillis = if (!animationsOn) 0 else if (isActivelyDrawing) 140 else 220),
-        label = "hud_draw_fade"
-    )
+    val topHudAlpha by hudFade.animateZoneAlpha(HudZone.TOP, animationsOn)
+    val minimapHudAlpha by hudFade.animateZoneAlpha(HudZone.MINIMAP, animationsOn)
+    val rightHudAlpha by hudFade.animateZoneAlpha(HudZone.RIGHT, animationsOn)
+    val bottomHudAlpha by hudFade.animateZoneAlpha(HudZone.BOTTOM, animationsOn)
+
+    LaunchedEffect(showMinimap) {
+        if (!showMinimap) {
+            hudFade.clearZoneBounds(HudZone.MINIMAP)
+        }
+    }
 
     val zoomPercent = (uiState.camera.zoom * 100f).roundToInt()
 
@@ -379,6 +393,12 @@ fun WallScreen(
         showAdminSheet || showGuidelinesViewer || showPrivacyPolicySheet ||
         showDeleteAccountDialog || directReportTarget != null || directBlockTarget != null ||
         pendingDeleteArea != null || !uiState.profile.guidelinesAccepted
+
+    LaunchedEffect(anyOverlayOpen, uiState.wallGazerMode) {
+        if (anyOverlayOpen || uiState.wallGazerMode) {
+            hudFade.wakeNow()
+        }
+    }
 
     val rootFocusRequester = remember { FocusRequester() }
     LaunchedEffect(anyOverlayOpen) {
@@ -588,10 +608,17 @@ fun WallScreen(
                 viewModel.beginStroke(it)
             },
             onExtendStroke = { viewModel.extendStroke(it) },
-            onFinishStroke = { viewModel.finishStroke() },
-            onCancelDraft = { viewModel.cancelDraftStroke() },
+            onFinishStroke = {
+                hudFade.onStrokeEnd(cancelled = false)
+                viewModel.finishStroke()
+            },
+            onCancelDraft = {
+                hudFade.onStrokeEnd(cancelled = true)
+                viewModel.cancelDraftStroke()
+            },
             onStrokeSoundBegin = { sx, sy, vw ->
                 if (!uiState.wallGazerMode && !uiState.isQuotaExhausted) {
+                    hudFade.onStrokeBegin(sx, sy)
                     soundEngine.beginStroke(uiState.selectedTool, sx, sy, vw)
                     if (uiState.selectedTool == DrawingTool.STONE_SCRATCH) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -600,6 +627,7 @@ fun WallScreen(
             },
             onStrokeSoundMove = { sx, sy, vw ->
                 if (!uiState.wallGazerMode && !uiState.isQuotaExhausted) {
+                    hudFade.onStrokeMove(sx, sy)
                     soundEngine.updateStroke(uiState.selectedTool, sx, sy, vw)
                 }
             },
@@ -647,7 +675,8 @@ fun WallScreen(
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 10.dp)
-                .graphicsLayer { alpha = hudAlpha },
+                .hudZoneTracking(hudFade, HudZone.TOP)
+                .graphicsLayer { alpha = topHudAlpha },
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -906,7 +935,8 @@ fun WallScreen(
                 .statusBarsPadding()
                 .padding(top = 10.dp, end = 12.dp)
                 .zIndex(2f)
-                .graphicsLayer { alpha = hudAlpha }
+                .hudZoneTracking(hudFade, HudZone.MINIMAP)
+                .graphicsLayer { alpha = minimapHudAlpha }
         )
 
         // Right-Edge Navigation Rail: Wall Gazer, Zoom Box, Zoom +/-, & Minimap Toggle
@@ -916,7 +946,8 @@ fun WallScreen(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = 12.dp)
-                .graphicsLayer { alpha = hudAlpha }
+                .hudZoneTracking(hudFade, HudZone.RIGHT)
+                .graphicsLayer { alpha = rightHudAlpha }
         ) {
             Surface(
                 color = LimestonePaperLight.copy(alpha = 0.94f),
@@ -1122,7 +1153,8 @@ fun WallScreen(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 12.dp)
-                .graphicsLayer { alpha = hudAlpha },
+                .hudZoneTracking(hudFade, HudZone.BOTTOM)
+                .graphicsLayer { alpha = bottomHudAlpha },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

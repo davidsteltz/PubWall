@@ -1808,20 +1808,41 @@ html, body {
   margin-top: 2px;
 }
 
-/* Auto-fade floating HUD while actively sketching */
+/* Auto-fade floating HUD: sketching flow hold + per-zone edge-proximity 0% fade */
 .hud-top,
 .hud-right,
 .hud-bottom,
 .minimap-card {
-  transition: opacity 0.18s ease;
+  transition: opacity 0.22s ease;
 }
 
-body.drawing-active .hud-top,
-body.drawing-active .hud-right,
-body.drawing-active .hud-bottom,
-body.drawing-active .minimap-card {
-  opacity: 0.12;
-  pointer-events: none;
+/* Pass pointer events through to the canvas ONLY while a stroke is actively down */
+body.stroke-live .hud-top,
+body.stroke-live .hud-top *,
+body.stroke-live .hud-right,
+body.stroke-live .hud-right *,
+body.stroke-live .hud-bottom,
+body.stroke-live .hud-bottom *,
+body.stroke-live .minimap-card,
+body.stroke-live .minimap-card * {
+  pointer-events: none !important;
+}
+
+/* Calm global dim during a sketching flow + adaptive post-lift hold (buttons stay clickable once lifted) */
+body.hud-flow-dim .hud-top,
+body.hud-flow-dim .hud-right,
+body.hud-flow-dim .hud-bottom,
+body.hud-flow-dim .minimap-card {
+  opacity: 0.22;
+}
+
+/* Per-zone edge-proximity vanish (0% opacity) when the active stroke approaches that bar */
+body.stroke-live .hud-top.hud-edge-hide,
+body.stroke-live .hud-right.hud-edge-hide,
+body.stroke-live .hud-bottom.hud-edge-hide,
+body.stroke-live .minimap-card.hud-edge-hide {
+  opacity: 0;
+  transition-duration: 0.12s;
 }
 
 /* Live "Fresh Ink" jump pill */
