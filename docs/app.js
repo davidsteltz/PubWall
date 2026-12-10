@@ -201,14 +201,16 @@ function saveLocalStore(store) {
 
 function simplifyPoints(rawPts) {
   if (!rawPts.length) return [];
-  const deduped = [rawPts[0]];
-  for (let i = 1; i < rawPts.length; i++) {
+  const clampCoord = (v) => Math.max(-999000, Math.min(999000, Number(v) || 0));
+  const clamped = rawPts.map((pt) => ({ x: clampCoord(pt.x), y: clampCoord(pt.y) }));
+  const deduped = [clamped[0]];
+  for (let i = 1; i < clamped.length; i++) {
     const prev = deduped[deduped.length - 1];
-    const curr = rawPts[i];
+    const curr = clamped[i];
     if (Math.hypot(curr.x - prev.x, curr.y - prev.y) >= 1.4) deduped.push(curr);
   }
   if (deduped.length === 1) {
-    deduped.push({ x: deduped[0].x + 1.5, y: deduped[0].y + 0.8 });
+    deduped.push({ x: clampCoord(deduped[0].x + 1.5), y: clampCoord(deduped[0].y + 0.8) });
   }
   if (deduped.length <= 240) return deduped;
   const out = [];
@@ -3847,10 +3849,11 @@ function renderHUD() {
     const strokeId = hitStroke ? hitStroke.id : t.latestStrokeId;
     const admireCount = state.admireCountByStroke.get(strokeId) || 0;
     const isAdmired = state.admiredStrokeIds.has(strokeId);
-    const canPickColor = !state.wallGazer && hitStroke && Number.isFinite(Number(hitStroke.colorArgb));
+    const canPickColor = !state.wallGazer && !readOnlySpace && hitStroke && Number.isFinite(Number(hitStroke.colorArgb));
     const sampledColorCss = canPickColor ? argbToRgba(hitStroke.colorArgb, 1) : "#231F1C";
     const canDeleteStrokeInSpace = (s) => {
       if (inPrivate) {
+        if (isAdminUser()) return true;
         if (readOnlySpace) return false;
         return isStudioOwner(activeStudio) || s.userId === myIdForSelect;
       }
@@ -3965,12 +3968,13 @@ function renderHUD() {
     const secLabel = `S(${sectorCoord(cx)},${sectorCoord(cy)})`;
     const deletableStrokes = area.strokes.filter((s) => {
       if (inPrivate) {
+        if (isAdminUser()) return true;
         if (readOnlySpace) return false;
         return isStudioOwner(activeStudio) || s.userId === myIdForSelect;
       }
       return canModerate() || s.userId === myIdForSelect;
     });
-    const deleteBtnLabel = (inPrivate ? isStudioOwner(activeStudio) : canModerate())
+    const deleteBtnLabel = (inPrivate ? (isStudioOwner(activeStudio) || isAdminUser()) : canModerate())
       ? `Delete All (${deletableStrokes.length})`
       : `Delete Mine (${deletableStrokes.length})`;
 
@@ -4009,7 +4013,7 @@ function renderHUD() {
       delAreaBtn.onclick = () => {
         state.deleteAreaTarget = {
           strokes: deletableStrokes,
-          label: (inPrivate ? isStudioOwner(activeStudio) : canModerate())
+          label: (inPrivate ? (isStudioOwner(activeStudio) || isAdminUser()) : canModerate())
             ? `${deletableStrokes.length} selected stroke${deletableStrokes.length === 1 ? "" : "s"} across ${area.artists.length} artists`
             : `your ${deletableStrokes.length} stroke${deletableStrokes.length === 1 ? "" : "s"} in this area`
         };
@@ -4230,6 +4234,7 @@ function selectStencilShape(shapeId) {
     renderHUD();
     return;
   }
+  if (isCurrentSpaceReadOnly()) return;
   if (!allToolsUnlockedInCurrentSpace() && !isStreetKitUnlocked(p.totalStrokes)) return;
   const defaultRadius = Math.max(48, Math.min(320, 130 / Math.max(0.35, Math.min(3, state.camera.zoom))));
   state.activeStencil = sanitizeStencil(
@@ -4272,7 +4277,7 @@ function selectTool(tool) {
   }
   state.strokeWidth = tool.defaultWidth;
   state.strokeOpacity = tool.defaultOpacity;
-  state.mode = "draw";
+  if (!isCurrentSpaceReadOnly()) state.mode = "draw";
   if (!isInPrivateStudio()) {
     if (state.user && state.cloudProfile) {
       scheduleCloudPreferencePatch({ selectedTool: tool.id });
@@ -4292,7 +4297,7 @@ function selectColor(argb) {
     return false;
   }
   state.selectedColor = argb;
-  state.mode = "draw";
+  if (!isCurrentSpaceReadOnly()) state.mode = "draw";
   if (!isInPrivateStudio()) {
     if (state.user && state.cloudProfile) {
       scheduleCloudPreferencePatch({ selectedColor: argb });
@@ -4308,7 +4313,7 @@ function selectColor(argb) {
 function selectBlendMode(modeId) {
   const valid = BLEND_MODES.some((m) => m.id === modeId) ? modeId : "normal";
   state.selectedBlendMode = valid;
-  state.mode = "draw";
+  if (!isCurrentSpaceReadOnly()) state.mode = "draw";
   renderHUD();
 }
 
@@ -4511,7 +4516,7 @@ async function handleDeleteSelectedStrokes(strokesToDelete) {
   try {
     const activeStudio = activePrivateStudio();
     if (activeStudio && state.user) {
-      if (isCurrentSpaceReadOnly()) {
+      if (isCurrentSpaceReadOnly() && !isAdminUser()) {
         showNotice("This studio is currently read-only.");
         return;
       }
@@ -4906,8 +4911,12 @@ function exportViewportPostcard() {
           try {
             await navigator.share({
               files: [file],
-              title: `PubWall · Sector (${sx}, ${sy})`,
-              text: buildSpotLink()
+              title: activeStudio
+                ? `${activeStudio.name} · PubWall Private Studio`
+                : `PubWall · Sector (${sx}, ${sy})`,
+              text: activeStudio
+                ? `Artwork exported from ${activeStudio.name} · PubWall Private Studio`
+                : buildSpotLink()
             });
             return;
           } catch {
@@ -5399,19 +5408,23 @@ function renderModal(options = {}) {
         <button class="btn" id="atlas-center">Center</button>
         <button class="btn" id="atlas-random">Random</button>
       </div>
-      <div class="btn-row">
-        <button class="btn" id="atlas-share-spot">Copy Spot Link</button>
-        <button class="btn" id="atlas-postcard">Viewport Postcard</button>
-      </div>
+      ${isInPrivateStudio() ? `
+        <button class="btn full" id="atlas-postcard">Export Studio Postcard PNG</button>
+      ` : `
+        <div class="btn-row">
+          <button class="btn" id="atlas-share-spot">Copy Spot Link</button>
+          <button class="btn" id="atlas-postcard">Viewport Postcard</button>
+        </div>
+      `}
       <button class="btn full" id="atlas-archive">Wall Archive · 4K Snapshots (Every 12h)</button>
       ${canModerate() ? `<button class="btn primary full" id="atlas-admin">Admin &amp; Mod Console${state.adminReports.length ? ` (${state.adminReports.length})` : ""}</button>` : ""}
       ${state.user ? `<button class="btn full" id="atlas-safety">Wall Safety &amp; Hidden Artists</button>` : ""}
 
       <div class="corners-head">
         <h3>Saved Corners (${corners.length})</h3>
-        <button class="btn" id="atlas-pin-toggle" style="padding:7px 12px;font-size:12.5px;">${state.showPinComposer ? "Cancel" : "+ Pin This Spot"}</button>
+        ${!isCurrentSpaceReadOnly() ? `<button class="btn" id="atlas-pin-toggle" style="padding:7px 12px;font-size:12.5px;">${state.showPinComposer ? "Cancel" : "+ Pin This Spot"}</button>` : ""}
       </div>
-      ${state.showPinComposer ? `
+      ${state.showPinComposer && !isCurrentSpaceReadOnly() ? `
         <div class="pin-composer">
           <input class="text-input" id="pin-label-input" maxlength="32" value="Sector (${sx}, ${sy})" placeholder="Name this corner" />
           <button class="btn primary" id="btn-save-pin">Save</button>
@@ -5427,7 +5440,7 @@ function renderModal(options = {}) {
                   <div class="medium-name">🔖 ${escapeHtml(c.label)}</div>
                   <div class="medium-desc">Sector (${p[0]}, ${p[1]}) · X ${Math.round(c.x)}, Y ${Math.round(c.y)} · ${Math.round((c.zoom || 1) * 100)}%</div>
                 </div>
-                <button type="button" class="corner-delete" data-delete-corner="${escapeHtml(c.id)}" title="Remove corner" aria-label="Remove corner ${escapeHtml(c.label)}">✕</button>
+                ${!isCurrentSpaceReadOnly() ? `<button type="button" class="corner-delete" data-delete-corner="${escapeHtml(c.id)}" title="Remove corner" aria-label="Remove corner ${escapeHtml(c.label)}">✕</button>` : ""}
               </div>
             `;
           }).join("")}
@@ -7370,6 +7383,11 @@ async function initOptionalFirebase() {
             enterPublicWall(false);
             showNotice("Returned to the Public Wall — studio is no longer available.");
           } else {
+            if (state.activeSpace !== "public" && isCurrentSpaceReadOnly()) {
+              if (state.mode === "draw") state.mode = "pan";
+              state.draftPoints = [];
+              state.activeStencil = null;
+            }
             renderCanvas();
             renderHUD();
           }

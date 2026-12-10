@@ -334,6 +334,7 @@ class PrivateStudioRepository(
         return try {
             val uid = requireUserId()
             check(studio.ownerId == uid) { "Only the studio owner can update studio settings." }
+            check(!studio.isGracePeriod) { "Studio settings cannot be changed during the read-only grace period." }
             val cleanName = sanitizeStudioName(newName)
             val roleId = if (inviteDefaultRole == StudioRole.VISITOR) {
                 StudioRole.VISITOR.id

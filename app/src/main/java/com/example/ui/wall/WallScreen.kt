@@ -2156,12 +2156,24 @@ fun WallScreen(
             onCenterArtwork = { viewModel.centerOnArtwork(strokes) },
             onRandomArtwork = { viewModel.jumpToRandomArtwork(strokes) },
             onJumpSector = { cx, cy -> viewModel.jumpToSector(cx, cy) },
-            onPinCurrentCorner = { label -> viewModel.pinCurrentCorner(label) },
+            onPinCurrentCorner = if (!uiState.isInPrivateStudio || !uiState.isCurrentSpaceReadOnly) {
+                { label -> viewModel.pinCurrentCorner(label) }
+            } else {
+                null
+            },
             onJumpCorner = { corner ->
                 viewModel.jumpToWorldPoint(corner.x.toFloat(), corner.y.toFloat(), corner.zoom.toFloat())
             },
-            onDeleteCorner = { id -> viewModel.deleteSavedCorner(id) },
-            onShareSpot = { PostcardExporter.copyAndShareSpotLink(context, uiState.camera) },
+            onDeleteCorner = if (!uiState.isInPrivateStudio || !uiState.isCurrentSpaceReadOnly) {
+                { id -> viewModel.deleteSavedCorner(id) }
+            } else {
+                null
+            },
+            onShareSpot = if (!uiState.isInPrivateStudio) {
+                { PostcardExporter.copyAndShareSpotLink(context, uiState.camera) }
+            } else {
+                null
+            },
             onExportPostcard = {
                 PostcardExporter.shareViewportPostcard(
                     context = context,

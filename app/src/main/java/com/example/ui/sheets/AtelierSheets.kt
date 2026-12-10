@@ -1239,7 +1239,7 @@ fun WallAtlasSheet(
                 }
             }
 
-            if (onPinCurrentCorner != null) {
+            if (onPinCurrentCorner != null || savedCorners.isNotEmpty()) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -1263,25 +1263,27 @@ fun WallAtlasSheet(
                                     color = EspressoInk
                                 )
                             }
-                            FilledTonalButton(
-                                onClick = { showPinComposer = !showPinComposer },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.testTag("atlas_pin_spot_toggle")
-                            ) {
-                                Icon(
-                                    imageVector = PubWallIcons.BookmarkAdd,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = stringResource(R.string.atlas_pin_spot_action),
-                                    style = MaterialTheme.typography.labelMedium
-                                )
+                            if (onPinCurrentCorner != null) {
+                                FilledTonalButton(
+                                    onClick = { showPinComposer = !showPinComposer },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("atlas_pin_spot_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = PubWallIcons.BookmarkAdd,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = stringResource(R.string.atlas_pin_spot_action),
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
                             }
                         }
 
-                        if (showPinComposer) {
+                        if (showPinComposer && onPinCurrentCorner != null) {
                             Surface(
                                 color = LimestoneCanvas,
                                 shape = RoundedCornerShape(14.dp),

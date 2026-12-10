@@ -139,7 +139,7 @@ data class WallUiState(
         get() = activePrivateStudio?.tone ?: StudioSurfaceTone.LIMESTONE
 
     val allToolsUnlockedInCurrentSpace: Boolean
-        get() = isInPrivateStudio
+        get() = isInPrivateStudio && !isCurrentSpaceReadOnly
 
     val isCurrentSpaceReadOnly: Boolean
         get() {
@@ -843,24 +843,6 @@ class WallViewModel(
         if (_uiState.value.isRefreshingWall) return
         _uiState.update { it.copy(isRefreshingWall = true) }
         viewModelScope.launch {
-            if (manualWallStrokes.value.isEmpty()) {
-                strokeCacheStore?.fetchCdnSeedIfNeeded(
-                    currentSeedGeneratedAt = wallSeedGeneratedAt,
-                    currentSeedCheckedAtMs = wallSeedCheckedAtMs,
-                    hasExistingStrokes = false,
-                    force = true
-                )?.let { seed ->
-                    wallSeedGeneratedAt = seed.seedGeneratedAt
-                    wallSeedCheckedAtMs = seed.seedCheckedAtMs
-                    if (seed.strokes.isNotEmpty()) {
-                        manualWallStrokes.value = seed.strokes
-                        wallWatermarkMs = seed.watermarkMs
-                        isGlobalWallCappedFlow.value = false
-                        wallSyncMetaFlow.value = WallSyncMeta(loaded = true, errorMessage = null)
-                        schedulePersistStrokeCache()
-                    }
-                }
-            }
             val activeStudioSpace = _uiState.value.activeSpace as? ActiveWallSpace.PrivateStudioSpace
             if (activeStudioSpace != null) {
                 val studioRepo = privateStudioRepository
@@ -882,6 +864,24 @@ class WallViewModel(
                     reportCloudError(err, "Could not refresh studio.", showToastIfNotQuota = !silent)
                 }
                 return@launch
+            }
+            if (manualWallStrokes.value.isEmpty()) {
+                strokeCacheStore?.fetchCdnSeedIfNeeded(
+                    currentSeedGeneratedAt = wallSeedGeneratedAt,
+                    currentSeedCheckedAtMs = wallSeedCheckedAtMs,
+                    hasExistingStrokes = false,
+                    force = true
+                )?.let { seed ->
+                    wallSeedGeneratedAt = seed.seedGeneratedAt
+                    wallSeedCheckedAtMs = seed.seedCheckedAtMs
+                    if (seed.strokes.isNotEmpty()) {
+                        manualWallStrokes.value = seed.strokes
+                        wallWatermarkMs = seed.watermarkMs
+                        isGlobalWallCappedFlow.value = false
+                        wallSyncMetaFlow.value = WallSyncMeta(loaded = true, errorMessage = null)
+                        schedulePersistStrokeCache()
+                    }
+                }
             }
             val res = repository.fetchPublicWallStrokesDeltaOnce(
                 sinceMs = wallWatermarkMs,
@@ -952,8 +952,13 @@ class WallViewModel(
     }
 
     fun deleteSavedCorner(bookmarkId: String) {
-        val studioSpace = _uiState.value.activeSpace as? ActiveWallSpace.PrivateStudioSpace
+        val state = _uiState.value
+        val studioSpace = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace
         if (studioSpace != null) {
+            if (state.isCurrentSpaceReadOnly) {
+                showNotice("Studio is read-only — bookmarking is disabled.")
+                return
+            }
             val studioRepo = privateStudioRepository ?: return
             viewModelScope.launch {
                 val res = studioRepo.deleteStudioBookmark(studioSpace.studioId, bookmarkId)
@@ -1004,6 +1009,19 @@ class WallViewModel(
     }
 
     fun sampleStrokePigment(stroke: WallStroke) {
+        val state = _uiState.value
+        if (state.isCurrentSpaceReadOnly) {
+            showNotice("Read-only view — pigment sampling is disabled.")
+            return
+        }
+        val profile = state.profile
+        if (!state.allToolsUnlockedInCurrentSpace &&
+            AtelierPalette.isMasterPigment(stroke.colorArgb) &&
+            !AtelierPalette.isMasterPaletteUnlocked(profile.totalStrokes, profile.activeDays)
+        ) {
+            showNotice("Master Pigments unlock once all 6 mediums are mastered (85 strokes or 7 active days).")
+            return
+        }
         _uiState.update {
             it.copy(selectedColorArgb = stroke.colorArgb)
         }
@@ -1039,9 +1057,14 @@ class WallViewModel(
     }
 
     fun selectMode(mode: InteractionMode) {
-        val prev = _uiState.value.interactionMode
-        if (_uiState.value.wallGazerMode && mode == InteractionMode.DRAW) {
+        val state = _uiState.value
+        val prev = state.interactionMode
+        if (state.wallGazerMode && mode == InteractionMode.DRAW) {
             showNotice("Exit Wall Gazer mode to draw on the wall.")
+            return
+        }
+        if (state.isCurrentSpaceReadOnly && mode == InteractionMode.DRAW) {
+            showNotice("This studio is currently read-only.")
             return
         }
         _uiState.update { it.copy(interactionMode = mode, activeDraftPoints = emptyList()) }
@@ -1057,16 +1080,21 @@ class WallViewModel(
 
     fun setWallGazerMode(enabled: Boolean) {
         _uiState.update { state ->
+            val studioReadOnly = state.activePrivateStudio?.let { !it.canDraw(currentUserId) } == true
             state.copy(
                 wallGazerMode = enabled,
-                interactionMode = if (enabled) InteractionMode.PAN else InteractionMode.DRAW,
+                interactionMode = if (enabled || studioReadOnly) InteractionMode.PAN else InteractionMode.DRAW,
                 activeDraftPoints = emptyList()
             )
         }
         if (enabled) {
             showNotice("Wall Gazer active — roam freely & tap any drawing to inspect.")
         } else {
-            showNotice("Back to Draw mode — sketch on the wall.")
+            val studioReadOnly = _uiState.value.activePrivateStudio?.let { !it.canDraw(currentUserId) } == true
+            showNotice(
+                if (studioReadOnly) "Wall Gazer off — studio remains in read-only mode."
+                else "Back to Draw mode — sketch on the wall."
+            )
         }
     }
 
@@ -1143,7 +1171,7 @@ class WallViewModel(
                 selectedTool = tool,
                 strokeWidth = tool.defaultWidth,
                 strokeOpacity = tool.defaultOpacity,
-                interactionMode = InteractionMode.DRAW
+                interactionMode = if (it.isCurrentSpaceReadOnly) it.interactionMode else InteractionMode.DRAW
             )
         }
         scheduleViewportAndPreferenceSync()
@@ -1162,7 +1190,7 @@ class WallViewModel(
         _uiState.update {
             it.copy(
                 selectedColorArgb = colorArgb,
-                interactionMode = InteractionMode.DRAW
+                interactionMode = if (it.isCurrentSpaceReadOnly) it.interactionMode else InteractionMode.DRAW
             )
         }
         scheduleViewportAndPreferenceSync()
@@ -1185,7 +1213,7 @@ class WallViewModel(
         _uiState.update {
             it.copy(
                 selectedBlendMode = mode,
-                interactionMode = InteractionMode.DRAW
+                interactionMode = if (it.isCurrentSpaceReadOnly) it.interactionMode else InteractionMode.DRAW
             )
         }
     }
@@ -1196,6 +1224,7 @@ class WallViewModel(
             _uiState.update { it.copy(activeStencil = null) }
             return
         }
+        if (state.isCurrentSpaceReadOnly) return
         if (!state.allToolsUnlockedInCurrentSpace && !state.profile.isStreetKitUnlocked) return
         val existing = state.activeStencil
         val defaultRadius = (130.0 / state.camera.zoom.coerceIn(0.35f, 3.0f)).coerceIn(48.0, 320.0)
@@ -1548,7 +1577,11 @@ class WallViewModel(
 
         _uiState.update { state ->
             state.copy(
-                interactionMode = if (state.wallGazerMode) InteractionMode.PAN else InteractionMode.DRAW
+                interactionMode = if (state.wallGazerMode || state.isCurrentSpaceReadOnly) {
+                    InteractionMode.PAN
+                } else {
+                    InteractionMode.DRAW
+                }
             )
         }
         jumpToWorldPoint(centerX, centerY, targetZoom, animate = true)
@@ -2048,17 +2081,28 @@ class WallViewModel(
             appInForegroundFlow.flatMapLatest { inForeground ->
                 if (inForeground) studioRepo.observeMyStudios(currentUserId) else emptyFlow()
             }.collect { studios ->
+                val currentSpace = _uiState.value.activeSpace
+                val lostActiveStudio = currentSpace is ActiveWallSpace.PrivateStudioSpace &&
+                    studios.none { it.id == currentSpace.studioId }
+                val updatedActiveStudio = (currentSpace as? ActiveWallSpace.PrivateStudioSpace)?.let { space ->
+                    studios.firstOrNull { it.id == space.studioId }
+                }
                 _uiState.update { state ->
-                    val currentSpace = state.activeSpace
-                    val stillMember = when (currentSpace) {
-                        ActiveWallSpace.PublicWall -> true
-                        is ActiveWallSpace.PrivateStudioSpace ->
-                            studios.any { it.id == currentSpace.studioId }
-                    }
+                    val becameReadOnly = updatedActiveStudio != null && !updatedActiveStudio.canDraw(currentUserId)
                     state.copy(
                         myStudios = studios,
-                        activeSpace = if (stillMember) currentSpace else ActiveWallSpace.PublicWall
+                        interactionMode = if (becameReadOnly && state.interactionMode == InteractionMode.DRAW) {
+                            InteractionMode.PAN
+                        } else {
+                            state.interactionMode
+                        },
+                        activeDraftPoints = if (becameReadOnly) emptyList() else state.activeDraftPoints,
+                        activeStencil = if (becameReadOnly) null else state.activeStencil
                     )
+                }
+                if (lostActiveStudio) {
+                    enterPublicWall(announce = false)
+                    showNotice("Returned to the Public Wall — studio is no longer available.")
                 }
             }
         }
@@ -2137,17 +2181,18 @@ class WallViewModel(
 
     private fun ingestStudioDeltaBatch(studioId: String, batch: WallStrokeDeltaBatch) {
         val current = studioStrokesFlow.value
+        val allRemovedIds = batch.removedIds + deletedStrokeIdsFlow.value
         val merged = if (batch.isBootstrap) {
             WallStrokeCacheStore.mergeDelta(
                 existing = emptyList(),
                 addedOrModified = batch.addedOrModified,
-                removedIds = batch.removedIds
+                removedIds = allRemovedIds
             )
         } else {
             WallStrokeCacheStore.mergeDelta(
                 existing = current,
                 addedOrModified = batch.addedOrModified,
-                removedIds = batch.removedIds
+                removedIds = allRemovedIds
             )
         }
         studioStrokesFlow.value = merged
@@ -2169,7 +2214,7 @@ class WallViewModel(
         }
     }
 
-    fun enterPublicWall() {
+    fun enterPublicWall(announce: Boolean = true) {
         val state = _uiState.value
         val prevStudio = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace ?: return
         savedStudioCameras[prevStudio.studioId] = state.camera
@@ -2202,10 +2247,13 @@ class WallViewModel(
                 strokeOpacity = safeTool.defaultOpacity,
                 selectedColorArgb = safeColor,
                 activeStencil = safeStencil,
-                activeDraftPoints = emptyList()
+                activeDraftPoints = emptyList(),
+                studioBookmarks = emptyList()
             )
         }
-        showNotice("Returned to the Public Wall.")
+        if (announce) {
+            showNotice("Returned to the Public Wall.")
+        }
     }
 
     fun enterPrivateStudio(studioId: String) {
@@ -2219,16 +2267,23 @@ class WallViewModel(
         }
         cancelCameraGlide()
         val restoreCam = savedStudioCameras[studioId] ?: CameraState(0f, 0f, 1f)
+        val isReadOnly = !target.canDraw(currentUserId)
         _uiState.update {
             it.copy(
                 activeSpace = ActiveWallSpace.PrivateStudioSpace(studioId),
                 camera = restoreCam,
-                activeDraftPoints = emptyList()
+                activeDraftPoints = emptyList(),
+                activeStencil = if (isReadOnly) null else it.activeStencil,
+                interactionMode = if (isReadOnly && it.interactionMode == InteractionMode.DRAW) {
+                    InteractionMode.PAN
+                } else {
+                    it.interactionMode
+                }
             )
         }
         val modeNote = when {
             target.isGracePeriod -> "Entered \"${target.name}\" (90-day read-only grace)."
-            !target.canDraw(currentUserId) -> "Visiting \"${target.name}\" (read-only)."
+            isReadOnly -> "Visiting \"${target.name}\" (read-only)."
             else -> "Entered \"${target.name}\" · All mediums unlocked."
         }
         showNotice(modeNote)
