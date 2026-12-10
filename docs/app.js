@@ -3661,9 +3661,13 @@ function renderHUD() {
 
   if (elSpaceSwitcherBtn && elSpaceSwitcherLabel && elSpaceToneDot) {
     elSpaceSwitcherBtn.classList.toggle("is-private", inPrivate);
+    elSpaceSwitcherBtn.setAttribute("aria-expanded", state.activeModal === "private_studios" ? "true" : "false");
     elSpaceSwitcherLabel.textContent = inPrivate ? activeStudio.name : "Public Wall";
     const toneMeta = studioSurfaceToneById(activeSurfaceTone());
-    elSpaceToneDot.style.background = toneMeta.bgCenter;
+    elSpaceToneDot.style.background = toneMeta.bgHex;
+  }
+  if (elAtlasBtn) {
+    elAtlasBtn.setAttribute("aria-expanded", state.activeModal === "atlas" ? "true" : "false");
   }
 
   if (elStudioReadonlyBanner && elStudioReadonlyText) {
@@ -3710,6 +3714,7 @@ function renderHUD() {
   elUndoBtn.disabled = !hasMyStroke || readOnlySpace;
 
   elGazerBtn.classList.toggle("gazer-active", state.wallGazer);
+  elGazerBtn.setAttribute("aria-pressed", state.wallGazer ? "true" : "false");
   elSignInBtn.classList.toggle("hidden", Boolean(state.user));
 
   // Cursor classes
@@ -3722,6 +3727,7 @@ function renderHUD() {
   minimapCard.classList.toggle("hidden", !state.showMinimap);
   minimapCard.classList.toggle("below-signin", !state.user);
   elMinimapToggle.classList.toggle("map-active", state.showMinimap);
+  elMinimapToggle.setAttribute("aria-pressed", state.showMinimap ? "true" : "false");
 
   // Background grid switcher icon & label
   if (elGridToggle) {
@@ -3854,6 +3860,8 @@ function renderHUD() {
       ? area.strokes.filter(canDeleteStrokeInSpace)
       : (hitStroke && canDeleteStrokeInSpace(hitStroke) ? [hitStroke] : []);
 
+    const showAdmireAction = !inPrivate && !state.inspectedIsSelf;
+    const showSafetyActions = !inPrivate && !state.inspectedIsSelf && Boolean(state.user);
     elInspector.classList.remove("hidden");
     elInspector.innerHTML = `
       <div class="inspector-head">
@@ -3861,33 +3869,33 @@ function renderHUD() {
           <div class="inspector-title">${escapeHtml(title)}</div>
           <div class="inspector-sub">${escapeHtml(sub)}</div>
         </div>
-        <button class="minimap-close" id="btn-close-inspector" aria-label="Close inspector">✕</button>
+        <button type="button" class="minimap-close" id="btn-close-inspector" aria-label="Close inspector">✕</button>
       </div>
-      ${(!state.inspectedIsSelf || canPickColor || area) ? `
+      ${(showAdmireAction || canPickColor || area) ? `
         <div class="inspector-actions">
-          ${!state.inspectedIsSelf ? `
-            <button class="btn admire-btn ${isAdmired ? "active" : ""}" id="btn-inspector-admire" style="flex:1;">
-              <span>${isAdmired ? "♥" : "♡"}</span>
+          ${showAdmireAction ? `
+            <button type="button" class="btn admire-btn ${isAdmired ? "active" : ""}" id="btn-inspector-admire" aria-pressed="${isAdmired ? "true" : "false"}" style="flex:1;">
+              <span aria-hidden="true">${isAdmired ? "♥" : "♡"}</span>
               <span>${isAdmired ? "Admired" : "Admire"}${admireCount > 0 ? ` (${admireCount})` : ""}</span>
             </button>
           ` : ""}
           ${canPickColor ? `
-            <button class="btn" id="btn-inspector-pick-color" style="flex:1;">
-              <span class="pigment-swatch-mini" style="background:${sampledColorCss}"></span>
+            <button type="button" class="btn" id="btn-inspector-pick-color" style="flex:1;">
+              <span class="pigment-swatch-mini" style="background:${sampledColorCss}" aria-hidden="true"></span>
               <span>Pick Color</span>
             </button>
           ` : ""}
           ${area ? `
-            <button class="btn" id="btn-inspector-zoom-area" style="flex:1;">Zoom In</button>
+            <button type="button" class="btn" id="btn-inspector-zoom-area" style="flex:1;">Zoom In</button>
           ` : ""}
         </div>
       ` : ""}
-      ${((!state.inspectedIsSelf && state.user) || deletableStrokes.length > 0) ? `
+      ${(showSafetyActions || deletableStrokes.length > 0) ? `
         <div class="inspector-footer-row">
           <div>
             ${deletableStrokes.length > 0 ? `<button type="button" class="quiet-action-link danger" id="btn-inspector-mod-delete">${deletableStrokes.length > 1 ? `Delete ${deletableStrokes.length} Strokes` : "Delete Stroke"}</button>` : ""}
           </div>
-          ${!state.inspectedIsSelf && state.user ? `
+          ${showSafetyActions ? `
             <div class="quiet-moderation-row" style="margin:0;padding:0;border:none;">
               <button type="button" class="quiet-action-link" id="btn-inspector-report">Report</button>
               <span class="quiet-action-sep" aria-hidden="true">·</span>
@@ -3926,7 +3934,7 @@ function renderHUD() {
     const modDeleteBtn = document.getElementById("btn-inspector-mod-delete");
     if (modDeleteBtn && deletableStrokes.length > 0) {
       modDeleteBtn.onclick = () => {
-        if (deletableStrokes.length === 1 && !state.inspectedIsSelf && canModerate()) {
+        if (!inPrivate && deletableStrokes.length === 1 && !state.inspectedIsSelf && canModerate()) {
           state.modDeleteStrokeTarget = { id: deletableStrokes[0].id, authorName: t.authorName };
           openModal("mod_delete_stroke");
         } else {
@@ -3940,7 +3948,7 @@ function renderHUD() {
         }
       };
     }
-    if (!state.inspectedIsSelf && state.user) {
+    if (showSafetyActions) {
       document.getElementById("btn-inspector-report").onclick = () => {
         state.reportTarget = t;
         openModal("report");
@@ -4001,7 +4009,7 @@ function renderHUD() {
       delAreaBtn.onclick = () => {
         state.deleteAreaTarget = {
           strokes: deletableStrokes,
-          label: canModerate()
+          label: (inPrivate ? isStudioOwner(activeStudio) : canModerate())
             ? `${deletableStrokes.length} selected stroke${deletableStrokes.length === 1 ? "" : "s"} across ${area.artists.length} artists`
             : `your ${deletableStrokes.length} stroke${deletableStrokes.length === 1 ? "" : "s"} in this area`
         };
@@ -4025,6 +4033,7 @@ function renderHUD() {
   elDock.classList.toggle("hidden", state.wallGazer);
   elPigmentDrawer.classList.toggle("hidden", state.wallGazer || !state.showPigments);
   elPigmentToggle.classList.toggle("open", state.showPigments);
+  elPigmentToggle.setAttribute("aria-expanded", state.showPigments ? "true" : "false");
   const swatchBgClass = isLightPigmentArgb(state.selectedColor) ? "dark-bg" : "light-bg";
   if (elActiveToolIcon) {
     elActiveToolIcon.classList.toggle("dark-bg", swatchBgClass === "dark-bg");
@@ -4038,7 +4047,9 @@ function renderHUD() {
 
   // Mode buttons
   document.querySelectorAll("[data-mode]").forEach((btn) => {
-    btn.classList.toggle("selected", btn.dataset.mode === state.mode);
+    const active = btn.dataset.mode === state.mode;
+    btn.classList.toggle("selected", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
   });
 
   // Tip & Opacity slider bounds
@@ -4055,7 +4066,7 @@ function renderHUD() {
 
   // Studio Pigment swatches
   elSwatchRow.innerHTML = ATELIER_PIGMENTS.map(
-    (p) => `<button class="swatch-btn ${p.argb === state.selectedColor ? "selected" : ""}" style="background:${p.hex}" data-color="${p.argb}" title="${p.name}" aria-label="${p.name}"></button>`
+    (p) => `<button type="button" class="swatch-btn ${p.argb === state.selectedColor ? "selected" : ""}" style="background:${p.hex}" data-color="${p.argb}" title="${p.name}" aria-label="${p.name}" aria-pressed="${p.argb === state.selectedColor ? "true" : "false"}"></button>`
   ).join("");
   elSwatchRow.querySelectorAll(".swatch-btn").forEach((btn) => {
     btn.onclick = () => selectColor(Number(btn.dataset.color));
@@ -4075,7 +4086,7 @@ function renderHUD() {
   }
   if (elMasterSwatchRow) {
     elMasterSwatchRow.innerHTML = MASTER_PIGMENTS.map(
-      (p) => `<button class="swatch-btn ${p.argb === state.selectedColor ? "selected" : ""} ${masterUnlocked ? "" : "locked"}" style="background:${p.hex}" data-color="${p.argb}" title="${masterUnlocked ? p.name : `${p.name} (Locked — unlock all 6 tools)`}" aria-label="${masterUnlocked ? p.name : `${p.name} locked`}"></button>`
+      (p) => `<button type="button" class="swatch-btn ${p.argb === state.selectedColor ? "selected" : ""} ${masterUnlocked ? "" : "locked"}" style="background:${p.hex}" data-color="${p.argb}" title="${masterUnlocked ? p.name : `${p.name} (Locked — unlock all 6 tools)`}" aria-label="${masterUnlocked ? p.name : `${p.name} locked`}" aria-pressed="${p.argb === state.selectedColor ? "true" : "false"}"></button>`
     ).join("");
     elMasterSwatchRow.querySelectorAll(".swatch-btn").forEach((btn) => {
       btn.onclick = () => selectColor(Number(btn.dataset.color));
@@ -4979,6 +4990,7 @@ let lastRenderedModalHtml = "";
 let modalPointerActive = false;
 let modalPendingLiveRefresh = false;
 let modalScrollCooldownTimer = null;
+let modalTriggerEl = null;
 
 modalRoot.addEventListener("pointerdown", () => {
   modalPointerActive = true;
@@ -5046,8 +5058,17 @@ function openModal(name) {
   hudFade.wakeNow();
   stopTimelapse();
   const prev = state.activeModal;
+  if (!prev && document.activeElement instanceof HTMLElement && !modalRoot.contains(document.activeElement)) {
+    modalTriggerEl = document.activeElement;
+  }
   state.activeModal = name;
   modalPendingLiveRefresh = false;
+  if (elSpaceSwitcherBtn) {
+    elSpaceSwitcherBtn.setAttribute("aria-expanded", name === "private_studios" ? "true" : "false");
+  }
+  if (elAtlasBtn) {
+    elAtlasBtn.setAttribute("aria-expanded", name === "atlas" ? "true" : "false");
+  }
   renderModal();
   if (name === "studio") {
     ensureAdmiresLoaded();
@@ -5075,8 +5096,15 @@ function closeModal() {
     modalScrollCooldownTimer = null;
   }
   modalRoot.innerHTML = "";
+  if (elSpaceSwitcherBtn) elSpaceSwitcherBtn.setAttribute("aria-expanded", "false");
+  if (elAtlasBtn) elAtlasBtn.setAttribute("aria-expanded", "false");
   if (wasAdmin) {
     syncAdminConsoleListeners(false);
+  }
+  const restoreEl = modalTriggerEl;
+  modalTriggerEl = null;
+  if (restoreEl && restoreEl.isConnected && typeof restoreEl.focus === "function") {
+    try { restoreEl.focus({ preventScroll: true }); } catch { restoreEl.focus(); }
   }
 }
 
@@ -5263,7 +5291,7 @@ function renderModal(options = {}) {
             const prog = Math.round(toolProgress(tool, profile.totalStrokes, profile.activeDays) * 100);
             const eq = state.selectedTool.id === tool.id;
             return `
-              <div class="medium-card ${eq ? "equipped" : ""} ${unlocked ? "" : "locked"}" data-studio-tool="${tool.id}">
+              <div class="medium-card ${eq ? "equipped" : ""} ${unlocked ? "" : "locked"}" data-studio-tool="${tool.id}" ${unlocked ? 'tabindex="0" role="button"' : 'aria-disabled="true"'}>
                 <div class="medium-top">
                   <div>
                     <div class="medium-name"><span class="medium-icon ${unlocked ? "" : "locked"}">${unlocked ? toolIconSvg(tool.id, 15) : lockIconSvg(14)}</span><span>${escapeHtml(tool.displayName)}</span> ${eq ? '<span class="badge ochre" style="margin-left:2px;">EQUIPPED</span>' : ""}</div>
@@ -5395,11 +5423,11 @@ function renderModal(options = {}) {
             const p = parseSector(c.chunkId) || [sectorCoord(c.x), sectorCoord(c.y)];
             return `
               <div class="corner-card">
-                <div class="corner-main" data-jump-corner="${escapeHtml(c.id)}">
+                <div class="corner-main" data-jump-corner="${escapeHtml(c.id)}" tabindex="0" role="button">
                   <div class="medium-name">🔖 ${escapeHtml(c.label)}</div>
                   <div class="medium-desc">Sector (${p[0]}, ${p[1]}) · X ${Math.round(c.x)}, Y ${Math.round(c.y)} · ${Math.round((c.zoom || 1) * 100)}%</div>
                 </div>
-                <button class="corner-delete" data-delete-corner="${escapeHtml(c.id)}" title="Remove corner" aria-label="Remove corner">✕</button>
+                <button type="button" class="corner-delete" data-delete-corner="${escapeHtml(c.id)}" title="Remove corner" aria-label="Remove corner ${escapeHtml(c.label)}">✕</button>
               </div>
             `;
           }).join("")}
@@ -5410,7 +5438,7 @@ function renderModal(options = {}) {
         : sectors.map((sec) => {
             const p = parseSector(sec.chunkId) || [0, 0];
             return `
-              <div class="sector-card" data-jump-sector="${p[0]},${p[1]}">
+              <div class="sector-card" data-jump-sector="${p[0]},${p[1]}" tabindex="0" role="button">
                 <div>
                   <div class="medium-name">Sector (${p[0]}, ${p[1]})</div>
                   <div class="medium-desc">${sec.count} stroke${sec.count === 1 ? "" : "s"} · ${sec.artists.size} artist${sec.artists.size === 1 ? "" : "s"}</div>
@@ -5590,7 +5618,7 @@ function renderModal(options = {}) {
           }).join("");
     } else if (state.adminTab === "artists") {
       tabHtml = `
-        <input class="text-input" id="admin-artist-search" maxlength="60" value="${escapeHtml(state.adminSearch || "")}" placeholder="Search artist name or UID" />
+        <input class="text-input" id="admin-artist-search" maxlength="60" value="${escapeHtml(state.adminSearch || "")}" placeholder="Search artist name or UID" aria-label="Search artist name or UID" />
         ${filteredArtists.length === 0
           ? `<div class="metric-card"><span class="metric-foot">No matching artists found.</span></div>`
           : filteredArtists.map((a) => {
@@ -5686,13 +5714,13 @@ function renderModal(options = {}) {
                   <div class="admin-card">
                     <div class="admin-card-head">
                       <div class="admin-chip-row">
-                        <span class="space-tone-dot" style="background:${toneMeta.bgCenter};"></span>
+                        <span class="space-tone-dot" style="background:${toneMeta.bgHex};"></span>
                         <span class="medium-name">${escapeHtml(st.name)}</span>
                         <span class="badge ${inGrace ? "ochre" : "sage"}">${inGrace ? `GRACE (${formatGraceDaysRemaining(st)}d)` : "ACTIVE"}</span>
                       </div>
-                      <button class="quota-step-btn ${inGrace ? "accent" : ""}" data-admin-studio-status="${escapeHtml(st.id)}" data-admin-studio-next="${inGrace ? "active" : "grace"}">${inGrace ? "Reactivate" : "Start 90d Grace"}</button>
+                      <button type="button" class="quota-step-btn ${inGrace ? "accent" : ""}" data-admin-studio-status="${escapeHtml(st.id)}" data-admin-studio-next="${inGrace ? "active" : "grace"}">${inGrace ? "Reactivate" : "Start 90d Grace"}</button>
                     </div>
-                    <div class="medium-desc">Owner: ${escapeHtml(st.ownerName)} · ${st.memberIds.length} member${st.memberIds.length === 1 ? "" : "s"} · ${escapeHtml(toneMeta.label)}</div>
+                    <div class="medium-desc">Owner: ${escapeHtml(st.ownerName)} · ${st.memberIds.length} member${st.memberIds.length === 1 ? "" : "s"} · ${escapeHtml(toneMeta.displayName)}</div>
                   </div>
                 `;
               }).join("")}
@@ -5726,13 +5754,13 @@ function renderModal(options = {}) {
         <div class="metric-card"><span class="metric-label">Artists</span><span class="metric-value">${artists.length}</span></div>
         <div class="metric-card"><span class="metric-label">Staff</span><span class="metric-value" style="color:var(--ochre)">${staffMembers.length + 1}</span></div>
       </div>
-      <div class="admin-tab-row">
-        <button class="admin-tab-btn ${state.adminTab === "reports" ? "active" : ""}" data-admin-tab="reports">Reports (${reports.length})</button>
-        <button class="admin-tab-btn ${state.adminTab === "artists" ? "active" : ""}" data-admin-tab="artists">Quotas (${artists.length})</button>
-        <button class="admin-tab-btn ${state.adminTab === "staff" ? "active" : ""}" data-admin-tab="staff">Studios &amp; Staff</button>
+      <div class="admin-tab-row" role="tablist" aria-label="Admin console sections">
+        <button type="button" role="tab" aria-selected="${state.adminTab === "reports" ? "true" : "false"}" class="admin-tab-btn ${state.adminTab === "reports" ? "active" : ""}" data-admin-tab="reports">Reports (${reports.length})</button>
+        <button type="button" role="tab" aria-selected="${state.adminTab === "artists" ? "true" : "false"}" class="admin-tab-btn ${state.adminTab === "artists" ? "active" : ""}" data-admin-tab="artists">Quotas (${artists.length})</button>
+        <button type="button" role="tab" aria-selected="${state.adminTab === "staff" ? "true" : "false"}" class="admin-tab-btn ${state.adminTab === "staff" ? "active" : ""}" data-admin-tab="staff">Studios &amp; Staff</button>
       </div>
       ${tabHtml}
-      <button class="btn full" id="btn-close-modal">Close</button>
+      <button type="button" class="btn full" id="btn-close-modal">Close</button>
     `;
   } else if (state.activeModal === "mod_delete_stroke" && state.modDeleteStrokeTarget) {
     const t = state.modDeleteStrokeTarget;
@@ -5741,20 +5769,21 @@ function renderModal(options = {}) {
       <h2 class="sheet-title" id="modal-sheet-title">Delete this stroke?</h2>
       <p class="sheet-subtitle">This permanently removes the selected stroke by ${escapeHtml(t.authorName || "Wall Artist")} from the live public wall for everyone.</p>
       <div class="btn-row">
-        <button class="btn" id="btn-close-modal">Cancel</button>
-        <button class="btn terracotta" id="btn-confirm-mod-delete-stroke">Delete Stroke</button>
+        <button type="button" class="btn" id="btn-close-modal">Cancel</button>
+        <button type="button" class="btn terracotta" id="btn-confirm-mod-delete-stroke">Delete Stroke</button>
       </div>
     `;
   } else if (state.activeModal === "delete_selected_area" && state.deleteAreaTarget) {
     const t = state.deleteAreaTarget;
     const count = t.strokes.length;
+    const inPrivateModal = Boolean(activePrivateStudio());
     inner = `
       <div class="sheet-handle"></div>
       <h2 class="sheet-title" id="modal-sheet-title">Delete ${count} selected stroke${count === 1 ? "" : "s"}?</h2>
-      <p class="sheet-subtitle">This permanently removes ${escapeHtml(t.label)} from ${state.user ? "the live public wall for everyone" : "this browser"}.</p>
+      <p class="sheet-subtitle">This permanently removes ${escapeHtml(t.label)} from ${inPrivateModal ? "this private studio" : state.user ? "the live public wall for everyone" : "this browser"}.</p>
       <div class="btn-row">
-        <button class="btn" id="btn-close-modal">Cancel</button>
-        <button class="btn terracotta" id="btn-confirm-delete-area">Delete ${count} Stroke${count === 1 ? "" : "s"}</button>
+        <button type="button" class="btn" id="btn-close-modal">Cancel</button>
+        <button type="button" class="btn terracotta" id="btn-confirm-delete-area">Delete ${count} Stroke${count === 1 ? "" : "s"}</button>
       </div>
     `;
   } else if (state.activeModal === "mod_purge_artist" && state.modPurgeArtistTarget) {
@@ -5856,16 +5885,22 @@ function renderModal(options = {}) {
         <div class="ps-section-card">
           <div class="medium-name">Studio Name &amp; Surface Tone</div>
           <div class="handle-row">
-            <input class="text-input" id="ps-edit-name" maxlength="36" value="${escapeHtml(managedStudio.name)}" placeholder="Studio Name" ${inGrace ? "disabled" : ""} />
-            <button class="btn primary" id="btn-ps-save-meta" ${state.studioBusy || inGrace ? "disabled" : ""}>Save</button>
+            <input class="text-input" id="ps-edit-name" maxlength="40" value="${escapeHtml(managedStudio.name)}" placeholder="Studio Name" aria-label="Studio name" ${inGrace ? "disabled" : ""} />
+            <button type="button" class="btn primary" id="btn-ps-save-meta" ${state.studioBusy || inGrace ? "disabled" : ""}>Save</button>
           </div>
-          <div class="ps-tone-grid">
-            ${STUDIO_SURFACE_TONES.map((tone) => `
-              <button type="button" class="ps-tone-swatch ${managedStudio.surfaceTone === tone.id ? "selected" : ""}" data-ps-edit-tone="${tone.id}" ${state.studioBusy || inGrace ? "disabled" : ""}>
-                <span class="ps-tone-swatch-dot" style="background:${tone.bgCenter};"></span>
-                <span>${escapeHtml(tone.label)}</span>
-              </button>
-            `).join("")}
+          <div class="ps-tone-grid" role="radiogroup" aria-label="Canvas surface tone">
+            ${STUDIO_SURFACE_TONES.map((tone) => {
+              const selected = managedStudio.surfaceTone === tone.id;
+              return `
+                <button type="button" role="radio" aria-checked="${selected ? "true" : "false"}" class="ps-tone-swatch ${selected ? "selected" : ""}" data-ps-edit-tone="${tone.id}" ${state.studioBusy || inGrace ? "disabled" : ""}>
+                  <span class="ps-tone-swatch-dot" style="background:${tone.bgHex};" aria-hidden="true"></span>
+                  <span class="ps-tone-swatch-text">
+                    <span class="ps-tone-swatch-name">${escapeHtml(tone.displayName)}</span>
+                    <span class="ps-tone-swatch-sub">${escapeHtml(tone.subtitle)}</span>
+                  </span>
+                </button>
+              `;
+            }).join("")}
           </div>
         </div>
 
@@ -5886,10 +5921,10 @@ function renderModal(options = {}) {
             <button type="button" class="btn light" id="btn-ps-copy-link" style="padding:6px 11px;font-size:12px;">Copy Invite Link</button>
             <button type="button" class="btn" id="btn-ps-regen-code" style="padding:6px 11px;font-size:12px;background:rgba(255,255,255,0.12);color:#FFF;border-color:rgba(255,255,255,0.22);" ${state.studioBusy || inGrace ? "disabled" : ""}>Regenerate</button>
           </div>
-          <div class="admin-chip-row" style="padding-top:4px;border-top:1px solid rgba(255,255,255,0.12);">
+          <div class="admin-chip-row" role="radiogroup" aria-label="Default invitee role" style="padding-top:4px;border-top:1px solid rgba(255,255,255,0.12);">
             <span style="font-size:11.5px;opacity:0.8;">Invitees join as:</span>
-            <button type="button" class="quota-step-btn ${managedStudio.inviteDefaultRole !== "visitor" ? "accent" : ""}" data-ps-default-role="collaborator" ${state.studioBusy || inGrace ? "disabled" : ""}>Collaborator (Draw)</button>
-            <button type="button" class="quota-step-btn ${managedStudio.inviteDefaultRole === "visitor" ? "accent" : ""}" data-ps-default-role="visitor" ${state.studioBusy || inGrace ? "disabled" : ""}>Visitor (View)</button>
+            <button type="button" role="radio" aria-checked="${managedStudio.inviteDefaultRole !== "visitor" ? "true" : "false"}" class="quota-step-btn ${managedStudio.inviteDefaultRole !== "visitor" ? "accent" : ""}" data-ps-default-role="collaborator" ${state.studioBusy || inGrace ? "disabled" : ""}>Collaborator (Draw)</button>
+            <button type="button" role="radio" aria-checked="${managedStudio.inviteDefaultRole === "visitor" ? "true" : "false"}" class="quota-step-btn ${managedStudio.inviteDefaultRole === "visitor" ? "accent" : ""}" data-ps-default-role="visitor" ${state.studioBusy || inGrace ? "disabled" : ""}>Visitor (View)</button>
           </div>
         </div>
 
@@ -5917,10 +5952,10 @@ function renderModal(options = {}) {
         </div>
 
         <div class="btn-row">
-          <button class="btn" id="btn-ps-export-png">Export View PNG</button>
+          <button type="button" class="btn" id="btn-ps-export-png">${state.activeSpace === managedStudio.id ? "Export View PNG" : "Enter Studio to Export PNG"}</button>
           ${confirmDelete
-            ? `<button class="btn terracotta" id="btn-ps-confirm-delete" ${state.studioBusy ? "disabled" : ""}>Confirm Delete Studio</button>`
-            : `<button class="btn danger" id="btn-ps-delete-init" ${state.studioBusy ? "disabled" : ""}>Delete Studio</button>`}
+            ? `<button type="button" class="btn terracotta" id="btn-ps-confirm-delete" ${state.studioBusy ? "disabled" : ""}>Confirm Delete Studio</button>`
+            : `<button type="button" class="btn danger" id="btn-ps-delete-init" ${state.studioBusy ? "disabled" : ""}>Delete Studio</button>`}
         </div>
         ${confirmDelete ? `<p class="sheet-subtitle" style="color:var(--danger);margin-top:-4px;">Deleting this studio removes its invite code and canvas immediately.</p>` : ""}
       `;
@@ -5936,7 +5971,7 @@ function renderModal(options = {}) {
             <h2 class="sheet-title" id="modal-sheet-title">Wall Spaces</h2>
             <p class="sheet-subtitle">Move seamlessly between the shared Public Wall and your Private Studios.</p>
           </div>
-          <button class="minimap-close" id="btn-close-modal" aria-label="Close Wall Spaces">✕</button>
+          <button type="button" class="minimap-close" id="btn-close-modal" aria-label="Close Wall Spaces">✕</button>
         </div>
 
         <div class="ps-editorial-card">
@@ -5949,18 +5984,20 @@ function renderModal(options = {}) {
         </div>
 
         <div style="display:flex;flex-direction:column;gap:8px;">
-          <div class="ps-space-card ${state.activeSpace === "public" ? "active" : ""}" id="btn-enter-public-wall">
-            <div class="ps-space-left">
-              <span class="ps-tone-chip" style="background:#F4F1EA;"></span>
-              <div class="ps-space-meta">
-                <div class="ps-space-title-row">
-                  <span class="ps-space-title">Public Wall</span>
-                  ${state.activeSpace === "public" ? `<span class="badge sage">ACTIVE</span>` : ""}
+          <div class="ps-space-card ${state.activeSpace === "public" ? "active" : ""}">
+            <button type="button" class="ps-space-main" id="btn-enter-public-wall" aria-current="${state.activeSpace === "public" ? "true" : "false"}">
+              <div class="ps-space-left">
+                <span class="ps-tone-chip" style="background:#F4F1EA;" aria-hidden="true"></span>
+                <div class="ps-space-meta">
+                  <div class="ps-space-title-row">
+                    <span class="ps-space-title">Public Wall</span>
+                    ${state.activeSpace === "public" ? `<span class="badge sage">ACTIVE</span>` : ""}
+                  </div>
+                  <div class="ps-space-sub">Shared infinite limestone canvas · 30/hr pace</div>
                 </div>
-                <div class="ps-space-sub">Shared infinite limestone canvas · 30/hr pace</div>
               </div>
-            </div>
-            <span style="font-size:12px;font-weight:700;color:var(--terracotta);">${state.activeSpace === "public" ? "HERE" : "ENTER →"}</span>
+              <span style="font-size:12px;font-weight:700;color:var(--terracotta);">${state.activeSpace === "public" ? "HERE" : "ENTER →"}</span>
+            </button>
           </div>
 
           ${state.myStudios.map((st) => {
@@ -5970,23 +6007,25 @@ function renderModal(options = {}) {
             const inGrace = isStudioGrace(st);
             const own = isStudioOwner(st);
             return `
-              <div class="ps-space-card ${isActive ? "active" : ""}" data-ps-enter="${escapeHtml(st.id)}">
-                <div class="ps-space-left">
-                  <span class="ps-tone-chip" style="background:${toneMeta.bgCenter};"></span>
-                  <div class="ps-space-meta">
-                    <div class="ps-space-title-row">
-                      <span class="ps-space-title">${escapeHtml(st.name)}</span>
-                      ${isActive ? `<span class="badge sage">ACTIVE</span>` : ""}
-                      ${inGrace ? `<span class="badge ochre">GRACE · ${formatGraceDaysRemaining(st)}d</span>` : ""}
-                      ${!own ? `<span class="badge ochre">${role === "visitor" ? "VISITOR" : "COLLAB"}</span>` : ""}
+              <div class="ps-space-card ${isActive ? "active" : ""}">
+                <button type="button" class="ps-space-main" data-ps-enter="${escapeHtml(st.id)}" aria-current="${isActive ? "true" : "false"}">
+                  <div class="ps-space-left">
+                    <span class="ps-tone-chip" style="background:${toneMeta.bgHex};" aria-hidden="true"></span>
+                    <div class="ps-space-meta">
+                      <div class="ps-space-title-row">
+                        <span class="ps-space-title">${escapeHtml(st.name)}</span>
+                        ${isActive ? `<span class="badge sage">ACTIVE</span>` : ""}
+                        ${inGrace ? `<span class="badge ochre">GRACE · ${formatGraceDaysRemaining(st)}d</span>` : ""}
+                        ${!own ? `<span class="badge ochre">${role === "visitor" ? "VISITOR" : "COLLAB"}</span>` : ""}
+                      </div>
+                      <div class="ps-space-sub">${escapeHtml(toneMeta.displayName)} · ${st.memberIds.length} member${st.memberIds.length === 1 ? "" : "s"} · ∞ Ink</div>
                     </div>
-                    <div class="ps-space-sub">${escapeHtml(toneMeta.label)} · ${st.memberIds.length} member${st.memberIds.length === 1 ? "" : "s"} · ∞ Ink</div>
                   </div>
-                </div>
+                </button>
                 <div class="ps-space-actions">
                   ${own
-                    ? `<button type="button" class="quota-step-btn" data-ps-manage="${escapeHtml(st.id)}">Manage</button>`
-                    : `<button type="button" class="quiet-action-link danger" data-ps-leave="${escapeHtml(st.id)}">Leave</button>`}
+                    ? `<button type="button" class="quota-step-btn" data-ps-manage="${escapeHtml(st.id)}" aria-label="Manage ${escapeHtml(st.name)}">Manage</button>`
+                    : `<button type="button" class="quiet-action-link danger" data-ps-leave="${escapeHtml(st.id)}" aria-label="Leave ${escapeHtml(st.name)}">Leave</button>`}
                 </div>
               </div>
             `;
@@ -5997,7 +6036,7 @@ function renderModal(options = {}) {
           <div class="ps-lease-card">
             <h3>Sign In for Private Studios</h3>
             <p>Sign in with Google to open your Private Studios, join an invited studio by code, and sync across Android and Web.</p>
-            <button class="btn light full" id="btn-ps-signin">Sign in with Google</button>
+            <button type="button" class="btn light full" id="btn-ps-signin">Sign in with Google</button>
           </div>
         ` : canCreate ? `
           <div class="ps-section-card">
@@ -6006,16 +6045,22 @@ function renderModal(options = {}) {
               <span class="badge sage">${isAdminUser() ? "ADMIN ACCESS" : `${remSlots} of ${slots} slot${slots === 1 ? "" : "s"} open`}</span>
             </div>
             <p class="sheet-subtitle" style="margin:0;">Every studio gets its own infinite wall, all brushes &amp; spray cans unlocked, unlimited ink, and secret invite codes.</p>
-            <input class="text-input" id="ps-create-name" maxlength="36" value="${escapeHtml(state.studioCreateName || "")}" placeholder="e.g. Late Night Sketchbook" />
-            <div class="ps-tone-grid">
-              ${STUDIO_SURFACE_TONES.map((tone) => `
-                <button type="button" class="ps-tone-swatch ${state.studioCreateTone === tone.id ? "selected" : ""}" data-ps-create-tone="${tone.id}">
-                  <span class="ps-tone-swatch-dot" style="background:${tone.bgCenter};"></span>
-                  <span>${escapeHtml(tone.label)}</span>
-                </button>
-              `).join("")}
+            <input class="text-input" id="ps-create-name" maxlength="40" value="${escapeHtml(state.studioCreateName || "")}" placeholder="e.g. Late Night Sketchbook" aria-label="New studio name" />
+            <div class="ps-tone-grid" role="radiogroup" aria-label="Canvas surface tone">
+              ${STUDIO_SURFACE_TONES.map((tone) => {
+                const selected = state.studioCreateTone === tone.id;
+                return `
+                  <button type="button" role="radio" aria-checked="${selected ? "true" : "false"}" class="ps-tone-swatch ${selected ? "selected" : ""}" data-ps-create-tone="${tone.id}">
+                    <span class="ps-tone-swatch-dot" style="background:${tone.bgHex};" aria-hidden="true"></span>
+                    <span class="ps-tone-swatch-text">
+                      <span class="ps-tone-swatch-name">${escapeHtml(tone.displayName)}</span>
+                      <span class="ps-tone-swatch-sub">${escapeHtml(tone.subtitle)}</span>
+                    </span>
+                  </button>
+                `;
+              }).join("")}
             </div>
-            <button class="btn primary full" id="btn-ps-create" ${state.studioBusy ? "disabled" : ""}>${state.studioBusy ? "Creating Studio…" : "Create Private Studio"}</button>
+            <button type="button" class="btn primary full" id="btn-ps-create" ${state.studioBusy ? "disabled" : ""}>${state.studioBusy ? "Creating Studio…" : "Create Private Studio"}</button>
           </div>
         ` : `
           <div class="ps-lease-card">
@@ -6029,8 +6074,8 @@ function renderModal(options = {}) {
           <div class="ps-section-card">
             <div class="medium-name">Join a Studio by Invite Code</div>
             <div class="handle-row">
-              <input class="text-input" id="ps-join-code" maxlength="16" value="${escapeHtml(state.studioJoinCode || "")}" placeholder="8-CHAR CODE" style="text-transform:uppercase;letter-spacing:0.12em;font-weight:700;" />
-              <button class="btn primary" id="btn-ps-join" ${state.studioBusy ? "disabled" : ""}>${state.studioBusy ? "Joining…" : "Join"}</button>
+              <input class="text-input" id="ps-join-code" maxlength="16" value="${escapeHtml(state.studioJoinCode || "")}" placeholder="8-CHAR CODE" aria-label="Studio invite code" style="text-transform:uppercase;letter-spacing:0.12em;font-weight:700;" />
+              <button type="button" class="btn primary" id="btn-ps-join" ${state.studioBusy ? "disabled" : ""}>${state.studioBusy ? "Joining…" : "Join"}</button>
             </div>
           </div>
         ` : ""}
@@ -6195,11 +6240,18 @@ function renderModal(options = {}) {
     }
 
     modalRoot.querySelectorAll("[data-studio-tool]").forEach((card) => {
-      card.onclick = () => {
+      const activate = () => {
         const tool = toolById(card.dataset.studioTool);
         if (isToolUnlocked(tool, profile.totalStrokes, profile.activeDays)) {
           selectTool(tool);
           closeModal();
+        }
+      };
+      card.onclick = activate;
+      card.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          activate();
         }
       };
     });
@@ -6271,12 +6323,19 @@ function renderModal(options = {}) {
     }
     const cornersById = new Map(activeBookmarks().map((c) => [c.id, c]));
     modalRoot.querySelectorAll("[data-jump-corner]").forEach((el) => {
-      el.onclick = () => {
+      const activate = () => {
         const corner = cornersById.get(el.dataset.jumpCorner);
         if (!corner) return;
         closeModal();
         glideCameraTo(corner.x, corner.y, corner.zoom || 1);
         showNotice(`Jumped to "${corner.label}"`);
+      };
+      el.onclick = activate;
+      el.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          activate();
+        }
       };
     });
     modalRoot.querySelectorAll("[data-delete-corner]").forEach((btn) => {
@@ -6287,10 +6346,17 @@ function renderModal(options = {}) {
     });
 
     modalRoot.querySelectorAll("[data-jump-sector]").forEach((el) => {
-      el.onclick = () => {
+      const activate = () => {
         const [cx, cy] = el.dataset.jumpSector.split(",").map(Number);
         closeModal();
         glideCameraTo((cx + 0.5) * WALL_SECTOR_SIZE, (cy + 0.5) * WALL_SECTOR_SIZE, 0.85);
+      };
+      el.onclick = activate;
+      el.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          activate();
+        }
       };
     });
   } else if (state.activeModal === "archive") {
@@ -6649,7 +6715,7 @@ function renderModal(options = {}) {
               inviteEnabled: managedStudio.inviteEnabled,
               inviteDefaultRole: managedStudio.inviteDefaultRole
             });
-            showNotice(`Surface switched to ${studioSurfaceToneById(nextTone).label}.`);
+            showNotice(`Surface switched to ${studioSurfaceToneById(nextTone).displayName}.`);
             renderCanvas();
             renderHUD();
           } catch (err) {
@@ -6794,7 +6860,10 @@ function renderModal(options = {}) {
       if (exportBtn) {
         exportBtn.onclick = () => {
           if (state.activeSpace !== managedStudio.id) {
-            enterPrivateStudio(managedStudio.id, false);
+            enterPrivateStudio(managedStudio.id, true);
+            closeModal();
+            showNotice(`Switched to "${managedStudio.name}" — open Atlas → Viewport Postcard or Studio Settings once loaded to export PNG.`, 4500);
+            return;
           }
           closeModal();
           exportViewportPostcard();
@@ -6839,10 +6908,9 @@ function renderModal(options = {}) {
         };
       }
 
-      modalRoot.querySelectorAll("[data-ps-enter]").forEach((card) => {
-        card.onclick = (e) => {
-          if (e.target.closest("button")) return;
-          enterPrivateStudio(card.dataset.psEnter, true);
+      modalRoot.querySelectorAll("[data-ps-enter]").forEach((btn) => {
+        btn.onclick = () => {
+          enterPrivateStudio(btn.dataset.psEnter, true);
           closeModal();
         };
       });
@@ -7552,6 +7620,29 @@ window.addEventListener("resize", () => {
 });
 
 window.addEventListener("keydown", (e) => {
+  if (e.key === "Tab" && state.activeModal) {
+    const sheet = document.getElementById("modal-sheet");
+    if (sheet) {
+      const focusables = Array.from(
+        sheet.querySelectorAll(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null);
+      if (focusables.length > 0) {
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === sheet)) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    }
+    return;
+  }
+
   if (e.key === "Escape") {
     if (state.activeModal && state.activeModal !== "guidelines") {
       e.preventDefault();

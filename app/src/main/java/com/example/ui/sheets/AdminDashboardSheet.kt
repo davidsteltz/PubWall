@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,6 +50,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -491,10 +496,11 @@ fun AdminDashboardSheet(
                                             if (used > 0) {
                                                 FilledTonalButton(
                                                     onClick = { onRefillUserHour(uid, artist.artistName) },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                                     shape = RoundedCornerShape(10.dp),
                                                     modifier = Modifier
-                                                        .height(34.dp)
+                                                        .heightIn(min = 40.dp)
+                                                        .minimumInteractiveComponentSize()
                                                         .testTag("admin_quota_refill_$uid")
                                                 ) {
                                                     Text("Refill Hr", style = MaterialTheme.typography.labelSmall)
@@ -994,7 +1000,9 @@ private fun AdminTabPill(
         border = BorderStroke(1.dp, if (selected) EspressoInk else LimestoneBorder),
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Tab, onClick = onClick)
+            .minimumInteractiveComponentSize()
+            .semantics { this.selected = selected }
             .testTag(testTag)
     ) {
         Box(
@@ -1042,9 +1050,10 @@ private fun QuotaStepButton(
         onClick = onClick,
         border = BorderStroke(1.dp, EspressoInk.copy(alpha = 0.35f)),
         shape = RoundedCornerShape(10.dp),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         modifier = Modifier
-            .height(34.dp)
+            .heightIn(min = 40.dp)
+            .minimumInteractiveComponentSize()
             .testTag(testTag)
     ) {
         Text(

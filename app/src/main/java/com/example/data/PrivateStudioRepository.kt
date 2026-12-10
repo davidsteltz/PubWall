@@ -488,14 +488,14 @@ class PrivateStudioRepository(
         return try {
             val uid = requireUserId()
             check(studio.ownerId == uid) { "Only the studio owner can change member roles." }
+            check(!studio.isGracePeriod) { "Member roles cannot be changed during the read-only grace period." }
             require(targetUserId.isNotBlank() && targetUserId != studio.ownerId) {
                 "Cannot change the studio owner's role."
             }
             val roleId = if (newRole == StudioRole.VISITOR) StudioRole.VISITOR.id else StudioRole.COLLABORATOR.id
-            val nextRoles = studio.memberRoles.toMutableMap().apply { put(targetUserId, roleId) }
             db.collection("private_studios").document(studio.id).update(
                 mapOf(
-                    "memberRoles" to nextRoles,
+                    "memberRoles.$targetUserId" to roleId,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -516,14 +516,11 @@ class PrivateStudioRepository(
             require(targetUserId.isNotBlank() && targetUserId != studio.ownerId) {
                 "Cannot remove the studio owner."
             }
-            val nextIds = studio.memberIds.filter { it != targetUserId }
-            val nextRoles = studio.memberRoles.filterKeys { it != targetUserId }
-            val nextNames = studio.memberNames.filterKeys { it != targetUserId }
             db.collection("private_studios").document(studio.id).update(
                 mapOf(
-                    "memberIds" to nextIds,
-                    "memberRoles" to nextRoles,
-                    "memberNames" to nextNames,
+                    "memberIds" to FieldValue.arrayRemove(targetUserId),
+                    "memberRoles.$targetUserId" to FieldValue.delete(),
+                    "memberNames.$targetUserId" to FieldValue.delete(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -541,14 +538,11 @@ class PrivateStudioRepository(
         return try {
             val uid = requireUserId()
             check(uid == userId && studio.ownerId != uid) { "Only non-owner members can leave a studio." }
-            val nextIds = studio.memberIds.filter { it != uid }
-            val nextRoles = studio.memberRoles.filterKeys { it != uid }
-            val nextNames = studio.memberNames.filterKeys { it != uid }
             db.collection("private_studios").document(studio.id).update(
                 mapOf(
-                    "memberIds" to nextIds,
-                    "memberRoles" to nextRoles,
-                    "memberNames" to nextNames,
+                    "memberIds" to FieldValue.arrayRemove(uid),
+                    "memberRoles.$uid" to FieldValue.delete(),
+                    "memberNames.$uid" to FieldValue.delete(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -566,18 +560,24 @@ class PrivateStudioRepository(
         return try {
             requireUserId()
             val studioRef = db.collection("private_studios").document(studio.id)
-            // Clean up strokes & bookmarks in batches
-            val strokesSnap = studioRef.collection("strokes").limit(500L).get().await()
-            for (chunk in strokesSnap.documents.chunked(200)) {
-                val batch = db.batch()
-                for (doc in chunk) batch.delete(doc.reference)
-                batch.commit().await()
-            }
-            val bmSnap = studioRef.collection("bookmarks").limit(200L).get().await()
-            for (chunk in bmSnap.documents.chunked(200)) {
-                val batch = db.batch()
-                for (doc in chunk) batch.delete(doc.reference)
-                batch.commit().await()
+            // Best-effort subcollection cleanup (skipped during read-only 90-day grace where rules block subcollection deletes)
+            if (!studio.isGracePeriod) {
+                runCatching {
+                    val strokesSnap = studioRef.collection("strokes").limit(500L).get().await()
+                    for (chunk in strokesSnap.documents.chunked(200)) {
+                        val batch = db.batch()
+                        for (doc in chunk) batch.delete(doc.reference)
+                        batch.commit().await()
+                    }
+                }
+                runCatching {
+                    val bmSnap = studioRef.collection("bookmarks").limit(200L).get().await()
+                    for (chunk in bmSnap.documents.chunked(200)) {
+                        val batch = db.batch()
+                        for (doc in chunk) batch.delete(doc.reference)
+                        batch.commit().await()
+                    }
+                }
             }
             if (studio.inviteCode.isNotBlank()) {
                 runCatching { db.collection("studio_invites").document(studio.inviteCode).delete().await() }

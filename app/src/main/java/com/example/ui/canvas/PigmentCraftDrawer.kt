@@ -43,7 +43,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -132,6 +135,11 @@ fun PigmentCraftDrawer(
                             ),
                             modifier = Modifier
                                 .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .semantics {
+                                    role = Role.Tab
+                                    selected = !showingStreetTab
+                                }
                                 .testTag("kit_tab_atelier")
                         ) {
                             Box(
@@ -157,6 +165,11 @@ fun PigmentCraftDrawer(
                             ),
                             modifier = Modifier
                                 .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .semantics {
+                                    role = Role.Tab
+                                    selected = showingStreetTab
+                                }
                                 .testTag("kit_tab_street")
                         ) {
                             Row(
@@ -233,7 +246,13 @@ fun PigmentCraftDrawer(
                                 1.dp,
                                 if (noneSelected) OchreGold else LimestonePaperLight.copy(alpha = 0.14f)
                             ),
-                            modifier = Modifier.testTag("stencil_chip_none")
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .semantics {
+                                    role = Role.RadioButton
+                                    selected = noneSelected
+                                }
+                                .testTag("stencil_chip_none")
                         ) {
                             Text(
                                 text = stringResource(R.string.stencil_none),
@@ -252,7 +271,13 @@ fun PigmentCraftDrawer(
                                     1.dp,
                                     if (isActive) LimestonePaperLight else LimestonePaperLight.copy(alpha = 0.14f)
                                 ),
-                                modifier = Modifier.testTag("stencil_chip_${shape.id}")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .semantics {
+                                        role = Role.RadioButton
+                                        selected = isActive
+                                    }
+                                    .testTag("stencil_chip_${shape.id}")
                             ) {
                                 Text(
                                     text = shape.displayName,
@@ -374,6 +399,7 @@ fun PigmentCraftDrawer(
                     ),
                     modifier = Modifier
                         .weight(1f)
+                        .semantics { contentDescription = "Brush tip size, ${strokeWidth.roundToInt()} points" }
                         .testTag("stroke_width_slider")
                 )
             }
@@ -400,6 +426,7 @@ fun PigmentCraftDrawer(
                     ),
                     modifier = Modifier
                         .weight(1f)
+                        .semantics { contentDescription = "Stroke opacity, ${(strokeOpacity * 100f).roundToInt()} percent" }
                         .testTag("stroke_opacity_slider")
                 )
             }
@@ -433,8 +460,9 @@ fun PigmentCraftDrawer(
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { onSelectBlendMode(mode) }
+                                .clickable(role = Role.RadioButton) { onSelectBlendMode(mode) }
                                 .minimumInteractiveComponentSize()
+                                .semantics { selected = active }
                                 .testTag("blend_mode_${mode.id}")
                         ) {
                             Text(
@@ -465,8 +493,9 @@ private fun PigmentSwatchButton(
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.RadioButton, onClick = onClick)
             .semantics {
+                this.selected = selected
                 contentDescription = if (locked) {
                     "${pigment.name}, locked Master Pigment"
                 } else {
@@ -674,7 +703,10 @@ fun ActiveStencilControlBar(
                 onClick = onToggleInvert,
                 shape = RoundedCornerShape(50),
                 color = if (stencil.invert) OchreGold else CharcoalPanelElevated,
-                modifier = Modifier.testTag("stencil_invert_button")
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .semantics { selected = stencil.invert }
+                    .testTag("stencil_invert_button")
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
@@ -683,7 +715,7 @@ fun ActiveStencilControlBar(
                 ) {
                     Icon(
                         imageVector = PubWallIcons.FlipInvert,
-                        contentDescription = stringResource(R.string.stencil_invert),
+                        contentDescription = null,
                         tint = if (stencil.invert) EspressoInk else LimestonePaperLight,
                         modifier = Modifier.size(14.dp)
                     )
@@ -700,31 +732,35 @@ fun ActiveStencilControlBar(
                 onClick = onSmaller,
                 shape = CircleShape,
                 color = CharcoalPanelElevated,
-                modifier = Modifier.testTag("stencil_smaller_button")
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("stencil_smaller_button")
             ) {
-                Icon(
-                    imageVector = PubWallIcons.Remove,
-                    contentDescription = "Smaller stencil",
-                    tint = LimestonePaperLight,
-                    modifier = Modifier
-                        .padding(7.dp)
-                        .size(15.dp)
-                )
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = PubWallIcons.Remove,
+                        contentDescription = "Smaller stencil",
+                        tint = LimestonePaperLight,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
             Surface(
                 onClick = onLarger,
                 shape = CircleShape,
                 color = CharcoalPanelElevated,
-                modifier = Modifier.testTag("stencil_larger_button")
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("stencil_larger_button")
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = "Larger stencil",
-                    tint = LimestonePaperLight,
-                    modifier = Modifier
-                        .padding(7.dp)
-                        .size(15.dp)
-                )
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "Larger stencil",
+                        tint = LimestonePaperLight,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
 
             // Rotate -15 / +15
@@ -732,31 +768,35 @@ fun ActiveStencilControlBar(
                 onClick = onRotateLeft,
                 shape = CircleShape,
                 color = CharcoalPanelElevated,
-                modifier = Modifier.testTag("stencil_rotate_left_button")
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("stencil_rotate_left_button")
             ) {
-                Icon(
-                    imageVector = PubWallIcons.RotateLeft,
-                    contentDescription = "Rotate stencil left",
-                    tint = LimestonePaperLight,
-                    modifier = Modifier
-                        .padding(7.dp)
-                        .size(15.dp)
-                )
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = PubWallIcons.RotateLeft,
+                        contentDescription = "Rotate stencil left",
+                        tint = LimestonePaperLight,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
             Surface(
                 onClick = onRotateRight,
                 shape = CircleShape,
                 color = CharcoalPanelElevated,
-                modifier = Modifier.testTag("stencil_rotate_right_button")
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("stencil_rotate_right_button")
             ) {
-                Icon(
-                    imageVector = PubWallIcons.RotateRight,
-                    contentDescription = "Rotate stencil right",
-                    tint = LimestonePaperLight,
-                    modifier = Modifier
-                        .padding(7.dp)
-                        .size(15.dp)
-                )
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = PubWallIcons.RotateRight,
+                        contentDescription = "Rotate stencil right",
+                        tint = LimestonePaperLight,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
 
             // Center in view
@@ -764,7 +804,9 @@ fun ActiveStencilControlBar(
                 onClick = onCenter,
                 shape = RoundedCornerShape(50),
                 color = CharcoalPanelElevated,
-                modifier = Modifier.testTag("stencil_center_button")
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("stencil_center_button")
             ) {
                 Text(
                     text = stringResource(R.string.stencil_center),
@@ -779,16 +821,18 @@ fun ActiveStencilControlBar(
                 onClick = onClear,
                 shape = CircleShape,
                 color = TerracottaPrimary.copy(alpha = 0.85f),
-                modifier = Modifier.testTag("stencil_clear_button")
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("stencil_clear_button")
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Close,
-                    contentDescription = stringResource(R.string.stencil_lift),
-                    tint = Color.White,
-                    modifier = Modifier
-                        .padding(7.dp)
-                        .size(15.dp)
-                )
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.stencil_lift),
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
     }

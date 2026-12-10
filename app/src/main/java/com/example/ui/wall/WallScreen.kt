@@ -82,7 +82,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -735,8 +738,15 @@ fun WallScreen(
                         shadowElevation = 4.dp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .clickable { showPrivateStudiosSheet = true }
+                            .clickable(role = Role.Button) { showPrivateStudiosSheet = true }
                             .minimumInteractiveComponentSize()
+                            .semantics {
+                                contentDescription = if (activeStudio != null) {
+                                    "Switch wall space, currently in private studio ${activeStudio.name}"
+                                } else {
+                                    "Switch wall space, currently on Public Wall"
+                                }
+                            }
                             .testTag("space_switcher_pill")
                     ) {
                         Row(
@@ -1031,10 +1041,11 @@ fun WallScreen(
                         shadowElevation = 6.dp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .clickable {
+                            .clickable(role = Role.Button) {
                                 viewModel.jumpToWorldPoint(pulse.worldX, pulse.worldY, 1.15f)
                                 latestFreshInk = null
                             }
+                            .minimumInteractiveComponentSize()
                             .testTag("fresh_ink_jump_pill")
                     ) {
                         Row(
@@ -1179,7 +1190,9 @@ fun WallScreen(
                         color = TerracottaPrimary,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { viewModel.resetZoomTo100() }
+                            .clickable(role = Role.Button) { viewModel.resetZoomTo100() }
+                            .minimumInteractiveComponentSize()
+                            .semantics { contentDescription = "Reset zoom to 100%, currently $zoomPercent%" }
                             .padding(horizontal = 6.dp, vertical = 6.dp)
                             .testTag("zoom_reset_button")
                     )
@@ -1451,6 +1464,19 @@ fun WallScreen(
                                     )
                                 }
                             }
+                            val activeStudioForInspect = uiState.activePrivateStudio
+                            val inPrivateStudio = activeStudioForInspect != null
+                            fun canDeleteStrokeInCurrentSpace(stroke: WallStroke): Boolean {
+                                return if (activeStudioForInspect != null) {
+                                    !activeStudioForInspect.isGracePeriod && (
+                                        activeStudioForInspect.isOwner(currentUserId) ||
+                                            uiState.staffRole.isAdmin ||
+                                            stroke.userId == currentUserId
+                                        )
+                                } else {
+                                    uiState.staffRole.canModerate || stroke.userId == currentUserId
+                                }
+                            }
                             inspectedStroke?.let { tappedStroke ->
                                 val admireCount = uiState.admireCountsByStroke[tappedStroke.id] ?: 0
                                 val isAdmired = tappedStroke.id in uiState.myAdmiredStrokeIds
@@ -1459,7 +1485,7 @@ fun WallScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (!inspectedIsSelf) {
+                                    if (!inPrivateStudio && !inspectedIsSelf) {
                                         FilledTonalButton(
                                             onClick = { viewModel.toggleAdmireStroke(tappedStroke) },
                                             shape = RoundedCornerShape(12.dp),
@@ -1484,7 +1510,7 @@ fun WallScreen(
                                             }
                                             Text(if (admireCount > 0) "$label · $admireCount" else label)
                                         }
-                                    } else if (admireCount > 0) {
+                                    } else if (!inPrivateStudio && admireCount > 0) {
                                         Surface(
                                             color = TerracottaContainer.copy(alpha = 0.65f),
                                             shape = RoundedCornerShape(12.dp),
@@ -1540,13 +1566,14 @@ fun WallScreen(
                                 }
                             }
                             val deletableSingleArea = areaForSingle?.strokes?.filter {
-                                uiState.staffRole.canModerate || it.userId == currentUserId
-                            } ?: if (inspectedStroke != null && (uiState.staffRole.canModerate || inspectedIsSelf)) {
+                                canDeleteStrokeInCurrentSpace(it)
+                            } ?: if (inspectedStroke != null && canDeleteStrokeInCurrentSpace(inspectedStroke!!)) {
                                 listOfNotNull(inspectedStroke)
                             } else {
                                 emptyList()
                             }
-                            if (!inspectedIsSelf || deletableSingleArea.isNotEmpty() || areaForSingle != null) {
+                            val showSafetyActions = !inPrivateStudio && !inspectedIsSelf
+                            if (showSafetyActions || deletableSingleArea.isNotEmpty() || areaForSingle != null) {
                                 HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.7f))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1557,7 +1584,7 @@ fun WallScreen(
                                         if (deletableSingleArea.isNotEmpty()) {
                                             TextButton(
                                                 onClick = {
-                                                    if (deletableSingleArea.size == 1 && !inspectedIsSelf && uiState.staffRole.canModerate) {
+                                                    if (!inPrivateStudio && deletableSingleArea.size == 1 && !inspectedIsSelf && uiState.staffRole.canModerate) {
                                                         directModDeleteStroke = deletableSingleArea.first()
                                                     } else {
                                                         val desc = if (inspectedIsSelf) {
@@ -1612,7 +1639,7 @@ fun WallScreen(
                                             }
                                         }
                                     }
-                                    if (!inspectedIsSelf) {
+                                    if (showSafetyActions) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             TextButton(
                                                 onClick = { directReportTarget = target },
@@ -1658,13 +1685,27 @@ fun WallScreen(
             ) {
                 val area = selectedArea
                 if (area != null) {
+                    val activeStudioForArea = uiState.activePrivateStudio
+                    val canDeleteAllInArea = if (activeStudioForArea != null) {
+                        !activeStudioForArea.isGracePeriod && (
+                            activeStudioForArea.isOwner(currentUserId) || uiState.staffRole.isAdmin
+                            )
+                    } else {
+                        uiState.staffRole.canModerate
+                    }
                     val deletable = area.strokes.filter {
-                        uiState.staffRole.canModerate || it.userId == currentUserId
+                        if (activeStudioForArea != null) {
+                            !activeStudioForArea.isGracePeriod && (
+                                canDeleteAllInArea || it.userId == currentUserId
+                                )
+                        } else {
+                            canDeleteAllInArea || it.userId == currentUserId
+                        }
                     }
                     SelectedAreaInspectorCard(
                         area = area,
                         deletableStrokes = deletable,
-                        canModerate = uiState.staffRole.canModerate,
+                        canModerate = canDeleteAllInArea,
                         onDismiss = { selectedArea = null },
                         onSelectArtistGroup = { group ->
                             val narrowed = SelectedWallArea(area.minX, area.minY, area.maxX, area.maxY, group.strokes)
@@ -1696,7 +1737,7 @@ fun WallScreen(
                             )
                         },
                         onRequestDelete = { list ->
-                            val desc = if (uiState.staffRole.canModerate) {
+                            val desc = if (canDeleteAllInArea) {
                                 "${list.size} selected strokes across ${area.artistGroups.size} artists"
                             } else {
                                 "your ${list.size} stroke${if (list.size == 1) "" else "s"} in this area"
@@ -2427,8 +2468,9 @@ private fun ModeChip(
         shape = RoundedCornerShape(50),
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick)
+            .clickable(role = Role.RadioButton, onClick = onClick)
             .minimumInteractiveComponentSize()
+            .semantics { this.selected = selected }
             .testTag(testTag)
     ) {
         Row(
@@ -2438,7 +2480,7 @@ private fun ModeChip(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = null,
                 tint = LimestonePaperLight,
                 modifier = Modifier.size(16.dp)
             )

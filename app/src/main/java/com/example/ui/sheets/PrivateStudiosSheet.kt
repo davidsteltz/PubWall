@@ -48,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -61,6 +62,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -164,11 +170,14 @@ fun PrivateStudiosSheet(
                 },
                 onRequestDelete = { confirmDeleteStudio = managingStudio },
                 onExportPng = {
-                    if ((uiState.activeSpace as? ActiveWallSpace.PrivateStudioSpace)?.studioId != managingStudio.id) {
+                    val isAlreadyActive = (uiState.activeSpace as? ActiveWallSpace.PrivateStudioSpace)?.studioId == managingStudio.id
+                    if (!isAlreadyActive) {
                         onSelectStudio(managingStudio.id)
+                        onDismiss()
+                    } else {
+                        onDismiss()
+                        onExportActivePng()
                     }
-                    onDismiss()
-                    onExportActivePng()
                 }
             )
         } else {
@@ -255,10 +264,11 @@ fun PrivateStudiosSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .clickable {
+                            .clickable(role = Role.Button) {
                                 onSelectPublicWall()
                                 onDismiss()
                             }
+                            .semantics { selected = isPublicActive }
                             .testTag("space_option_public_wall")
                     ) {
                         Row(
@@ -317,10 +327,11 @@ fun PrivateStudiosSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .clickable {
+                            .clickable(role = Role.Button) {
                                 onSelectStudio(studio.id)
                                 onDismiss()
                             }
+                            .semantics { selected = isSelected }
                             .testTag("space_option_studio_${studio.id}")
                     ) {
                         Row(
@@ -431,7 +442,7 @@ fun PrivateStudiosSheet(
                                 }
                                 OutlinedTextField(
                                     value = newStudioName,
-                                    onValueChange = { if (it.length <= 48) newStudioName = it },
+                                    onValueChange = { if (it.length <= 40) newStudioName = it },
                                     label = { Text(stringResource(R.string.private_studios_name_hint)) },
                                     singleLine = true,
                                     modifier = Modifier
@@ -670,11 +681,12 @@ private fun StudioSettingsContent(
             ) {
                 Icon(PubWallIcons.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(if (isActiveSpace) "Export Studio Artwork (PNG)" else "Enter & Export Artwork (PNG)")
+                Text(if (isActiveSpace) "Export Studio Artwork (PNG)" else "Enter Studio to Export PNG")
             }
         }
 
         if (isOwner) {
+            val isEditable = !studio.isGracePeriod
             item {
                 Surface(
                     color = LimestoneCanvas,
@@ -684,14 +696,26 @@ private fun StudioSettingsContent(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Studio Name & Surface", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = EspressoInk)
+                        if (studio.isGracePeriod) {
+                            Text(
+                                text = "Read-only 90-day grace period (${studio.graceDaysRemaining() ?: 90}d left). Export artwork or reactivate your lease to edit settings.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TerracottaPrimary
+                            )
+                        }
                         OutlinedTextField(
                             value = editName,
-                            onValueChange = { if (it.length <= 48) editName = it },
+                            onValueChange = { if (it.length <= 40) editName = it },
                             label = { Text("Studio name") },
                             singleLine = true,
+                            enabled = isEditable && !isBusy,
                             modifier = Modifier.fillMaxWidth().testTag("studio_edit_name_input")
                         )
-                        SurfaceTonePickerRow(selected = editTone, onSelect = { editTone = it })
+                        SurfaceTonePickerRow(
+                            selected = editTone,
+                            enabled = isEditable && !isBusy,
+                            onSelect = { editTone = it }
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -704,7 +728,10 @@ private fun StudioSettingsContent(
                             Switch(
                                 checked = inviteEnabled,
                                 onCheckedChange = { inviteEnabled = it },
-                                modifier = Modifier.testTag("studio_invite_enabled_switch")
+                                enabled = isEditable && !isBusy,
+                                modifier = Modifier
+                                    .semantics { contentDescription = "Enable studio invite link and code" }
+                                    .testTag("studio_invite_enabled_switch")
                             )
                         }
                         if (inviteEnabled) {
@@ -737,7 +764,7 @@ private fun StudioSettingsContent(
                                         }
                                         IconButton(
                                             onClick = { onSaveSettings(editName, editTone, true, inviteRole, true) },
-                                            enabled = !isBusy,
+                                            enabled = isEditable && !isBusy,
                                             modifier = Modifier.testTag("studio_regen_code_button")
                                         ) {
                                             Icon(PubWallIcons.Sync, contentDescription = "Regenerate code", tint = EspressoInk, modifier = Modifier.size(18.dp))
@@ -750,16 +777,23 @@ private fun StudioSettingsContent(
                                     val sel = inviteRole == r
                                     Surface(
                                         onClick = { inviteRole = r },
+                                        enabled = isEditable && !isBusy,
                                         shape = RoundedCornerShape(50),
                                         color = if (sel) EspressoInk else LimestonePaperLight,
                                         border = BorderStroke(1.dp, if (sel) EspressoInk else LimestoneBorder),
-                                        modifier = Modifier.testTag("studio_default_role_${r.id}")
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .semantics {
+                                                role = Role.RadioButton
+                                                selected = sel
+                                            }
+                                            .testTag("studio_default_role_${r.id}")
                                     ) {
                                         Text(
                                             text = if (r == StudioRole.COLLABORATOR) "Join as Collaborator" else "Join as Visitor",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (sel) LimestonePaperLight else EspressoInk,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                                         )
                                     }
                                 }
@@ -767,7 +801,7 @@ private fun StudioSettingsContent(
                         }
                         Button(
                             onClick = { onSaveSettings(editName, editTone, inviteEnabled, inviteRole, false) },
-                            enabled = !isBusy && editName.trim().isNotEmpty(),
+                            enabled = isEditable && !isBusy && editName.trim().isNotEmpty(),
                             colors = ButtonDefaults.buttonColors(containerColor = TerracottaPrimary, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth().testTag("studio_save_settings_button")
                         ) {
@@ -808,10 +842,16 @@ private fun StudioSettingsContent(
                     if (isOwner && uid != studio.ownerId) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             val nextRole = if (role == StudioRole.COLLABORATOR) StudioRole.VISITOR else StudioRole.COLLABORATOR
-                            TextButton(onClick = { onUpdateMemberRole(uid, nextRole) }) {
+                            TextButton(
+                                onClick = { onUpdateMemberRole(uid, nextRole) },
+                                enabled = !studio.isGracePeriod && !isBusy
+                            ) {
                                 Text(if (nextRole == StudioRole.COLLABORATOR) "Make Editor" else "Make Visitor", color = EspressoInk)
                             }
-                            TextButton(onClick = { onRemoveMember(uid) }) {
+                            TextButton(
+                                onClick = { onRemoveMember(uid) },
+                                enabled = !isBusy
+                            ) {
                                 Text("Remove", color = MaterialTheme.colorScheme.error)
                             }
                         }
@@ -848,7 +888,8 @@ private fun StudioSettingsContent(
 @Composable
 private fun SurfaceTonePickerRow(
     selected: StudioSurfaceTone,
-    onSelect: (StudioSurfaceTone) -> Unit
+    onSelect: (StudioSurfaceTone) -> Unit,
+    enabled: Boolean = true
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -858,6 +899,7 @@ private fun SurfaceTonePickerRow(
             val isSelected = selected == tone
             Surface(
                 onClick = { onSelect(tone) },
+                enabled = enabled,
                 shape = RoundedCornerShape(12.dp),
                 color = Color(tone.backgroundArgb),
                 border = BorderStroke(
@@ -867,6 +909,11 @@ private fun SurfaceTonePickerRow(
                 modifier = Modifier
                     .weight(1f)
                     .height(54.dp)
+                    .semantics {
+                        role = Role.RadioButton
+                        this.selected = isSelected
+                        contentDescription = "${tone.displayName} surface tone"
+                    }
                     .testTag("studio_tone_${tone.id}")
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {

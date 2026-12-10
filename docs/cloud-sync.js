@@ -1135,10 +1135,14 @@ export class CloudWallBridge {
       updatedAt: this.sdk.serverTimestamp()
     };
 
-    const batch = this.sdk.writeBatch(this.db);
-    batch.set(studioRef, studioPayload);
-    batch.set(inviteRef, invitePayload);
-    await batch.commit();
+    // Create studio first so studio_invites create rule can verify isStudioOwner(studioId)
+    await this.sdk.setDoc(studioRef, studioPayload);
+    try {
+      await this.sdk.setDoc(inviteRef, invitePayload);
+    } catch (inviteErr) {
+      // Studio exists even if invite doc write fails; caller can regenerate code in settings
+      console.warn("PubWall: Failed to write initial invite doc", inviteErr);
+    }
 
     return {
       id: studioId,
@@ -1168,8 +1172,7 @@ export class CloudWallBridge {
     const studioRef = this.sdk.doc(this.db, "private_studios", studio.id);
     const nextInviteRef = this.sdk.doc(this.db, "studio_invites", nextCode);
 
-    const batch = this.sdk.writeBatch(this.db);
-    batch.update(studioRef, {
+    await this.sdk.updateDoc(studioRef, {
       name: cleanName,
       surfaceTone: toneId,
       inviteEnabled: enabled,
@@ -1177,12 +1180,35 @@ export class CloudWallBridge {
       inviteDefaultRole: defaultRole,
       updatedAt: this.sdk.serverTimestamp()
     });
+
     if (oldCode && oldCode !== nextCode) {
-      batch.delete(this.sdk.doc(this.db, "studio_invites", oldCode));
+      try {
+        await this.sdk.deleteDoc(this.sdk.doc(this.db, "studio_invites", oldCode));
+      } catch {
+        // Ignore if previous invite doc was already deleted
+      }
     }
-    batch.set(
-      nextInviteRef,
-      {
+
+    let nextInviteExists = false;
+    if (oldCode && oldCode === nextCode) {
+      try {
+        const snap = await this.sdk.getDoc(nextInviteRef);
+        nextInviteExists = snap.exists();
+      } catch {
+        nextInviteExists = false;
+      }
+    }
+
+    if (nextInviteExists) {
+      await this.sdk.updateDoc(nextInviteRef, {
+        studioName: cleanName,
+        ownerName: studio.ownerName,
+        defaultRole,
+        active: enabled,
+        updatedAt: this.sdk.serverTimestamp()
+      });
+    } else {
+      await this.sdk.setDoc(nextInviteRef, {
         studioId: studio.id,
         studioName: cleanName,
         ownerId: studio.ownerId,
@@ -1191,10 +1217,9 @@ export class CloudWallBridge {
         active: enabled,
         createdAt: this.sdk.serverTimestamp(),
         updatedAt: this.sdk.serverTimestamp()
-      },
-      { merge: true }
-    );
-    await batch.commit();
+      });
+    }
+
     return {
       ...studio,
       name: cleanName,
@@ -1220,9 +1245,23 @@ export class CloudWallBridge {
     }
     const studioId = String(invite.studioId || "");
     if (!studioId) throw new Error("Invite code is incomplete.");
+    const studioRef = this.sdk.doc(this.db, "private_studios", studioId);
+
+    // If user is already a member, return the studio directly without violating join rules
+    try {
+      const existingSnap = await this.sdk.getDoc(studioRef);
+      if (existingSnap.exists()) {
+        const existing = this._mapStudioDoc(existingSnap);
+        if (existing.memberIds.includes(uid)) {
+          return existing;
+        }
+      }
+    } catch {
+      // Non-members cannot read the studio doc before joining; proceed to join update
+    }
+
     const role = invite.defaultRole === "visitor" ? "visitor" : "collaborator";
     const cleanArtist = sanitizeCustomArtistName(artistName, "Wall Artist");
-    const studioRef = this.sdk.doc(this.db, "private_studios", studioId);
     await this.sdk.updateDoc(studioRef, {
       memberIds: this.sdk.arrayUnion(uid),
       [`memberRoles.${uid}`]: role,
@@ -1263,12 +1302,39 @@ export class CloudWallBridge {
   }
 
   async deleteStudio(studio) {
-    const batch = this.sdk.writeBatch(this.db);
-    if (studio.inviteCode) {
-      batch.delete(this.sdk.doc(this.db, "studio_invites", studio.inviteCode));
+    // Best-effort subcollection cleanup (skipped safely during 90-day grace when strokes are read-only)
+    if (studio.leaseStatus !== "grace") {
+      try {
+        const strokesSnap = await this.sdk.getDocs(
+          this.sdk.query(this.sdk.collection(this.db, "private_studios", studio.id, "strokes"), this.sdk.limit(400))
+        );
+        const docs = [];
+        strokesSnap.forEach((d) => docs.push(d.ref));
+        for (let i = 0; i < docs.length; i += 200) {
+          const b = this.sdk.writeBatch(this.db);
+          for (const ref of docs.slice(i, i + 200)) b.delete(ref);
+          await b.commit();
+        }
+      } catch {}
+      try {
+        const bmSnap = await this.sdk.getDocs(
+          this.sdk.query(this.sdk.collection(this.db, "private_studios", studio.id, "bookmarks"), this.sdk.limit(200))
+        );
+        const bmDocs = [];
+        bmSnap.forEach((d) => bmDocs.push(d.ref));
+        if (bmDocs.length > 0) {
+          const b = this.sdk.writeBatch(this.db);
+          for (const ref of bmDocs) b.delete(ref);
+          await b.commit();
+        }
+      } catch {}
     }
-    batch.delete(this.sdk.doc(this.db, "private_studios", studio.id));
-    await batch.commit();
+    if (studio.inviteCode) {
+      try {
+        await this.sdk.deleteDoc(this.sdk.doc(this.db, "studio_invites", studio.inviteCode));
+      } catch {}
+    }
+    await this.sdk.deleteDoc(this.sdk.doc(this.db, "private_studios", studio.id));
   }
 
   async commitPrivateStroke(studioId, uid, authorName, strokeData) {
@@ -1285,6 +1351,7 @@ export class CloudWallBridge {
       strokeWidth: Math.max(1, Math.min(60, Number(strokeData.strokeWidth))),
       opacity: Math.max(0.1, Math.min(1, Number(strokeData.opacity))),
       blendMode: safeBlend,
+      visibility: "private",
       seed: Math.floor(Number(strokeData.seed) || 1),
       chunkId: chunkIdFor(strokeData.pointsX[0], strokeData.pointsY[0]),
       pointsX: strokeData.pointsX,
@@ -1326,14 +1393,13 @@ export class CloudWallBridge {
     return unique;
   }
 
-  async addStudioBookmark(studioId, uid, label, x, y, zoom) {
+  async addStudioBookmark(studioId, _uid, label, x, y, zoom) {
     const cleanLabel = String(label || "").trim().replace(/\s+/g, " ").slice(0, 32) || "Pinned Spot";
     const id = `sbm_${Date.now()}_${Math.floor(1000 + Math.random() * 8999)}`;
     const clampedX = Math.max(-999000, Math.min(999000, Number(x) || 0));
     const clampedY = Math.max(-999000, Math.min(999000, Number(y) || 0));
     const clampedZ = Math.max(0.15, Math.min(8, Number(zoom) || 1));
     await this.sdk.setDoc(this.sdk.doc(this.db, "private_studios", studioId, "bookmarks", id), {
-      userId: uid,
       label: cleanLabel,
       x: clampedX,
       y: clampedY,

@@ -4,6 +4,8 @@
   --limestone-surface: #ECE5D8;
   --limestone-border: #D9CFC0;
   --espresso: #231D19;
+  --ink: #231D19;
+  --paper: #FBF8F2;
   --charcoal: #24201D;
   --charcoal-elevated: #36302C;
   --muted: #655B52;
@@ -2588,12 +2590,11 @@ textarea:focus-visible,
   background: var(--limestone-canvas);
   border: 1px solid var(--limestone-border);
   border-radius: 16px;
-  padding: 12px 14px;
+  padding: 6px 10px 6px 6px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  cursor: pointer;
+  gap: 8px;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
@@ -2604,6 +2605,24 @@ textarea:focus-visible,
 .ps-space-card.active {
   border: 1.6px solid var(--terracotta);
   background: rgba(184, 74, 50, 0.06);
+}
+
+.ps-space-main {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 11px;
+  min-width: 0;
+  min-height: 44px;
+  flex: 1;
+  cursor: pointer;
 }
 
 .ps-space-left {
@@ -2673,29 +2692,64 @@ textarea:focus-visible,
 .ps-tone-swatch {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 9px 10px;
+  gap: 10px;
+  padding: 10px 11px;
+  min-height: 48px;
   border-radius: 12px;
   border: 1.5px solid var(--limestone-border);
   background: var(--limestone-paper);
   color: var(--espresso);
+  font-family: inherit;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.ps-tone-swatch:hover:not(:disabled) {
+  border-color: rgba(184, 74, 50, 0.55);
 }
 
 .ps-tone-swatch.selected {
   border-color: var(--terracotta);
-  background: rgba(184, 74, 50, 0.08);
+  background: rgba(184, 74, 50, 0.09);
+  box-shadow: 0 0 0 1px rgba(184, 74, 50, 0.25);
+}
+
+.ps-tone-swatch:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .ps-tone-swatch-dot {
-  width: 22px;
-  height: 22px;
-  border-radius: 7px;
-  border: 1px solid rgba(35, 29, 25, 0.28);
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1.5px solid rgba(35, 29, 25, 0.28);
   flex-shrink: 0;
+  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.28);
+}
+
+.ps-tone-swatch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.ps-tone-swatch-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--espresso);
+  line-height: 1.2;
+}
+
+.ps-tone-swatch-sub {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+  line-height: 1.2;
 }
 
 .ps-invite-box {
@@ -2756,6 +2810,57 @@ textarea:focus-visible,
   align-items: center;
   gap: 6px;
   padding-top: 4px;
+}
+
+/* Accessible keyboard focus indicators & touch-friendly hit targets */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex="0"]:focus-visible {
+  outline: 2.5px solid var(--terracotta);
+  outline-offset: 2px;
+}
+
+.atelier-dock button:focus-visible,
+.pigment-drawer button:focus-visible,
+.pigment-drawer input:focus-visible,
+.gazer-bar button:focus-visible,
+.ps-invite-box button:focus-visible,
+.ps-lease-card a:focus-visible,
+.ps-lease-card button:focus-visible,
+.studio-readonly-banner button:focus-visible,
+.space-pill.is-private:focus-visible {
+  outline: 2.5px solid var(--ochre);
+  outline-offset: 2px;
+}
+
+.quota-step-btn {
+  min-height: 34px;
+}
+
+.studio-readonly-export {
+  min-height: 32px;
+  padding: 5px 12px;
+}
+
+@media (pointer: coarse) {
+  .minimap-icon-btn,
+  .minimap-close {
+    width: 36px;
+    height: 36px;
+  }
+  .quota-step-btn {
+    min-height: 40px;
+    padding: 8px 12px;
+  }
+  .quiet-action-link {
+    min-height: 38px;
+    padding: 6px 6px;
+    display: inline-flex;
+    align-items: center;
+  }
 }
 
 .hidden {
