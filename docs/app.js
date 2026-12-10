@@ -1,6 +1,6 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=39";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=40";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
-import { StudioSoundEngine } from "./studio-audio.js?v=39";
+import { StudioSoundEngine } from "./studio-audio.js?v=40";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -12,6 +12,7 @@ import {
   MAX_STROKES_PER_HOUR,
   STENCIL_SHAPES,
   STREET_KIT_TOOLS,
+  STUDIO_SURFACE_TONES,
   SpatialStrokeIndex,
   WALL_SECTOR_SIZE,
   argbToRgba,
@@ -36,9 +37,10 @@ import {
   sanitizeCustomArtistName,
   sanitizeStencil,
   sectorCoord,
+  studioSurfaceToneById,
   toolById,
   toolProgress
-} from "./renderer.js?v=39";
+} from "./renderer.js?v=40";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -50,6 +52,7 @@ const WEB_BUNDLE_REV = (() => {
 })();
 const STORAGE_KEY = "pubwall_web_state_v1";
 const STROKE_CACHE_KEY = "pubwall_stroke_cache_v1";
+const STUDIO_CACHE_PREFIX = "pubwall_studio_cache_v1_";
 const WALL_SEED_URL = "./archive/wall-seed.json";
 const WALL_SEED_REFRESH_MS = 4 * 60 * 60 * 1000;
 const ADMIRES_REFRESH_MS = 5 * 60 * 1000;
@@ -248,6 +251,18 @@ const urlSpot = (() => {
   }
 })();
 
+// Parse optional Private Studio invite query param (?studioInvite=CODE or ?invite=CODE)
+const urlStudioInvite = (() => {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get("studioInvite") || params.get("invite") || "";
+    const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    return cleaned.length >= 6 && cleaned.length <= 16 ? cleaned : "";
+  } catch {
+    return "";
+  }
+})();
+
 const state = {
   user: null,
   cloudProfile: null,
@@ -259,6 +274,21 @@ const state = {
   mergedCloudStrokes: [],
   sectorLoadTimer: null,
   cloudBookmarks: [],
+  activeSpace: "public", // "public" | studioId
+  myStudios: [],
+  adminAllStudios: [],
+  studioStrokes: [],
+  studioBookmarks: [],
+  studioWatermarkMs: 0,
+  savedPublicCamera: null,
+  savedStudioCameras: new Map(),
+  managingStudioId: null,
+  confirmDeleteStudioId: null,
+  studioCreateName: "",
+  studioCreateTone: "limestone",
+  studioJoinCode: urlStudioInvite,
+  studioBusy: false,
+  pendingStudioInviteCode: urlStudioInvite,
   admires: [],
   admireCountByStroke: new Map(),
   admiredStrokeIds: new Set(),
@@ -401,7 +431,243 @@ function isSlowConnectionMode(p = localStore.perfSettings) {
   return !p.liveWallStream && !p.liveAdmiresStream && !p.animationsEnabled && !p.richSurfaceGrain;
 }
 
+function activePrivateStudio() {
+  if (state.activeSpace === "public") return null;
+  return state.myStudios.find((s) => s.id === state.activeSpace) || null;
+}
+
+function isInPrivateStudio() {
+  return Boolean(activePrivateStudio());
+}
+
+function activeSurfaceTone() {
+  const studio = activePrivateStudio();
+  return studio ? studioSurfaceToneById(studio.surfaceTone).id : "limestone";
+}
+
+function myStudioRole(studio = activePrivateStudio()) {
+  if (!studio || !state.user) return null;
+  if (studio.ownerId === state.user.uid) return "owner";
+  return studio.memberRoles?.[state.user.uid] === "visitor" ? "visitor" : "collaborator";
+}
+
+function isStudioOwner(studio = activePrivateStudio()) {
+  return Boolean(studio && state.user && studio.ownerId === state.user.uid);
+}
+
+function isStudioGrace(studio = activePrivateStudio()) {
+  return Boolean(studio && studio.leaseStatus === "grace");
+}
+
+function isCurrentSpaceReadOnly() {
+  const studio = activePrivateStudio();
+  if (!studio) return false;
+  if (studio.leaseStatus === "grace") return true;
+  return myStudioRole(studio) === "visitor";
+}
+
+function allToolsUnlockedInCurrentSpace() {
+  const studio = activePrivateStudio();
+  return Boolean(studio && !isCurrentSpaceReadOnly());
+}
+
+function ownedStudioCount() {
+  if (!state.user) return 0;
+  return state.myStudios.filter((s) => s.ownerId === state.user.uid).length;
+}
+
+function totalLeaseSlots() {
+  const p = activeProfile();
+  return Math.max(0, Math.min(MAX_STUDIO_LEASE_SLOTS, Math.floor(Number(p?.studioLeaseSlots || 0))));
+}
+
+function remainingLeaseSlots() {
+  return Math.max(0, totalLeaseSlots() - ownedStudioCount());
+}
+
+function canCreateNewStudio() {
+  if (!state.user) return false;
+  if (isAdminUser()) return true;
+  return remainingLeaseSlots() > 0;
+}
+
+function formatGraceDaysRemaining(studio) {
+  if (!studio || !studio.graceEndsAtMs) return 90;
+  return Math.max(1, Math.ceil((studio.graceEndsAtMs - Date.now()) / 86400000));
+}
+
+function buildStudioInviteLink(inviteCode) {
+  const base = `${window.location.origin}${window.location.pathname}`;
+  return `${base}?studioInvite=${encodeURIComponent(inviteCode)}`;
+}
+
+function loadStudioCache(studioId) {
+  try {
+    const raw = localStorage.getItem(`${STUDIO_CACHE_PREFIX}${studioId}`);
+    if (!raw) return { watermarkMs: 0, strokes: [] };
+    const parsed = JSON.parse(raw);
+    const strokes = Array.isArray(parsed?.strokes) ? parsed.strokes.filter((s) => s && s.id) : [];
+    const watermarkMs = Number(parsed?.watermarkMs || 0);
+    return { watermarkMs: Number.isFinite(watermarkMs) ? watermarkMs : 0, strokes };
+  } catch {
+    return { watermarkMs: 0, strokes: [] };
+  }
+}
+
+function saveStudioCache(studioId, strokes, watermarkMs) {
+  if (!studioId) return;
+  try {
+    const trimmed = strokes.slice(-WALL_GLOBAL_LIMIT);
+    localStorage.setItem(
+      `${STUDIO_CACHE_PREFIX}${studioId}`,
+      JSON.stringify({ watermarkMs: Number(watermarkMs || 0), strokes: trimmed })
+    );
+  } catch {
+    // Ignore localStorage quota errors
+  }
+}
+
+function ingestStudioStrokeDelta(studioId, { addedOrModified = [], removedIds = [], isBootstrap = false }) {
+  if (state.activeSpace !== studioId) return;
+  if (state.serverQuotaExceeded) {
+    state.serverQuotaExceeded = false;
+    state.serverQuotaDismissed = false;
+  }
+  const removedSet = new Set(removedIds || []);
+  let nextList;
+  if (isBootstrap) {
+    nextList = addedOrModified.filter((s) => s && s.id && !removedSet.has(s.id));
+  } else {
+    const byId = new Map();
+    for (const s of state.studioStrokes) {
+      if (s && s.id && !removedSet.has(s.id)) byId.set(s.id, s);
+    }
+    for (const s of addedOrModified) {
+      if (s && s.id && !removedSet.has(s.id)) byId.set(s.id, s);
+    }
+    nextList = Array.from(byId.values());
+  }
+  nextList.sort((a, b) => strokeTimestampMs(a) - strokeTimestampMs(b));
+  state.studioStrokes = nextList;
+  state.studioWatermarkMs = computeWatermarkMs(nextList, state.studioWatermarkMs);
+  saveStudioCache(studioId, nextList, state.studioWatermarkMs);
+  renderCanvas();
+  renderHUD();
+}
+
+function attachActiveStudioListeners(studioId) {
+  if (!cloud.configured || !cloud.initialized || !studioId) return;
+  const uid = state.user ? state.user.uid : null;
+  if (perfSettings().liveWallStream) {
+    cloud.subscribeStudioStrokesDelta(
+      studioId,
+      state.studioWatermarkMs,
+      uid,
+      (delta) => ingestStudioStrokeDelta(studioId, delta),
+      (err) => {
+        if (!handlePotentialServerQuotaError(err)) {
+          showNotice(err?.message || "Unable to sync studio wall.");
+        }
+      }
+    );
+  } else {
+    cloud.detachStudioStrokesListener();
+    cloud.fetchStudioStrokesDeltaOnce(studioId, state.studioWatermarkMs, uid)
+      .then(({ strokes, isBootstrap }) => {
+        ingestStudioStrokeDelta(studioId, { addedOrModified: strokes, removedIds: [], isBootstrap });
+      })
+      .catch((err) => handlePotentialServerQuotaError(err));
+  }
+  cloud.subscribeStudioBookmarks(
+    studioId,
+    (bookmarks) => {
+      if (state.activeSpace !== studioId) return;
+      state.studioBookmarks = bookmarks;
+      if (state.activeModal === "atlas") renderModal({ liveUpdate: true });
+    },
+    () => {}
+  );
+}
+
+function clampPublicSelectionIfNeeded() {
+  const p = activeProfile();
+  if (!isToolUnlocked(state.selectedTool, p.totalStrokes, p.activeDays)) {
+    state.selectedTool = toolById(p.selectedTool || "graphite_pencil");
+    if (!isToolUnlocked(state.selectedTool, p.totalStrokes, p.activeDays)) {
+      state.selectedTool = toolById("graphite_pencil");
+    }
+    state.strokeWidth = state.selectedTool.defaultWidth;
+    state.strokeOpacity = state.selectedTool.defaultOpacity;
+  }
+  if (!isStreetKitUnlocked(p.totalStrokes)) {
+    state.activeKitTab = "atelier";
+    state.activeStencil = null;
+  }
+  if (isMasterPigment(state.selectedColor) && !isMasterPaletteUnlocked(p.totalStrokes, p.activeDays)) {
+    state.selectedColor = ATELIER_PIGMENTS[0].argb;
+  }
+}
+
+function enterPublicWall(announce = true) {
+  if (state.activeSpace !== "public") {
+    state.savedStudioCameras.set(state.activeSpace, { ...state.camera });
+    cloud.detachStudioListeners();
+    state.activeSpace = "public";
+    state.studioStrokes = [];
+    state.studioBookmarks = [];
+    state.studioWatermarkMs = 0;
+    clearCanvasSelection();
+    state.draftPoints = [];
+    clampPublicSelectionIfNeeded();
+    if (state.savedPublicCamera) {
+      state.camera = { ...state.savedPublicCamera };
+    }
+    syncWallSubscription();
+    if (announce) showNotice("Returned to the Public Wall");
+  }
+  renderCanvas();
+  renderHUD();
+}
+
+function enterPrivateStudio(studioId, announce = true) {
+  const studio = state.myStudios.find((s) => s.id === studioId);
+  if (!studio) return;
+  flushPendingCloudPrefs();
+  if (state.activeSpace === "public") {
+    state.savedPublicCamera = { ...state.camera };
+    cloud.detachWallListener();
+  } else if (state.activeSpace !== studioId) {
+    state.savedStudioCameras.set(state.activeSpace, { ...state.camera });
+    cloud.detachStudioListeners();
+  }
+  state.activeSpace = studioId;
+  clearCanvasSelection();
+  state.draftPoints = [];
+  const cached = loadStudioCache(studioId);
+  state.studioStrokes = cached.strokes;
+  state.studioWatermarkMs = cached.watermarkMs;
+  state.studioBookmarks = [];
+  const savedCam = state.savedStudioCameras.get(studioId);
+  state.camera = savedCam ? { ...savedCam } : { centerX: 0, centerY: 0, zoom: 1 };
+  if (isCurrentSpaceReadOnly() && state.mode === "draw") {
+    state.mode = "pan";
+  }
+  attachActiveStudioListeners(studioId);
+  if (announce) {
+    showNotice(
+      isStudioGrace(studio)
+        ? `Opened "${studio.name}" (90-day grace period · read-only)`
+        : myStudioRole(studio) === "visitor"
+          ? `Visiting "${studio.name}" (read-only)`
+          : `Entered "${studio.name}" · All tools & unlimited ink unlocked`
+    );
+  }
+  renderCanvas();
+  renderHUD();
+}
+
 function activeBookmarks() {
+  if (isInPrivateStudio()) return state.studioBookmarks;
   return state.user ? state.cloudBookmarks : localStore.bookmarks;
 }
 
@@ -461,7 +727,11 @@ function applyPerformanceSettings(next) {
   if (!localStore.perfSettings.animationsEnabled) {
     hudFade.wakeNow();
   }
-  syncWallSubscription();
+  if (isInPrivateStudio()) {
+    attachActiveStudioListeners(state.activeSpace);
+  } else {
+    syncWallSubscription();
+  }
   syncAdmiresSubscription();
   renderCanvas();
   renderHUD();
@@ -819,6 +1089,9 @@ function scheduleViewportSectorLoad() {
 }
 
 function activeStrokes() {
+  if (isInPrivateStudio()) {
+    return state.studioStrokes;
+  }
   const cloudCombined = state.mergedCloudStrokes;
   if (state.user) {
     const blocked = new Set(activeProfile().blockedUserIds || []);
@@ -1047,6 +1320,12 @@ const hudFade = (() => {
   return { beginStroke, updatePointer, endStroke, wakeNow };
 })();
 
+const elSpaceSwitcherBtn = document.getElementById("btn-space-switcher");
+const elSpaceToneDot = document.getElementById("space-tone-dot");
+const elSpaceSwitcherLabel = document.getElementById("space-switcher-label");
+const elStudioReadonlyBanner = document.getElementById("studio-readonly-banner");
+const elStudioReadonlyText = document.getElementById("studio-readonly-text");
+const elReadonlyExportBtn = document.getElementById("btn-readonly-export");
 const elAtlasBtn = document.getElementById("btn-atlas");
 const elAtlasLabel = document.getElementById("atlas-label");
 const elSyncDot = document.getElementById("sync-dot");
@@ -1276,7 +1555,7 @@ function getHighlightedStrokeIds(strokes, spatialIndex = null) {
 
 function renderCanvas() {
   const richGrain = perfSettings().richSurfaceGrain;
-  drawInfiniteWallSurface(ctx, viewW, viewH, state.camera, richGrain, state.gridStyle);
+  drawInfiniteWallSurface(ctx, viewW, viewH, state.camera, richGrain, state.gridStyle, true, activeSurfaceTone());
   const strokes = activeStrokes();
   const spatialIndex = getSpatialIndex(strokes);
 
@@ -1393,7 +1672,26 @@ function renderCanvas() {
     }
   }
 
-  emptyWhisper.classList.toggle("hidden", strokes.length > 0 || state.draftPoints.length > 0);
+  const activeStudio = activePrivateStudio();
+  if (emptyWhisper) {
+    const isEmpty = strokes.length === 0 && state.draftPoints.length === 0;
+    emptyWhisper.classList.toggle("hidden", !isEmpty);
+    if (isEmpty) {
+      const h2 = emptyWhisper.querySelector("h2");
+      const p = emptyWhisper.querySelector("p");
+      if (activeStudio) {
+        if (h2) h2.textContent = activeStudio.name;
+        if (p) {
+          p.textContent = isCurrentSpaceReadOnly()
+            ? "This private studio is currently read-only. You can still pan, zoom, and export PNG postcards."
+            : "Your private studio is ready — all brushes, spray cans, stencils, and Master Pigments are unlocked with unlimited ink.";
+        }
+      } else {
+        if (h2) h2.textContent = "Blank Limestone Wall";
+        if (p) p.textContent = "Sketch with touch, mouse, or stylus. Pinch or switch to Pan to explore infinitely—your strokes save automatically in this browser.";
+      }
+    }
+  }
 
   if (state.showMinimap) {
     const pulses = perfSettings().animationsEnabled && perfSettings().liveWallStream ? state.freshPulses : [];
@@ -1418,7 +1716,7 @@ function flushPendingCloudPrefs() {
   }
   const patch = state.pendingCloudPrefs;
   state.pendingCloudPrefs = null;
-  if (!patch || !state.user || !state.cloudProfile) return;
+  if (!patch || !state.user || !state.cloudProfile || isInPrivateStudio()) return;
 
   const out = { ...patch };
   if ("lastViewportX" in out && "lastViewportY" in out && "lastViewportZoom" in out) {
@@ -1444,13 +1742,17 @@ function flushPendingCloudPrefs() {
 }
 
 function scheduleCloudPreferencePatch(patch) {
-  if (!state.user || !state.cloudProfile) return;
+  if (!state.user || !state.cloudProfile || isInPrivateStudio()) return;
   state.pendingCloudPrefs = { ...(state.pendingCloudPrefs || {}), ...patch };
   if (state.cloudPrefSyncTimer) clearTimeout(state.cloudPrefSyncTimer);
   state.cloudPrefSyncTimer = setTimeout(flushPendingCloudPrefs, CLOUD_PREF_SYNC_DEBOUNCE_MS);
 }
 
 function scheduleViewportSave() {
+  if (isInPrivateStudio()) {
+    state.savedStudioCameras.set(state.activeSpace, { ...state.camera });
+    return;
+  }
   scheduleViewportSectorLoad();
   if (state.user && state.cloudProfile) {
     scheduleCloudPreferencePatch({
@@ -1863,6 +2165,34 @@ async function finishDraftStroke() {
     maxY
   };
 
+  const activeStudio = activePrivateStudio();
+  if (activeStudio && state.user) {
+    if (isCurrentSpaceReadOnly()) {
+      showNotice(
+        isStudioGrace(activeStudio)
+          ? "This studio is in its 90-day read-only grace period. You can still export PNGs."
+          : "You are a read-only visitor in this studio."
+      );
+      return;
+    }
+    try {
+      const authorName = sanitizeCustomArtistName(profile.artistName, "Wall Artist");
+      const created = await cloud.commitPrivateStroke(activeStudio.id, state.user.uid, authorName, payload);
+      if (!state.studioStrokes.some((s) => s.id === created.id)) {
+        state.studioStrokes = [...state.studioStrokes, created];
+        state.studioWatermarkMs = computeWatermarkMs(state.studioStrokes, state.studioWatermarkMs);
+        saveStudioCache(activeStudio.id, state.studioStrokes, state.studioWatermarkMs);
+      }
+    } catch (err) {
+      if (!handlePotentialServerQuotaError(err)) {
+        showNotice(err?.message || "Could not save stroke to private studio.");
+      }
+    }
+    renderCanvas();
+    renderHUD();
+    return;
+  }
+
   if (state.user && state.cloudProfile) {
     try {
       const createdId = await cloud.commitStroke(state.user.uid, state.cloudProfile, payload, bucket, todayUtc, yesterdayUtc);
@@ -1943,6 +2273,26 @@ async function undoLastStroke() {
   if (undoInFlight) return;
   undoInFlight = true;
   try {
+    const activeStudio = activePrivateStudio();
+    if (activeStudio && state.user) {
+      if (isCurrentSpaceReadOnly()) {
+        showNotice("This studio is currently read-only.");
+        return;
+      }
+      const myLatest = [...state.studioStrokes].reverse().find((s) => s.userId === state.user.uid);
+      if (!myLatest) return;
+      try {
+        await cloud.deletePrivateStroke(activeStudio.id, myLatest.id);
+        state.studioStrokes = state.studioStrokes.filter((s) => s.id !== myLatest.id);
+        saveStudioCache(activeStudio.id, state.studioStrokes, state.studioWatermarkMs);
+        showNotice("Undid last studio stroke.");
+      } catch (err) {
+        showNotice(err?.message || "Could not undo studio stroke.");
+      }
+      renderCanvas();
+      renderHUD();
+      return;
+    }
     const bucket = currentHourBucket();
     if (state.user && state.cloudProfile) {
       const myLatest = [...state.mergedCloudStrokes].reverse().find((s) => s.userId === state.user.uid);
@@ -2169,7 +2519,7 @@ if (window.PointerEvent) {
       return;
     }
 
-    const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+    const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
     if (effectiveMode === "draw") {
       if (state.user && state.cloudProfile && !state.cloudProfile.guidelinesAccepted) {
         activePointers.delete(e.pointerId);
@@ -2177,7 +2527,7 @@ if (window.PointerEvent) {
         openModal("guidelines");
         return;
       }
-      if (strokesRemaining() <= 0) {
+      if (!isInPrivateStudio() && strokesRemaining() <= 0) {
         activePointers.delete(e.pointerId);
         if (activePenPointerId === e.pointerId) activePenPointerId = null;
         const maxHr = maxStrokesPerHour();
@@ -2410,13 +2760,13 @@ if (window.PointerEvent) {
       singleStartPos = { x: t.clientX, y: t.clientY };
       singleLastPos = { x: t.clientX, y: t.clientY };
       singleDragTotal = 0;
-      const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+      const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
       if (effectiveMode === "draw") {
         if (state.user && state.cloudProfile && !state.cloudProfile.guidelinesAccepted) {
           openModal("guidelines");
           return;
         }
-        if (strokesRemaining() <= 0) {
+        if (!isInPrivateStudio() && strokesRemaining() <= 0) {
           const maxHr = maxStrokesPerHour();
           showNotice(`Hourly limit reached (${maxHr}/${maxHr}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
           return;
@@ -3301,13 +3651,37 @@ window.addEventListener("pointercancel", endMinimapCardMove);
 // --- UI Rendering ---
 function renderHUD() {
   const profile = activeProfile();
+  const activeStudio = activePrivateStudio();
+  const inPrivate = Boolean(activeStudio);
+  const readOnlySpace = isCurrentSpaceReadOnly();
   const rem = strokesRemaining();
   const zoomPct = Math.round(state.camera.zoom * 100);
   const sx = sectorCoord(state.camera.centerX);
   const sy = sectorCoord(state.camera.centerY);
 
+  if (elSpaceSwitcherBtn && elSpaceSwitcherLabel && elSpaceToneDot) {
+    elSpaceSwitcherBtn.classList.toggle("is-private", inPrivate);
+    elSpaceSwitcherLabel.textContent = inPrivate ? activeStudio.name : "Public Wall";
+    const toneMeta = studioSurfaceToneById(activeSurfaceTone());
+    elSpaceToneDot.style.background = toneMeta.bgCenter;
+  }
+
+  if (elStudioReadonlyBanner && elStudioReadonlyText) {
+    if (inPrivate && readOnlySpace) {
+      elStudioReadonlyBanner.classList.remove("hidden");
+      elStudioReadonlyText.textContent = isStudioGrace(activeStudio)
+        ? `Grace period (${formatGraceDaysRemaining(activeStudio)}d left) · Read-only & PNG exportable`
+        : "Visitor view · Read-only studio";
+    } else {
+      elStudioReadonlyBanner.classList.add("hidden");
+    }
+  }
+
   elAtlasLabel.textContent = `S(${sx},${sy}) · ${zoomPct}%`;
-  elSyncDot.classList.toggle("live", Boolean(perfSettings().liveWallStream && (state.user || state.cloudStrokes.length > 0)));
+  elSyncDot.classList.toggle(
+    "live",
+    Boolean(perfSettings().liveWallStream && (state.user || state.cloudStrokes.length > 0))
+  );
   if (elRefreshWallBtn) {
     elRefreshWallBtn.classList.toggle("hidden", !cloud.configured || perfSettings().liveWallStream);
     elRefreshWallBtn.classList.toggle("spinning", state.isRefreshingWall);
@@ -3316,12 +3690,14 @@ function renderHUD() {
   elZoomReadout.textContent = `${zoomPct}%`;
 
   const maxHr = maxStrokesPerHour(profile);
-  const exhausted = rem <= 0;
+  const exhausted = !inPrivate && rem <= 0;
   elQuotaBtn.classList.toggle("hidden", state.wallGazer);
   elQuotaBtn.classList.toggle("quota-empty", exhausted);
-  const quotaText = exhausted
-    ? `0/${maxHr} · ${formatCountdown(secondsUntilNextHour())}`
-    : `${rem}/${maxHr}`;
+  const quotaText = inPrivate
+    ? (readOnlySpace ? "Read-Only" : "∞ Ink")
+    : exhausted
+      ? `0/${maxHr} · ${formatCountdown(secondsUntilNextHour())}`
+      : `${rem}/${maxHr}`;
   if (elQuotaLabel) {
     elQuotaLabel.textContent = quotaText;
   } else {
@@ -3331,13 +3707,13 @@ function renderHUD() {
   const myId = state.user ? state.user.uid : localStore.deviceId;
   const hasMyStroke = activeStrokes().some((s) => s.userId === myId);
   elUndoBtn.classList.toggle("hidden", state.wallGazer);
-  elUndoBtn.disabled = !hasMyStroke;
+  elUndoBtn.disabled = !hasMyStroke || readOnlySpace;
 
   elGazerBtn.classList.toggle("gazer-active", state.wallGazer);
   elSignInBtn.classList.toggle("hidden", Boolean(state.user));
 
   // Cursor classes
-  const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+  const effectiveMode = (state.wallGazer || readOnlySpace) && state.mode === "draw" ? "pan" : state.mode;
   canvas.classList.toggle("mode-pan", effectiveMode === "pan");
   canvas.classList.toggle("mode-zoom", effectiveMode === "zoom");
   canvas.classList.toggle("mode-select", effectiveMode === "select");
@@ -3467,9 +3843,16 @@ function renderHUD() {
     const isAdmired = state.admiredStrokeIds.has(strokeId);
     const canPickColor = !state.wallGazer && hitStroke && Number.isFinite(Number(hitStroke.colorArgb));
     const sampledColorCss = canPickColor ? argbToRgba(hitStroke.colorArgb, 1) : "#231F1C";
+    const canDeleteStrokeInSpace = (s) => {
+      if (inPrivate) {
+        if (readOnlySpace) return false;
+        return isStudioOwner(activeStudio) || s.userId === myIdForSelect;
+      }
+      return canModerate() || s.userId === myIdForSelect;
+    };
     const deletableStrokes = area
-      ? area.strokes.filter((s) => canModerate() || s.userId === myIdForSelect)
-      : (hitStroke && (canModerate() || state.inspectedIsSelf) ? [hitStroke] : []);
+      ? area.strokes.filter(canDeleteStrokeInSpace)
+      : (hitStroke && canDeleteStrokeInSpace(hitStroke) ? [hitStroke] : []);
 
     elInspector.classList.remove("hidden");
     elInspector.innerHTML = `
@@ -3572,8 +3955,14 @@ function renderHUD() {
     const cx = (area.minX + area.maxX) * 0.5;
     const cy = (area.minY + area.maxY) * 0.5;
     const secLabel = `S(${sectorCoord(cx)},${sectorCoord(cy)})`;
-    const deletableStrokes = area.strokes.filter((s) => canModerate() || s.userId === myIdForSelect);
-    const deleteBtnLabel = canModerate()
+    const deletableStrokes = area.strokes.filter((s) => {
+      if (inPrivate) {
+        if (readOnlySpace) return false;
+        return isStudioOwner(activeStudio) || s.userId === myIdForSelect;
+      }
+      return canModerate() || s.userId === myIdForSelect;
+    });
+    const deleteBtnLabel = (inPrivate ? isStudioOwner(activeStudio) : canModerate())
       ? `Delete All (${deletableStrokes.length})`
       : `Delete Mine (${deletableStrokes.length})`;
 
@@ -3672,11 +4061,16 @@ function renderHUD() {
     btn.onclick = () => selectColor(Number(btn.dataset.color));
   });
 
-  // Master Pigment swatches (unlocked once all 6 drawing tools are unlocked)
-  const masterUnlocked = isMasterPaletteUnlocked(profile.totalStrokes, profile.activeDays);
+  // Master Pigment swatches (unlocked once all 6 drawing tools are unlocked, or inside Private Studios)
+  const studioAllUnlocked = allToolsUnlockedInCurrentSpace();
+  const masterUnlocked = studioAllUnlocked || isMasterPaletteUnlocked(profile.totalStrokes, profile.activeDays);
   const masterProgPct = Math.round(masterPaletteProgress(profile.totalStrokes, profile.activeDays) * 100);
   if (elMasterPigmentMeta) {
-    elMasterPigmentMeta.textContent = masterUnlocked ? "Unlocked" : `${masterProgPct}% · Unlock all 6 tools`;
+    elMasterPigmentMeta.textContent = studioAllUnlocked
+      ? "Studio Unlocked"
+      : masterUnlocked
+        ? "Unlocked"
+        : `${masterProgPct}% · Unlock all 6 tools`;
     elMasterPigmentMeta.classList.toggle("unlocked", masterUnlocked);
   }
   if (elMasterSwatchRow) {
@@ -3698,8 +4092,8 @@ function renderHUD() {
     });
   }
 
-  // Tool chips & Secret 1,000-Stroke Street Kit (hidden completely until unlocked!)
-  const streetUnlocked = isStreetKitUnlocked(profile.totalStrokes);
+  // Tool chips & Secret 1,000-Stroke Street Kit (unlocked immediately inside active Private Studios!)
+  const streetUnlocked = studioAllUnlocked || isStreetKitUnlocked(profile.totalStrokes);
   if (!streetUnlocked) {
     state.activeKitTab = "atelier";
     if (state.activeStencil) {
@@ -3735,7 +4129,7 @@ function renderHUD() {
 
   const toolsToShow = showingStreet ? STREET_KIT_TOOLS : ATELIER_TOOLS;
   elToolRow.innerHTML = toolsToShow.map((tool) => {
-    const unlocked = isToolUnlocked(tool, profile.totalStrokes, profile.activeDays);
+    const unlocked = studioAllUnlocked || isToolUnlocked(tool, profile.totalStrokes, profile.activeDays);
     const selected = state.selectedTool.id === tool.id;
     const ariaLabel = unlocked ? tool.displayName : `${tool.displayName} (locked)`;
     return `<button class="tool-chip ${selected ? "selected" : ""} ${unlocked ? "" : "locked"}" data-tool="${tool.id}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${selected ? "true" : "false"}" title="${escapeHtml(ariaLabel)}">
@@ -3825,7 +4219,7 @@ function selectStencilShape(shapeId) {
     renderHUD();
     return;
   }
-  if (!isStreetKitUnlocked(p.totalStrokes)) return;
+  if (!allToolsUnlockedInCurrentSpace() && !isStreetKitUnlocked(p.totalStrokes)) return;
   const defaultRadius = Math.max(48, Math.min(320, 130 / Math.max(0.35, Math.min(3, state.camera.zoom))));
   state.activeStencil = sanitizeStencil(
     state.activeStencil
@@ -3849,7 +4243,8 @@ function selectStencilShape(shapeId) {
 
 function selectTool(tool) {
   const p = activeProfile();
-  if (!isToolUnlocked(tool, p.totalStrokes, p.activeDays)) {
+  const unlocked = allToolsUnlockedInCurrentSpace() || isToolUnlocked(tool, p.totalStrokes, p.activeDays);
+  if (!unlocked) {
     const reqText = tool.isSecretKit || tool.requiredDays <= 0
       ? `${tool.requiredStrokes} saved strokes`
       : `${tool.requiredStrokes} strokes or ${tool.requiredDays} active days`;
@@ -3867,28 +4262,33 @@ function selectTool(tool) {
   state.strokeWidth = tool.defaultWidth;
   state.strokeOpacity = tool.defaultOpacity;
   state.mode = "draw";
-  if (state.user && state.cloudProfile) {
-    scheduleCloudPreferencePatch({ selectedTool: tool.id });
-  } else {
-    localStore.profile.selectedTool = tool.id;
-    saveLocalStore(localStore);
+  if (!isInPrivateStudio()) {
+    if (state.user && state.cloudProfile) {
+      scheduleCloudPreferencePatch({ selectedTool: tool.id });
+    } else {
+      localStore.profile.selectedTool = tool.id;
+      saveLocalStore(localStore);
+    }
   }
   renderHUD();
 }
 
 function selectColor(argb) {
   const p = activeProfile();
-  if (isMasterPigment(argb) && !isMasterPaletteUnlocked(p.totalStrokes, p.activeDays)) {
+  const unlocked = allToolsUnlockedInCurrentSpace() || isMasterPaletteUnlocked(p.totalStrokes, p.activeDays);
+  if (isMasterPigment(argb) && !unlocked) {
     showNotice("Unlock all 6 drawing tools (85 strokes or 7 active days) to use Master Pigments.");
     return false;
   }
   state.selectedColor = argb;
   state.mode = "draw";
-  if (state.user && state.cloudProfile) {
-    scheduleCloudPreferencePatch({ selectedColor: argb });
-  } else {
-    localStore.profile.selectedColor = argb;
-    saveLocalStore(localStore);
+  if (!isInPrivateStudio()) {
+    if (state.user && state.cloudProfile) {
+      scheduleCloudPreferencePatch({ selectedColor: argb });
+    } else {
+      localStore.profile.selectedColor = argb;
+      saveLocalStore(localStore);
+    }
   }
   renderHUD();
   return true;
@@ -3933,6 +4333,22 @@ async function pinCurrentCorner(label) {
   const sx = sectorCoord(state.camera.centerX);
   const sy = sectorCoord(state.camera.centerY);
   const cleanLabel = String(label || "").trim().replace(/\s+/g, " ").slice(0, 32) || `Sector (${sx}, ${sy})`;
+  const activeStudio = activePrivateStudio();
+  if (activeStudio && state.user) {
+    if (isCurrentSpaceReadOnly()) {
+      showNotice("Cannot pin corners in a read-only studio.");
+      return;
+    }
+    try {
+      await cloud.addStudioBookmark(activeStudio.id, state.user.uid, cleanLabel, state.camera.centerX, state.camera.centerY, state.camera.zoom);
+      state.showPinComposer = false;
+      showNotice(`Pinned studio corner "${cleanLabel}"`);
+      if (state.activeModal === "atlas") renderModal();
+    } catch (err) {
+      showNotice(err?.message || "Unable to pin studio corner.");
+    }
+    return;
+  }
   if (state.user) {
     try {
       await cloud.addBookmark(state.user.uid, cleanLabel, state.camera.centerX, state.camera.centerY, state.camera.zoom);
@@ -3960,6 +4376,20 @@ async function pinCurrentCorner(label) {
 }
 
 async function deleteCornerById(bookmarkId) {
+  const activeStudio = activePrivateStudio();
+  if (activeStudio && state.user) {
+    if (isCurrentSpaceReadOnly()) {
+      showNotice("Cannot edit corners in a read-only studio.");
+      return;
+    }
+    try {
+      await cloud.deleteStudioBookmark(activeStudio.id, bookmarkId);
+      if (state.activeModal === "atlas") renderModal();
+    } catch (err) {
+      showNotice(err?.message || "Unable to remove studio bookmark.");
+    }
+    return;
+  }
   if (state.user) {
     try {
       await cloud.deleteBookmark(state.user.uid, bookmarkId);
@@ -3979,15 +4409,26 @@ async function manualRefreshWall() {
   state.isRefreshingWall = true;
   renderHUD();
   try {
-    if (state.cloudStrokes.length === 0) {
-      await fetchCdnWallSeedIfNeeded(true);
+    const activeStudio = activePrivateStudio();
+    if (activeStudio) {
+      const { strokes, isBootstrap } = await cloud.fetchStudioStrokesDeltaOnce(
+        activeStudio.id,
+        state.studioWatermarkMs,
+        state.user ? state.user.uid : null
+      );
+      ingestStudioStrokeDelta(activeStudio.id, { addedOrModified: strokes, removedIds: [], isBootstrap });
+      showNotice(`${activeStudio.name} up to date · ${state.studioStrokes.length} strokes`);
+    } else {
+      if (state.cloudStrokes.length === 0) {
+        await fetchCdnWallSeedIfNeeded(true);
+      }
+      const { strokes, isBootstrap } = await cloud.fetchPublicWallDeltaOnce(
+        state.wallWatermarkMs,
+        state.user ? state.user.uid : null
+      );
+      ingestCloudStrokeDelta({ addedOrModified: strokes, removedIds: [], isBootstrap });
+      showNotice(`Wall up to date · ${state.mergedCloudStrokes.length} strokes`);
     }
-    const { strokes, isBootstrap } = await cloud.fetchPublicWallDeltaOnce(
-      state.wallWatermarkMs,
-      state.user ? state.user.uid : null
-    );
-    ingestCloudStrokeDelta({ addedOrModified: strokes, removedIds: [], isBootstrap });
-    showNotice(`Wall up to date · ${state.mergedCloudStrokes.length} strokes`);
   } catch (err) {
     showNotice(formatCloudError(err, "Unable to refresh wall right now."));
   } finally {
@@ -4057,7 +4498,17 @@ async function handleDeleteSelectedStrokes(strokesToDelete) {
   const ids = strokesToDelete.map((s) => s.id).filter(Boolean);
   if (ids.length === 0) return;
   try {
-    if (state.user) {
+    const activeStudio = activePrivateStudio();
+    if (activeStudio && state.user) {
+      if (isCurrentSpaceReadOnly()) {
+        showNotice("This studio is currently read-only.");
+        return;
+      }
+      await cloud.deletePrivateStrokesByIds(activeStudio.id, ids);
+      const idSet = new Set(ids);
+      state.studioStrokes = state.studioStrokes.filter((s) => !idSet.has(s.id));
+      saveStudioCache(activeStudio.id, state.studioStrokes, state.studioWatermarkMs);
+    } else if (state.user) {
       await cloud.deleteStrokesByIds(ids);
       purgeStrokeIdsFromLocalWallCache(ids);
     } else {
@@ -4142,6 +4593,32 @@ async function handleAdminSetStaffRole(targetUid, artistName, role) {
     else showNotice(`Removed staff role from ${safeName}.`);
   } catch (err) {
     showNotice(err?.message || "Unable to update staff role.");
+  }
+}
+
+async function handleAdminUpdateLeaseSlots(targetUid, nextSlots, artistName) {
+  if (!isAdminUser() || !targetUid) return;
+  const clamped = Math.max(0, Math.min(MAX_STUDIO_LEASE_SLOTS, Math.floor(Number(nextSlots) || 0)));
+  const safeName = sanitizeCustomArtistName(artistName, "Wall Artist");
+  try {
+    await cloud.adminUpdateUserLeaseSlots(targetUid, clamped);
+    showNotice(`${safeName} Private Studio lease slots set to ${clamped}.`);
+  } catch (err) {
+    showNotice(err?.message || "Unable to update studio lease slots.");
+  }
+}
+
+async function handleAdminSetStudioLeaseStatus(studio, nextStatus) {
+  if (!isAdminUser() || !studio?.id) return;
+  try {
+    await cloud.adminSetStudioLeaseStatus(studio.id, nextStatus, 90);
+    showNotice(
+      nextStatus === "grace"
+        ? `"${studio.name}" moved to 90-day read-only grace period.`
+        : `"${studio.name}" reactivated.`
+    );
+  } catch (err) {
+    showNotice(err?.message || "Unable to update studio lease status.");
   }
 }
 
@@ -4265,7 +4742,7 @@ function exportCurrentWall4K() {
       const octx = offscreen.getContext("2d");
       const camera = computeArchiveCamera4K(strokes, width, height);
 
-      drawInfiniteWallSurface(octx, width, height, camera);
+      drawInfiniteWallSurface(octx, width, height, camera, true, "none", false, activeSurfaceTone());
       for (const stroke of strokes) {
         drawStrokeTactile(octx, stroke, width, height, camera, 2.6);
       }
@@ -4368,7 +4845,8 @@ function exportViewportPostcard() {
       zoom: postZoom
     };
 
-    drawInfiniteWallSurface(octx, artW, artH, postCamera, true, "none", false);
+    const activeStudio = activePrivateStudio();
+    drawInfiniteWallSurface(octx, artW, artH, postCamera, true, "none", false, activeSurfaceTone());
     for (const s of activeStrokes()) {
       drawStrokeTactile(octx, s, artW, artH, postCamera, 1.8);
     }
@@ -4388,13 +4866,15 @@ function exportViewportPostcard() {
     octx.arc(pad + 10, baselineY - 10, 7, 0, Math.PI * 2);
     octx.fill();
 
+    const placardTitle = activeStudio ? activeStudio.name : "PubWall";
+    const placardSub = activeStudio ? "·  Private Studio · pubwall.art" : "·  pubwall.art";
     octx.fillStyle = "#231D19";
     octx.font = "700 34px Georgia, serif";
-    octx.fillText("PubWall", pad + 30, baselineY);
-    const titleW = octx.measureText("PubWall").width;
+    octx.fillText(placardTitle, pad + 30, baselineY);
+    const titleW = octx.measureText(placardTitle).width;
     octx.fillStyle = "#8C7F72";
     octx.font = "500 22px system-ui, -apple-system, sans-serif";
-    octx.fillText("·  pubwall.art", pad + 30 + titleW + 14, baselineY - 2);
+    octx.fillText(placardSub, pad + 30 + titleW + 14, baselineY - 2);
 
     const dateLabel = new Date().toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
     const rightText = `Sector (${sx}, ${sy})  ·  X ${Math.round(state.camera.centerX)}, Y ${Math.round(state.camera.centerY)}  ·  ${dateLabel}`;
@@ -4403,7 +4883,10 @@ function exportViewportPostcard() {
     const rightW = octx.measureText(rightText).width;
     octx.fillText(rightText, pad + artW - rightW, baselineY - 2);
 
-    const filename = `pubwall-postcard-S${sx}_${sy}.png`;
+    const safeSlug = activeStudio
+      ? activeStudio.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 28) || "studio"
+      : "pubwall";
+    const filename = `${safeSlug}-postcard-S${sx}_${sy}.png`;
     if (typeof off.toBlob === "function") {
       off.toBlob(async (blob) => {
         if (!blob) return;
@@ -4551,6 +5034,10 @@ function syncAdminConsoleListeners(isOpen) {
     if (state.activeModal === "admin") renderModal({ liveUpdate: true });
   }, () => {});
   if (state.staffRole === "admin") {
+    cloud.subscribeAllStudiosForAdmin((studios) => {
+      state.adminAllStudios = studios;
+      if (state.activeModal === "admin") renderModal({ liveUpdate: true });
+    }, () => {});
     refreshArtistAlertStatus();
   }
 }
@@ -5115,6 +5602,7 @@ function renderModal(options = {}) {
               const maxHr = MAX_STROKES_PER_HOUR + bonus;
               const used = a.hourBucket === bucket ? Math.min(maxHr, Number(a.strokesThisHour || 0)) : 0;
               const liveCount = strokesByUid.get(uid) || 0;
+              const leaseSlots = Math.max(0, Math.min(MAX_STUDIO_LEASE_SLOTS, Math.floor(Number(a.studioLeaseSlots || 0))));
               return `
                 <div class="admin-card ${isSelf ? "self" : ""}">
                   <div class="admin-card-head">
@@ -5135,6 +5623,12 @@ function renderModal(options = {}) {
                       ${bonus > 0 ? `<button class="quota-step-btn" data-admin-quota-uid="${escapeHtml(uid)}" data-admin-quota-val="0" data-admin-quota-name="${escapeHtml(a.artistName || "Wall Artist")}">Base (${MAX_STROKES_PER_HOUR})</button>` : ""}
                       ${used > 0 ? `<button class="quota-step-btn accent" data-admin-refill-uid="${escapeHtml(uid)}" data-admin-refill-name="${escapeHtml(a.artistName || "Wall Artist")}">Refill Hr</button>` : ""}
                     </div>
+                    <div class="admin-lease-row">
+                      <span class="badge ${leaseSlots > 0 ? "sage" : "ochre"}">STUDIOS: ${leaseSlots}</span>
+                      ${leaseSlots > 0 ? `<button class="quota-step-btn" data-admin-lease-uid="${escapeHtml(uid)}" data-admin-lease-val="${Math.max(0, leaseSlots - 1)}" data-admin-lease-name="${escapeHtml(a.artistName || "Wall Artist")}">-1 Lease</button>` : ""}
+                      <button class="quota-step-btn" data-admin-lease-uid="${escapeHtml(uid)}" data-admin-lease-val="${Math.min(MAX_STUDIO_LEASE_SLOTS, leaseSlots + 1)}" data-admin-lease-name="${escapeHtml(a.artistName || "Wall Artist")}">+1 Lease</button>
+                      <button class="quota-step-btn accent" data-admin-lease-uid="${escapeHtml(uid)}" data-admin-lease-val="${Math.min(MAX_STUDIO_LEASE_SLOTS, leaseSlots + 3)}" data-admin-lease-name="${escapeHtml(a.artistName || "Wall Artist")}">+3 Lease</button>
+                    </div>
                   ` : ""}
                   <div class="admin-chip-row" style="padding-top:4px;border-top:1px solid rgba(214,207,195,0.6);">
                     ${liveCount > 0 ? `<button class="locate-link" data-admin-locate-uid="${escapeHtml(uid)}">Locate (${liveCount})</button>` : ""}
@@ -5154,6 +5648,7 @@ function renderModal(options = {}) {
       `;
     } else {
       const alertInfo = state.artistAlertStatus;
+      const allStudios = state.adminAllStudios || [];
       tabHtml = `
         <h3 style="margin:0;font-size:15px;">Staff Roster</h3>
         <div class="sync-card" style="flex-direction:row;align-items:center;justify-content:space-between;">
@@ -5181,6 +5676,27 @@ function renderModal(options = {}) {
             }).join("")}
         ${isAdminUser() ? `
           <div class="divider"></div>
+          <h3 style="margin:0;font-size:15px;">Private Studios (${allStudios.length})</h3>
+          ${allStudios.length === 0
+            ? `<p class="sheet-subtitle">No Private Studios created yet.</p>`
+            : allStudios.map((st) => {
+                const inGrace = st.leaseStatus === "grace";
+                const toneMeta = studioSurfaceToneById(st.surfaceTone);
+                return `
+                  <div class="admin-card">
+                    <div class="admin-card-head">
+                      <div class="admin-chip-row">
+                        <span class="space-tone-dot" style="background:${toneMeta.bgCenter};"></span>
+                        <span class="medium-name">${escapeHtml(st.name)}</span>
+                        <span class="badge ${inGrace ? "ochre" : "sage"}">${inGrace ? `GRACE (${formatGraceDaysRemaining(st)}d)` : "ACTIVE"}</span>
+                      </div>
+                      <button class="quota-step-btn ${inGrace ? "accent" : ""}" data-admin-studio-status="${escapeHtml(st.id)}" data-admin-studio-next="${inGrace ? "active" : "grace"}">${inGrace ? "Reactivate" : "Start 90d Grace"}</button>
+                    </div>
+                    <div class="medium-desc">Owner: ${escapeHtml(st.ownerName)} · ${st.memberIds.length} member${st.memberIds.length === 1 ? "" : "s"} · ${escapeHtml(toneMeta.label)}</div>
+                  </div>
+                `;
+              }).join("")}
+          <div class="divider"></div>
           <div class="admin-card" style="border-color:rgba(201,142,52,0.6);">
             <div class="admin-card-head">
               <strong style="font-size:14px;">New-Artist Email Alerts</strong>
@@ -5201,7 +5717,7 @@ function renderModal(options = {}) {
       <div class="sheet-header">
         <div>
           <h2 class="sheet-title" id="modal-sheet-title">Admin &amp; Mod Console</h2>
-          <p class="sheet-subtitle">Remove strokes, review reports, adjust hourly quotas, and manage staff.</p>
+          <p class="sheet-subtitle">Remove strokes, review reports, adjust hourly quotas, and manage studio leases.</p>
         </div>
         <span class="badge" style="background:${isAdminUser() ? "var(--ink)" : "var(--terracotta)"};color:${isAdminUser() ? "var(--ochre-soft)" : "#FFF"};">${isAdminUser() ? "SUPER ADMIN" : "MODERATOR"}</span>
       </div>
@@ -5213,7 +5729,7 @@ function renderModal(options = {}) {
       <div class="admin-tab-row">
         <button class="admin-tab-btn ${state.adminTab === "reports" ? "active" : ""}" data-admin-tab="reports">Reports (${reports.length})</button>
         <button class="admin-tab-btn ${state.adminTab === "artists" ? "active" : ""}" data-admin-tab="artists">Quotas (${artists.length})</button>
-        <button class="admin-tab-btn ${state.adminTab === "staff" ? "active" : ""}" data-admin-tab="staff">Staff &amp; Alerts</button>
+        <button class="admin-tab-btn ${state.adminTab === "staff" ? "active" : ""}" data-admin-tab="staff">Studios &amp; Staff</button>
       </div>
       ${tabHtml}
       <button class="btn full" id="btn-close-modal">Close</button>
@@ -5319,6 +5835,207 @@ function renderModal(options = {}) {
         <button class="btn terracotta" id="btn-confirm-delete">Delete Permanently</button>
       </div>
     `;
+  } else if (state.activeModal === "private_studios") {
+    const managedStudio = state.managingStudioId
+      ? state.myStudios.find((s) => s.id === state.managingStudioId) || null
+      : null;
+    if (managedStudio && isStudioOwner(managedStudio)) {
+      const members = managedStudio.memberIds || [];
+      const confirmDelete = state.confirmDeleteStudioId === managedStudio.id;
+      const inGrace = isStudioGrace(managedStudio);
+      inner = `
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <div>
+            <h2 class="sheet-title" id="modal-sheet-title">Studio Settings</h2>
+            <p class="sheet-subtitle">${escapeHtml(managedStudio.name)} · ${inGrace ? `Grace period (${formatGraceDaysRemaining(managedStudio)}d left)` : "Active lease"}</p>
+          </div>
+          <button class="btn" id="btn-ps-back" style="padding:7px 12px;font-size:12.5px;">← Back</button>
+        </div>
+
+        <div class="ps-section-card">
+          <div class="medium-name">Studio Name &amp; Surface Tone</div>
+          <div class="handle-row">
+            <input class="text-input" id="ps-edit-name" maxlength="36" value="${escapeHtml(managedStudio.name)}" placeholder="Studio Name" ${inGrace ? "disabled" : ""} />
+            <button class="btn primary" id="btn-ps-save-meta" ${state.studioBusy || inGrace ? "disabled" : ""}>Save</button>
+          </div>
+          <div class="ps-tone-grid">
+            ${STUDIO_SURFACE_TONES.map((tone) => `
+              <button type="button" class="ps-tone-swatch ${managedStudio.surfaceTone === tone.id ? "selected" : ""}" data-ps-edit-tone="${tone.id}" ${state.studioBusy || inGrace ? "disabled" : ""}>
+                <span class="ps-tone-swatch-dot" style="background:${tone.bgCenter};"></span>
+                <span>${escapeHtml(tone.label)}</span>
+              </button>
+            `).join("")}
+          </div>
+        </div>
+
+        <div class="ps-invite-box">
+          <div class="admin-card-head">
+            <div>
+              <div style="font-size:11px;font-weight:700;letter-spacing:0.08em;color:var(--ochre-soft);">SECRET INVITE CODE</div>
+              <div class="ps-invite-code">${escapeHtml(managedStudio.inviteCode || "--------")}</div>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="toggle-ps-invite-enabled" ${managedStudio.inviteEnabled ? "checked" : ""} ${state.studioBusy || inGrace ? "disabled" : ""} aria-label="Enable invite code" />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+          <div style="font-size:12px;opacity:0.85;">${managedStudio.inviteEnabled ? "Anyone with this code or link can join your studio." : "Invites are paused. Turn on to let invited guests join."}</div>
+          <div class="admin-chip-row">
+            <button type="button" class="btn light" id="btn-ps-copy-code" style="padding:6px 11px;font-size:12px;">Copy Code</button>
+            <button type="button" class="btn light" id="btn-ps-copy-link" style="padding:6px 11px;font-size:12px;">Copy Invite Link</button>
+            <button type="button" class="btn" id="btn-ps-regen-code" style="padding:6px 11px;font-size:12px;background:rgba(255,255,255,0.12);color:#FFF;border-color:rgba(255,255,255,0.22);" ${state.studioBusy || inGrace ? "disabled" : ""}>Regenerate</button>
+          </div>
+          <div class="admin-chip-row" style="padding-top:4px;border-top:1px solid rgba(255,255,255,0.12);">
+            <span style="font-size:11.5px;opacity:0.8;">Invitees join as:</span>
+            <button type="button" class="quota-step-btn ${managedStudio.inviteDefaultRole !== "visitor" ? "accent" : ""}" data-ps-default-role="collaborator" ${state.studioBusy || inGrace ? "disabled" : ""}>Collaborator (Draw)</button>
+            <button type="button" class="quota-step-btn ${managedStudio.inviteDefaultRole === "visitor" ? "accent" : ""}" data-ps-default-role="visitor" ${state.studioBusy || inGrace ? "disabled" : ""}>Visitor (View)</button>
+          </div>
+        </div>
+
+        <div class="ps-section-card">
+          <div class="medium-name">Members (${members.length})</div>
+          ${members.map((uid) => {
+            const isOwn = uid === managedStudio.ownerId;
+            const role = isOwn ? "owner" : (managedStudio.memberRoles?.[uid] === "visitor" ? "visitor" : "collaborator");
+            const displayName = managedStudio.memberNames?.[uid] || (isOwn ? managedStudio.ownerName : "Studio Guest");
+            return `
+              <div class="ps-member-row">
+                <div>
+                  <div style="font-size:13.5px;font-weight:700;">${escapeHtml(displayName)}</div>
+                  <div style="font-size:11.5px;color:var(--muted);">${isOwn ? "Studio Owner" : role === "visitor" ? "Visitor · Read-only" : "Collaborator · Can draw"}</div>
+                </div>
+                ${isOwn ? `<span class="badge ochre">OWNER</span>` : `
+                  <div class="admin-chip-row">
+                    <button type="button" class="quota-step-btn" data-ps-toggle-role="${escapeHtml(uid)}" data-ps-next-role="${role === "visitor" ? "collaborator" : "visitor"}" ${state.studioBusy || inGrace ? "disabled" : ""}>${role === "visitor" ? "Make Collaborator" : "Make Visitor"}</button>
+                    <button type="button" class="quiet-action-link danger" data-ps-remove-member="${escapeHtml(uid)}" ${state.studioBusy ? "disabled" : ""}>Remove</button>
+                  </div>
+                `}
+              </div>
+            `;
+          }).join("")}
+        </div>
+
+        <div class="btn-row">
+          <button class="btn" id="btn-ps-export-png">Export View PNG</button>
+          ${confirmDelete
+            ? `<button class="btn terracotta" id="btn-ps-confirm-delete" ${state.studioBusy ? "disabled" : ""}>Confirm Delete Studio</button>`
+            : `<button class="btn danger" id="btn-ps-delete-init" ${state.studioBusy ? "disabled" : ""}>Delete Studio</button>`}
+        </div>
+        ${confirmDelete ? `<p class="sheet-subtitle" style="color:var(--danger);margin-top:-4px;">Deleting this studio removes its invite code and canvas immediately.</p>` : ""}
+      `;
+    } else {
+      const ownedCount = ownedStudioCount();
+      const slots = totalLeaseSlots();
+      const remSlots = remainingLeaseSlots();
+      const canCreate = canCreateNewStudio();
+      inner = `
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <div>
+            <h2 class="sheet-title" id="modal-sheet-title">Wall Spaces</h2>
+            <p class="sheet-subtitle">Move seamlessly between the shared Public Wall and your Private Studios.</p>
+          </div>
+          <button class="minimap-close" id="btn-close-modal" aria-label="Close Wall Spaces">✕</button>
+        </div>
+
+        <div class="ps-editorial-card">
+          <span class="ps-eyebrow">PUBWALL · PRIVATE STUDIOS</span>
+          <h3 class="ps-headline">A little space of your own.</h3>
+          <p class="ps-copy">Every artist deserves a studio. Somewhere to experiment, make mistakes, discover new ideas, and create without an audience.</p>
+          <p class="ps-tagline">Your art. Your space. Wherever you are.</p>
+          <span class="ps-sustain-note">Private studio leases help keep the public wall free for everyone.</span>
+          <p class="ps-footer-quote">The public wall is for everyone. The studio is for you.</p>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <div class="ps-space-card ${state.activeSpace === "public" ? "active" : ""}" id="btn-enter-public-wall">
+            <div class="ps-space-left">
+              <span class="ps-tone-chip" style="background:#F4F1EA;"></span>
+              <div class="ps-space-meta">
+                <div class="ps-space-title-row">
+                  <span class="ps-space-title">Public Wall</span>
+                  ${state.activeSpace === "public" ? `<span class="badge sage">ACTIVE</span>` : ""}
+                </div>
+                <div class="ps-space-sub">Shared infinite limestone canvas · 30/hr pace</div>
+              </div>
+            </div>
+            <span style="font-size:12px;font-weight:700;color:var(--terracotta);">${state.activeSpace === "public" ? "HERE" : "ENTER →"}</span>
+          </div>
+
+          ${state.myStudios.map((st) => {
+            const isActive = state.activeSpace === st.id;
+            const toneMeta = studioSurfaceToneById(st.surfaceTone);
+            const role = myStudioRole(st);
+            const inGrace = isStudioGrace(st);
+            const own = isStudioOwner(st);
+            return `
+              <div class="ps-space-card ${isActive ? "active" : ""}" data-ps-enter="${escapeHtml(st.id)}">
+                <div class="ps-space-left">
+                  <span class="ps-tone-chip" style="background:${toneMeta.bgCenter};"></span>
+                  <div class="ps-space-meta">
+                    <div class="ps-space-title-row">
+                      <span class="ps-space-title">${escapeHtml(st.name)}</span>
+                      ${isActive ? `<span class="badge sage">ACTIVE</span>` : ""}
+                      ${inGrace ? `<span class="badge ochre">GRACE · ${formatGraceDaysRemaining(st)}d</span>` : ""}
+                      ${!own ? `<span class="badge ochre">${role === "visitor" ? "VISITOR" : "COLLAB"}</span>` : ""}
+                    </div>
+                    <div class="ps-space-sub">${escapeHtml(toneMeta.label)} · ${st.memberIds.length} member${st.memberIds.length === 1 ? "" : "s"} · ∞ Ink</div>
+                  </div>
+                </div>
+                <div class="ps-space-actions">
+                  ${own
+                    ? `<button type="button" class="quota-step-btn" data-ps-manage="${escapeHtml(st.id)}">Manage</button>`
+                    : `<button type="button" class="quiet-action-link danger" data-ps-leave="${escapeHtml(st.id)}">Leave</button>`}
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+
+        ${!state.user ? `
+          <div class="ps-lease-card">
+            <h3>Sign In for Private Studios</h3>
+            <p>Sign in with Google to open your Private Studios, join an invited studio by code, and sync across Android and Web.</p>
+            <button class="btn light full" id="btn-ps-signin">Sign in with Google</button>
+          </div>
+        ` : canCreate ? `
+          <div class="ps-section-card">
+            <div class="admin-card-head">
+              <span class="medium-name">Create a Private Studio</span>
+              <span class="badge sage">${isAdminUser() ? "ADMIN ACCESS" : `${remSlots} of ${slots} slot${slots === 1 ? "" : "s"} open`}</span>
+            </div>
+            <p class="sheet-subtitle" style="margin:0;">Every studio gets its own infinite wall, all brushes &amp; spray cans unlocked, unlimited ink, and secret invite codes.</p>
+            <input class="text-input" id="ps-create-name" maxlength="36" value="${escapeHtml(state.studioCreateName || "")}" placeholder="e.g. Late Night Sketchbook" />
+            <div class="ps-tone-grid">
+              ${STUDIO_SURFACE_TONES.map((tone) => `
+                <button type="button" class="ps-tone-swatch ${state.studioCreateTone === tone.id ? "selected" : ""}" data-ps-create-tone="${tone.id}">
+                  <span class="ps-tone-swatch-dot" style="background:${tone.bgCenter};"></span>
+                  <span>${escapeHtml(tone.label)}</span>
+                </button>
+              `).join("")}
+            </div>
+            <button class="btn primary full" id="btn-ps-create" ${state.studioBusy ? "disabled" : ""}>${state.studioBusy ? "Creating Studio…" : "Create Private Studio"}</button>
+          </div>
+        ` : `
+          <div class="ps-lease-card">
+            <h3>${ownedCount > 0 ? `All ${slots} Studio Lease Slot${slots === 1 ? "" : "s"} In Use` : "Early-Access Private Studio Leases"}</h3>
+            <p>Each lease gives you one private infinite wall with all 9 tools, stencils, and Master Pigments unlocked, unlimited ink, invite codes for friends, and a 90-day read-only grace period if you ever pause.</p>
+            <a class="btn light full" href="mailto:${encodeURIComponent(PUBLIC_CONTACT_EMAIL)}?subject=PubWall%20Private%20Studio">Request a Private Studio Lease</a>
+          </div>
+        `}
+
+        ${state.user ? `
+          <div class="ps-section-card">
+            <div class="medium-name">Join a Studio by Invite Code</div>
+            <div class="handle-row">
+              <input class="text-input" id="ps-join-code" maxlength="16" value="${escapeHtml(state.studioJoinCode || "")}" placeholder="8-CHAR CODE" style="text-transform:uppercase;letter-spacing:0.12em;font-weight:700;" />
+              <button class="btn primary" id="btn-ps-join" ${state.studioBusy ? "disabled" : ""}>${state.studioBusy ? "Joining…" : "Join"}</button>
+            </div>
+          </div>
+        ` : ""}
+      `;
+    }
   }
 
   const existingBackdrop = document.getElementById("modal-backdrop");
@@ -5504,21 +6221,7 @@ function renderModal(options = {}) {
     if (signOutBtn) signOutBtn.onclick = async () => {
       closeModal();
       await cloud.signOut();
-      state.user = null;
-      state.cloudProfile = null;
-      state.cloudBookmarks = [];
-      state.staffRole = "none";
-      state.adminReports = [];
-      state.adminArtists = [];
-      state.staffMembers = [];
-      state.artistAlertStatus = null;
-      state.inspectedArtist = null;
-      state.inspectedStroke = null;
-      rebuildAdmireIndices(state.admires);
-      syncWallSubscription();
-      syncAdmiresSubscription();
-      renderCanvas();
-      renderHUD();
+      resetSignedOutUserState();
       showNotice("Signed out. Live public wall remains viewable read-only.");
     };
 
@@ -5769,6 +6472,16 @@ function renderModal(options = {}) {
     modalRoot.querySelectorAll("[data-admin-role-uid]").forEach((btn) => {
       btn.onclick = () => handleAdminSetStaffRole(btn.dataset.adminRoleUid, btn.dataset.adminRoleName, btn.dataset.adminRoleVal);
     });
+    modalRoot.querySelectorAll("[data-admin-lease-uid]").forEach((btn) => {
+      btn.onclick = () => handleAdminUpdateLeaseSlots(btn.dataset.adminLeaseUid, Number(btn.dataset.adminLeaseVal), btn.dataset.adminLeaseName);
+    });
+    const studiosById = new Map((state.adminAllStudios || []).map((st) => [st.id, st]));
+    modalRoot.querySelectorAll("[data-admin-studio-status]").forEach((btn) => {
+      btn.onclick = () => {
+        const st = studiosById.get(btn.dataset.adminStudioStatus);
+        if (st) handleAdminSetStudioLeaseStatus(st, btn.dataset.adminStudioNext);
+      };
+    });
     const refreshAlertBtn = document.getElementById("btn-refresh-alert-status");
     if (refreshAlertBtn) refreshAlertBtn.onclick = refreshArtistAlertStatus;
   } else if (state.activeModal === "mod_delete_stroke" && state.modDeleteStrokeTarget) {
@@ -5799,23 +6512,15 @@ function renderModal(options = {}) {
       }
       closeModal();
       syncUnpublishedLocalStrokes();
+      if (state.pendingStudioInviteCode) {
+        state.studioJoinCode = state.pendingStudioInviteCode;
+        openModal("private_studios");
+      }
     };
     document.getElementById("btn-guidelines-signout").onclick = async () => {
       closeModal();
       await cloud.signOut();
-      state.user = null;
-      state.cloudProfile = null;
-      state.cloudBookmarks = [];
-      state.staffRole = "none";
-      state.adminReports = [];
-      state.adminArtists = [];
-      state.staffMembers = [];
-      state.artistAlertStatus = null;
-      rebuildAdmireIndices(state.admires);
-      syncWallSubscription();
-      syncAdmiresSubscription();
-      renderCanvas();
-      renderHUD();
+      resetSignedOutUserState();
     };
   } else if (state.activeModal === "report" && state.reportTarget) {
     document.getElementById("btn-submit-report").onclick = async () => {
@@ -5885,21 +6590,372 @@ function renderModal(options = {}) {
       closeModal();
       try {
         await cloud.deleteAccountAndData(state.user.uid);
-        state.user = null;
-        state.cloudProfile = null;
-        state.cloudBookmarks = [];
-        state.inspectedArtist = null;
-        state.inspectedStroke = null;
-        rebuildAdmireIndices(state.admires);
-        syncWallSubscription();
-        syncAdmiresSubscription();
-        renderCanvas();
-        renderHUD();
+        resetSignedOutUserState();
         showNotice("Account and cloud artwork permanently deleted.");
       } catch (err) {
         showNotice(err?.message || "Please sign in again before deleting your account.");
       }
     };
+  } else if (state.activeModal === "private_studios") {
+    const managedStudio = state.managingStudioId
+      ? state.myStudios.find((s) => s.id === state.managingStudioId) || null
+      : null;
+
+    if (managedStudio && isStudioOwner(managedStudio)) {
+      const backBtn = document.getElementById("btn-ps-back");
+      if (backBtn) {
+        backBtn.onclick = () => {
+          state.managingStudioId = null;
+          state.confirmDeleteStudioId = null;
+          renderModal({ resetScroll: true });
+        };
+      }
+
+      const saveMetaBtn = document.getElementById("btn-ps-save-meta");
+      if (saveMetaBtn) {
+        saveMetaBtn.onclick = async () => {
+          const nameInput = document.getElementById("ps-edit-name");
+          const nextName = nameInput ? nameInput.value.trim() : managedStudio.name;
+          if (!nextName) return;
+          state.studioBusy = true;
+          renderModal();
+          try {
+            await cloud.updateStudioSettings(managedStudio, {
+              name: nextName,
+              surfaceTone: managedStudio.surfaceTone,
+              inviteEnabled: managedStudio.inviteEnabled,
+              inviteDefaultRole: managedStudio.inviteDefaultRole
+            });
+            showNotice(`Studio renamed to "${nextName}".`);
+          } catch (err) {
+            showNotice(err?.message || "Unable to rename studio.");
+          } finally {
+            state.studioBusy = false;
+            renderModal();
+          }
+        };
+      }
+
+      modalRoot.querySelectorAll("[data-ps-edit-tone]").forEach((btn) => {
+        btn.onclick = async () => {
+          const nextTone = btn.dataset.psEditTone;
+          if (!nextTone || nextTone === managedStudio.surfaceTone) return;
+          state.studioBusy = true;
+          renderModal();
+          try {
+            await cloud.updateStudioSettings(managedStudio, {
+              name: managedStudio.name,
+              surfaceTone: nextTone,
+              inviteEnabled: managedStudio.inviteEnabled,
+              inviteDefaultRole: managedStudio.inviteDefaultRole
+            });
+            showNotice(`Surface switched to ${studioSurfaceToneById(nextTone).label}.`);
+            renderCanvas();
+            renderHUD();
+          } catch (err) {
+            showNotice(err?.message || "Unable to update surface tone.");
+          } finally {
+            state.studioBusy = false;
+            renderModal();
+          }
+        };
+      });
+
+      const invToggle = document.getElementById("toggle-ps-invite-enabled");
+      if (invToggle) {
+        invToggle.onchange = async (e) => {
+          const enabled = Boolean(e.target.checked);
+          state.studioBusy = true;
+          renderModal();
+          try {
+            await cloud.updateStudioSettings(managedStudio, {
+              name: managedStudio.name,
+              surfaceTone: managedStudio.surfaceTone,
+              inviteEnabled: enabled,
+              inviteDefaultRole: managedStudio.inviteDefaultRole
+            });
+            showNotice(enabled ? "Invite code enabled." : "Invite code paused.");
+          } catch (err) {
+            showNotice(err?.message || "Unable to update invite status.");
+          } finally {
+            state.studioBusy = false;
+            renderModal();
+          }
+        };
+      }
+
+      const copyCodeBtn = document.getElementById("btn-ps-copy-code");
+      if (copyCodeBtn) {
+        copyCodeBtn.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(managedStudio.inviteCode);
+            showNotice(`Copied invite code ${managedStudio.inviteCode}`);
+          } catch {
+            showNotice(`Invite code: ${managedStudio.inviteCode}`);
+          }
+        };
+      }
+
+      const copyLinkBtn = document.getElementById("btn-ps-copy-link");
+      if (copyLinkBtn) {
+        copyLinkBtn.onclick = async () => {
+          const link = buildStudioInviteLink(managedStudio.inviteCode);
+          try {
+            await navigator.clipboard.writeText(link);
+            showNotice("Copied Private Studio invite link!");
+          } catch {
+            showNotice(link);
+          }
+        };
+      }
+
+      const regenBtn = document.getElementById("btn-ps-regen-code");
+      if (regenBtn) {
+        regenBtn.onclick = async () => {
+          state.studioBusy = true;
+          renderModal();
+          try {
+            const updated = await cloud.updateStudioSettings(managedStudio, {
+              name: managedStudio.name,
+              surfaceTone: managedStudio.surfaceTone,
+              inviteEnabled: managedStudio.inviteEnabled,
+              inviteDefaultRole: managedStudio.inviteDefaultRole,
+              regenerateCode: true
+            });
+            showNotice(`Generated fresh invite code: ${updated.inviteCode}`);
+          } catch (err) {
+            showNotice(err?.message || "Unable to regenerate invite code.");
+          } finally {
+            state.studioBusy = false;
+            renderModal();
+          }
+        };
+      }
+
+      modalRoot.querySelectorAll("[data-ps-default-role]").forEach((btn) => {
+        btn.onclick = async () => {
+          const nextRole = btn.dataset.psDefaultRole === "visitor" ? "visitor" : "collaborator";
+          if (nextRole === managedStudio.inviteDefaultRole) return;
+          state.studioBusy = true;
+          renderModal();
+          try {
+            await cloud.updateStudioSettings(managedStudio, {
+              name: managedStudio.name,
+              surfaceTone: managedStudio.surfaceTone,
+              inviteEnabled: managedStudio.inviteEnabled,
+              inviteDefaultRole: nextRole
+            });
+            showNotice(`New invitees will join as ${nextRole === "visitor" ? "Visitors" : "Collaborators"}.`);
+          } catch (err) {
+            showNotice(err?.message || "Unable to update default invite role.");
+          } finally {
+            state.studioBusy = false;
+            renderModal();
+          }
+        };
+      });
+
+      modalRoot.querySelectorAll("[data-ps-toggle-role]").forEach((btn) => {
+        btn.onclick = async () => {
+          const targetUid = btn.dataset.psToggleRole;
+          const nextRole = btn.dataset.psNextRole;
+          state.studioBusy = true;
+          renderModal();
+          try {
+            await cloud.updateStudioMemberRole(managedStudio, targetUid, nextRole);
+            showNotice(`Updated member role to ${nextRole}.`);
+          } catch (err) {
+            showNotice(err?.message || "Unable to update member role.");
+          } finally {
+            state.studioBusy = false;
+            renderModal();
+          }
+        };
+      });
+
+      modalRoot.querySelectorAll("[data-ps-remove-member]").forEach((btn) => {
+        btn.onclick = async () => {
+          const targetUid = btn.dataset.psRemoveMember;
+          state.studioBusy = true;
+          renderModal();
+          try {
+            await cloud.removeStudioMember(managedStudio, targetUid);
+            showNotice("Removed member from studio.");
+          } catch (err) {
+            showNotice(err?.message || "Unable to remove member.");
+          } finally {
+            state.studioBusy = false;
+            renderModal();
+          }
+        };
+      });
+
+      const exportBtn = document.getElementById("btn-ps-export-png");
+      if (exportBtn) {
+        exportBtn.onclick = () => {
+          if (state.activeSpace !== managedStudio.id) {
+            enterPrivateStudio(managedStudio.id, false);
+          }
+          closeModal();
+          exportViewportPostcard();
+        };
+      }
+
+      const delInitBtn = document.getElementById("btn-ps-delete-init");
+      if (delInitBtn) {
+        delInitBtn.onclick = () => {
+          state.confirmDeleteStudioId = managedStudio.id;
+          renderModal();
+        };
+      }
+
+      const delConfirmBtn = document.getElementById("btn-ps-confirm-delete");
+      if (delConfirmBtn) {
+        delConfirmBtn.onclick = async () => {
+          state.studioBusy = true;
+          renderModal();
+          try {
+            await cloud.deleteStudio(managedStudio);
+            if (state.activeSpace === managedStudio.id) {
+              enterPublicWall(false);
+            }
+            state.managingStudioId = null;
+            state.confirmDeleteStudioId = null;
+            showNotice(`Deleted "${managedStudio.name}".`);
+          } catch (err) {
+            showNotice(err?.message || "Unable to delete studio.");
+          } finally {
+            state.studioBusy = false;
+            renderModal();
+          }
+        };
+      }
+    } else {
+      const publicBtn = document.getElementById("btn-enter-public-wall");
+      if (publicBtn) {
+        publicBtn.onclick = () => {
+          enterPublicWall(true);
+          closeModal();
+        };
+      }
+
+      modalRoot.querySelectorAll("[data-ps-enter]").forEach((card) => {
+        card.onclick = (e) => {
+          if (e.target.closest("button")) return;
+          enterPrivateStudio(card.dataset.psEnter, true);
+          closeModal();
+        };
+      });
+
+      modalRoot.querySelectorAll("[data-ps-manage]").forEach((btn) => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          state.managingStudioId = btn.dataset.psManage;
+          state.confirmDeleteStudioId = null;
+          renderModal({ resetScroll: true });
+        };
+      });
+
+      modalRoot.querySelectorAll("[data-ps-leave]").forEach((btn) => {
+        btn.onclick = async (e) => {
+          e.stopPropagation();
+          const st = state.myStudios.find((s) => s.id === btn.dataset.psLeave);
+          if (!st || !state.user) return;
+          state.studioBusy = true;
+          renderModal();
+          try {
+            await cloud.leaveStudio(st, state.user.uid);
+            if (state.activeSpace === st.id) enterPublicWall(false);
+            showNotice(`Left "${st.name}".`);
+          } catch (err) {
+            showNotice(err?.message || "Unable to leave studio.");
+          } finally {
+            state.studioBusy = false;
+            renderModal();
+          }
+        };
+      });
+
+      const psSignInBtn = document.getElementById("btn-ps-signin");
+      if (psSignInBtn) {
+        psSignInBtn.onclick = () => {
+          closeModal();
+          triggerGoogleSignIn();
+        };
+      }
+
+      const createNameInput = document.getElementById("ps-create-name");
+      if (createNameInput) {
+        createNameInput.oninput = (e) => { state.studioCreateName = e.target.value; };
+      }
+
+      modalRoot.querySelectorAll("[data-ps-create-tone]").forEach((btn) => {
+        btn.onclick = () => {
+          state.studioCreateTone = btn.dataset.psCreateTone;
+          renderModal();
+        };
+      });
+
+      const createBtn = document.getElementById("btn-ps-create");
+      if (createBtn) {
+        createBtn.onclick = async () => {
+          if (!state.user) return;
+          const name = (state.studioCreateName || "").trim() || "My Private Studio";
+          state.studioBusy = true;
+          renderModal();
+          try {
+            const ownerName = sanitizeCustomArtistName(activeProfile().artistName, "Wall Artist");
+            const created = await cloud.createPrivateStudio(state.user.uid, ownerName, name, state.studioCreateTone);
+            if (!state.myStudios.some((s) => s.id === created.id)) {
+              state.myStudios = [created, ...state.myStudios];
+            }
+            state.studioCreateName = "";
+            closeModal();
+            enterPrivateStudio(created.id, true);
+          } catch (err) {
+            showNotice(err?.message || "Unable to create private studio.");
+          } finally {
+            state.studioBusy = false;
+            if (state.activeModal === "private_studios") renderModal();
+          }
+        };
+      }
+
+      const joinInput = document.getElementById("ps-join-code");
+      if (joinInput) {
+        joinInput.oninput = (e) => { state.studioJoinCode = e.target.value.toUpperCase(); };
+      }
+
+      const joinBtn = document.getElementById("btn-ps-join");
+      if (joinBtn) {
+        joinBtn.onclick = async () => {
+          if (!state.user) return;
+          const code = (state.studioJoinCode || "").trim();
+          if (!code) {
+            showNotice("Enter an 8-character invite code.");
+            return;
+          }
+          state.studioBusy = true;
+          renderModal();
+          try {
+            const artistName = sanitizeCustomArtistName(activeProfile().artistName, "Wall Artist");
+            const joined = await cloud.joinStudioByInviteCode(state.user.uid, artistName, code);
+            if (!state.myStudios.some((s) => s.id === joined.id)) {
+              state.myStudios = [...state.myStudios, joined];
+            }
+            state.studioJoinCode = "";
+            state.pendingStudioInviteCode = "";
+            closeModal();
+            enterPrivateStudio(joined.id, true);
+          } catch (err) {
+            showNotice(err?.message || "Unable to join studio with that code.");
+          } finally {
+            state.studioBusy = false;
+            if (state.activeModal === "private_studios") renderModal();
+          }
+        };
+      }
+    }
   }
 }
 
@@ -6071,6 +7127,44 @@ function syncAdmiresSubscription() {
   }
 }
 
+function resetSignedOutUserState() {
+  if (state.cloudPrefSyncTimer) {
+    clearTimeout(state.cloudPrefSyncTimer);
+    state.cloudPrefSyncTimer = null;
+  }
+  state.pendingCloudPrefs = null;
+  state.lastSyncedCloudViewport = null;
+  cloud.detachUserListeners();
+  cloud.detachStudioListeners();
+  state.user = null;
+  state.cloudProfile = null;
+  state.cloudBookmarks = [];
+  state.staffRole = "none";
+  state.adminReports = [];
+  state.adminArtists = [];
+  state.staffMembers = [];
+  state.adminAllStudios = [];
+  state.artistAlertStatus = null;
+  state.myStudios = [];
+  state.activeSpace = "public";
+  state.studioStrokes = [];
+  state.studioBookmarks = [];
+  state.studioWatermarkMs = 0;
+  state.managingStudioId = null;
+  state.confirmDeleteStudioId = null;
+  state.inspectedArtist = null;
+  state.inspectedStroke = null;
+  clampPublicSelectionIfNeeded();
+  if (state.savedPublicCamera) {
+    state.camera = { ...state.savedPublicCamera };
+  }
+  rebuildAdmireIndices(state.admires);
+  syncWallSubscription();
+  syncAdmiresSubscription();
+  renderCanvas();
+  renderHUD();
+}
+
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     flushPendingCloudPrefs();
@@ -6082,6 +7176,7 @@ document.addEventListener("visibilitychange", () => {
         state.listenersSleeping = true;
         cloud.detachWallListener();
         cloud.detachAdmiresListener();
+        cloud.detachStudioStrokesListener();
       }, BG_TAB_LISTENER_SLEEP_MS);
     }
   } else {
@@ -6091,7 +7186,11 @@ document.addEventListener("visibilitychange", () => {
     }
     if (state.listenersSleeping) {
       state.listenersSleeping = false;
-      syncWallSubscription();
+      if (isInPrivateStudio()) {
+        attachActiveStudioListeners(state.activeSpace);
+      } else {
+        syncWallSubscription();
+      }
     }
   }
 });
@@ -6115,25 +7214,7 @@ async function initOptionalFirebase() {
     await cloud.init(async (user) => {
       state.user = user;
       if (!user) {
-        if (state.cloudPrefSyncTimer) {
-          clearTimeout(state.cloudPrefSyncTimer);
-          state.cloudPrefSyncTimer = null;
-        }
-        state.pendingCloudPrefs = null;
-        state.lastSyncedCloudViewport = null;
-        cloud.detachUserListeners();
-        state.cloudProfile = null;
-        state.cloudBookmarks = [];
-        state.staffRole = "none";
-        state.adminReports = [];
-        state.adminArtists = [];
-        state.staffMembers = [];
-        state.artistAlertStatus = null;
-        rebuildAdmireIndices(state.admires);
-        syncWallSubscription();
-        syncAdmiresSubscription();
-        renderCanvas();
-        renderHUD();
+        resetSignedOutUserState();
         return;
       }
       try {
@@ -6189,11 +7270,17 @@ async function initOptionalFirebase() {
               openModal("guidelines");
             } else {
               syncUnpublishedLocalStrokes();
+              if (state.pendingStudioInviteCode) {
+                state.studioJoinCode = state.pendingStudioInviteCode;
+                openModal("private_studios");
+              }
             }
           }
           renderCanvas();
           renderHUD();
-          if (state.activeModal === "studio") renderModal({ liveUpdate: true });
+          if (state.activeModal === "studio" || state.activeModal === "private_studios") {
+            renderModal({ liveUpdate: true });
+          }
         },
         (err) => {
           showNotice(formatCloudError(err, "Unable to sync artist profile."));
@@ -6207,6 +7294,23 @@ async function initOptionalFirebase() {
         },
         () => {}
       );
+      cloud.subscribeMyStudios(
+        user.uid,
+        (studios) => {
+          state.myStudios = studios;
+          if (state.activeSpace !== "public" && !studios.some((s) => s.id === state.activeSpace)) {
+            enterPublicWall(false);
+            showNotice("Returned to the Public Wall — studio is no longer available.");
+          } else {
+            renderCanvas();
+            renderHUD();
+          }
+          if (state.activeModal === "private_studios") {
+            renderModal({ liveUpdate: true });
+          }
+        },
+        () => {}
+      );
       cloud.subscribeMyStaffRole(user, (role) => {
         const changed = state.staffRole !== role;
         state.staffRole = role;
@@ -6215,6 +7319,7 @@ async function initOptionalFirebase() {
           state.adminReports = [];
           state.adminArtists = [];
           state.staffMembers = [];
+          state.adminAllStudios = [];
           state.artistAlertStatus = null;
         } else if (state.activeModal === "admin") {
           // Only stream reports/users/staff when the Admin Console modal is open
@@ -6222,7 +7327,7 @@ async function initOptionalFirebase() {
         }
         if (changed) {
           renderHUD();
-          if (state.activeModal === "studio" || state.activeModal === "atlas" || state.activeModal === "admin") {
+          if (state.activeModal === "studio" || state.activeModal === "atlas" || state.activeModal === "admin" || state.activeModal === "private_studios") {
             renderModal({ liveUpdate: true });
           }
         }
@@ -6236,6 +7341,16 @@ async function initOptionalFirebase() {
 }
 
 // --- Static Control Wiring ---
+if (elSpaceSwitcherBtn) {
+  elSpaceSwitcherBtn.onclick = () => {
+    state.managingStudioId = null;
+    state.confirmDeleteStudioId = null;
+    openModal("private_studios");
+  };
+}
+if (elReadonlyExportBtn) {
+  elReadonlyExportBtn.onclick = exportViewportPostcard;
+}
 if (elStudioBtn) elStudioBtn.onclick = () => openModal("studio");
 elQuotaBtn.onclick = () => openModal("studio");
 elAtlasBtn.onclick = () => { state.showPinComposer = false; openModal("atlas"); };

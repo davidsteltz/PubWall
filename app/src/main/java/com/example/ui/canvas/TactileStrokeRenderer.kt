@@ -18,6 +18,7 @@ import com.example.data.StencilMask
 import com.example.data.StencilShape
 import com.example.data.StrokeBlendMode
 import com.example.data.StrokePoint
+import com.example.data.StudioSurfaceTone
 import com.example.data.WALL_SECTOR_SIZE
 import com.example.data.WallStroke
 import com.example.ui.theme.EspressoInk
@@ -57,15 +58,65 @@ object TactileStrokeRenderer {
     private const val HALF_SQRT3 = 0.8660254f
     private const val INV_SQRT3 = 0.57735027f
 
+    private data class SurfacePalette(
+        val center: Color,
+        val edge: Color,
+        val minor: Color,
+        val major: Color,
+        val dot: Color,
+        val grainDark: Color,
+        val grainLight: Color
+    )
+
     fun DrawScope.drawInfiniteWallSurface(
         camera: CameraState,
         richSurfaceGrain: Boolean = true,
-        gridStyle: WallGridStyle = WallGridStyle.SQUARE
+        gridStyle: WallGridStyle = WallGridStyle.SQUARE,
+        surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE
     ) {
-        // Warm gallery sunlit limestone gradient base
+        val (centerColor, edgeColor, minorBase, majorBase, dotBase, grainDarkBase, grainLightBase) = when (surfaceTone) {
+            StudioSurfaceTone.LIMESTONE -> SurfacePalette(
+                center = LimestonePaperLight,
+                edge = LimestoneCanvas,
+                minor = LimestoneGridMinor,
+                major = LimestoneGridMajor,
+                dot = Color(0xFF8C7E6B),
+                grainDark = Color(0xFF9C907E).copy(alpha = 0.14f),
+                grainLight = Color(0xFFFFFFFF).copy(alpha = 0.28f)
+            )
+            StudioSurfaceTone.PAPER -> SurfacePalette(
+                center = Color(0xFFFFFDF8),
+                edge = Color(0xFFF6F1E6),
+                minor = Color(0x369C8F7C),
+                major = Color(0x528A7A65),
+                dot = Color(0xFF918472),
+                grainDark = Color(0xFFA89C8A).copy(alpha = 0.10f),
+                grainLight = Color(0xFFFFFFFF).copy(alpha = 0.32f)
+            )
+            StudioSurfaceTone.SLATE -> SurfacePalette(
+                center = Color(0xFF262A30),
+                edge = Color(0xFF1A1D21),
+                minor = Color(0x28E8DFCE),
+                major = Color(0x46E8DFCE),
+                dot = Color(0xFFD6CEBF),
+                grainDark = Color(0xFF000000).copy(alpha = 0.18f),
+                grainLight = Color(0xFFFFFFFF).copy(alpha = 0.08f)
+            )
+            StudioSurfaceTone.BLUEPRINT -> SurfacePalette(
+                center = Color(0xFF213C59),
+                edge = Color(0xFF16293E),
+                minor = Color(0x34CBE4FF),
+                major = Color(0x5ACBE4FF),
+                dot = Color(0xFFCCE6FF),
+                grainDark = Color(0xFF0A1624).copy(alpha = 0.16f),
+                grainLight = Color(0xFFE6F3FF).copy(alpha = 0.10f)
+            )
+        }
+
+        // Tactile sunlit studio wall radial gradient
         drawRect(
             brush = Brush.radialGradient(
-                colors = listOf(LimestonePaperLight, LimestoneCanvas),
+                colors = listOf(centerColor, edgeColor),
                 center = Offset(size.width * 0.5f, size.height * 0.35f),
                 radius = max(size.width, size.height) * 0.9f
             )
@@ -94,7 +145,7 @@ object TactileStrokeRenderer {
 
         when (gridStyle) {
             WallGridStyle.SQUARE -> {
-                val minorColor = LimestoneGridMinor.copy(alpha = minorAlpha)
+                val minorColor = minorBase.copy(alpha = (minorBase.alpha * minorAlpha / 0.65f).coerceIn(0.12f, 0.72f))
                 val startX = floor(worldLeft / minorStep) * minorStep
                 val startY = floor(worldTop / minorStep) * minorStep
 
@@ -114,7 +165,7 @@ object TactileStrokeRenderer {
                 // Sector boundaries (every 1200 world units) — reinforces infinite expanding atlas
                 val sectorStartX = floor(worldLeft / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE
                 val sectorStartY = floor(worldTop / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE
-                val sectorLineColor = LimestoneGridMajor.copy(alpha = 0.92f)
+                val sectorLineColor = majorBase.copy(alpha = (majorBase.alpha * 0.92f).coerceIn(0.24f, 0.92f))
 
                 var sxWorld = sectorStartX
                 while (sxWorld <= worldRight) {
@@ -143,8 +194,8 @@ object TactileStrokeRenderer {
             }
 
             WallGridStyle.DOTS -> {
-                val dotColor = Color(0xFF8C7E6B).copy(alpha = (minorAlpha * 0.58f).coerceIn(0.24f, 0.48f))
-                val majorDotColor = TerracottaPrimary.copy(alpha = 0.34f)
+                val dotColor = dotBase.copy(alpha = (minorAlpha * 0.58f).coerceIn(0.24f, 0.52f))
+                val majorDotColor = if (surfaceTone.isDark) OchreGold.copy(alpha = 0.44f) else TerracottaPrimary.copy(alpha = 0.34f)
                 val dotRadius = (1.55f * zoom.coerceIn(0.75f, 1.35f))
                 val majorDotRadius = dotRadius * 1.45f
                 val startX = floor(worldLeft / minorStep) * minorStep
@@ -175,7 +226,7 @@ object TactileStrokeRenderer {
             }
 
             WallGridStyle.TRIANGLES -> {
-                val triColor = LimestoneGridMinor.copy(alpha = (minorAlpha * 0.96f).coerceIn(0.36f, 0.78f))
+                val triColor = minorBase.copy(alpha = (minorBase.alpha * minorAlpha / 0.65f).coerceIn(0.14f, 0.72f))
                 val side = minorStep
                 val rowHeight = side * HALF_SQRT3
 
@@ -229,8 +280,8 @@ object TactileStrokeRenderer {
             val gEndY = floor(worldBottom / grainTile).toInt()
             val maxTiles = 22
             if ((gEndX - gStartX) <= maxTiles && (gEndY - gStartY) <= maxTiles) {
-                val grainDark = Color(0xFF9C907E).copy(alpha = 0.14f)
-                val grainLight = Color(0xFFFFFFFF).copy(alpha = 0.28f)
+                val grainDark = grainDarkBase
+                val grainLight = grainLightBase
                 for (tx in gStartX..gEndX) {
                     for (ty in gStartY..gEndY) {
                         var h = (tx * 73856093L) xor (ty * 19349663L) xor 0x5A17L

@@ -39,11 +39,13 @@ data class DeepLinkSpot(
 
 class MainActivity : ComponentActivity() {
     private var incomingDeepLinkSpot by mutableStateOf<DeepLinkSpot?>(null)
+    private var incomingStudioInviteCode by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
         parseSpotDeepLink(intent?.data)?.let { incomingDeepLinkSpot = it }
+        parseStudioInviteDeepLink(intent?.data)?.let { incomingStudioInviteCode = it }
         enableEdgeToEdge()
         setContent {
             EtchWallTheme {
@@ -53,7 +55,9 @@ class MainActivity : ComponentActivity() {
                         if (incomingDeepLinkSpot?.token == consumed.token) {
                             incomingDeepLinkSpot = null
                         }
-                    }
+                    },
+                    studioInviteCode = incomingStudioInviteCode,
+                    onConsumeStudioInviteCode = { incomingStudioInviteCode = null }
                 )
             }
         }
@@ -63,6 +67,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         parseSpotDeepLink(intent.data)?.let { incomingDeepLinkSpot = it }
+        parseStudioInviteDeepLink(intent.data)?.let { incomingStudioInviteCode = it }
     }
 
     companion object {
@@ -78,13 +83,24 @@ class MainActivity : ComponentActivity() {
                 zoom = rawZ.coerceIn(0.2f, 6.0f)
             )
         }
+
+        internal fun parseStudioInviteDeepLink(uri: Uri?): String? {
+            if (uri == null) return null
+            val raw = uri.getQueryParameter("studioInvite")
+                ?: uri.getQueryParameter("invite")
+                ?: return null
+            val clean = raw.trim().uppercase().filter { it.isLetterOrDigit() }
+            return clean.takeIf { it.length in 6..16 }
+        }
     }
 }
 
 @Composable
 fun EtchWallApp(
     deepLinkSpot: DeepLinkSpot? = null,
-    onConsumeDeepLinkSpot: (DeepLinkSpot) -> Unit = {}
+    onConsumeDeepLinkSpot: (DeepLinkSpot) -> Unit = {},
+    studioInviteCode: String? = null,
+    onConsumeStudioInviteCode: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -159,6 +175,8 @@ fun EtchWallApp(
                 onUpdatePerformanceSettings = updatePerformanceSettings,
                 deepLinkSpot = deepLinkSpot,
                 onConsumeDeepLinkSpot = onConsumeDeepLinkSpot,
+                incomingStudioInviteCode = studioInviteCode,
+                onConsumeStudioInviteCode = onConsumeStudioInviteCode,
                 pendingTrialStrokes = pendingLocalStrokesToSync,
                 onTrialStrokesConsumed = { publishedIds ->
                     localStore.markStrokesPublished(publishedIds)

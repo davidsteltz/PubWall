@@ -841,6 +841,252 @@ test("Admin and Moderator RBAC enforces stroke deletion, extraHourlyQuota boosts
   await assertSucceeds(adminDb.collection("staff_roles").doc(BOB_UID).delete());
 });
 
+// 11. Private Studios: Lease Allowance, All-Tools Unlocked, Secret Invite Join, Roles & 90-Day Grace Read-Only
+test("Private Studios enforce lease allowance, member isolation, invite joins, unlocked late-game tools, and 90-day grace read-only mode", async () => {
+  const ADMIN_UID = "admin_david_studio";
+  const CHARLIE_UID = "charlie_outsider_03";
+  const now = new Date(Date.now() - 1000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ADMIN_UID).set(
+      validProfilePayload(ADMIN_UID, { artistName: "David S." })
+    );
+    await ctx.firestore().collection("users").doc(ALICE_UID).set(
+      validProfilePayload(ALICE_UID, { artistName: "Alice A.", totalStrokes: 0 })
+    );
+    await ctx.firestore().collection("users").doc(BOB_UID).set(
+      validProfilePayload(BOB_UID, { artistName: "Bob B.", totalStrokes: 0 })
+    );
+    await ctx.firestore().collection("users").doc(CHARLIE_UID).set(
+      validProfilePayload(CHARLIE_UID, { artistName: "Charlie C." })
+    );
+  });
+
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "davidsteltz@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const studioPayload = {
+    ownerId: ALICE_UID,
+    ownerName: "Alice A.",
+    name: "Alice's Loft",
+    surfaceTone: "paper",
+    leaseStatus: "active",
+    memberIds: [ALICE_UID],
+    memberRoles: { [ALICE_UID]: "owner" },
+    memberNames: { [ALICE_UID]: "Alice A." },
+    inviteEnabled: true,
+    inviteCode: "ATELIER7",
+    inviteDefaultRole: "collaborator",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Alice cannot self-grant studioLeaseSlots or create a studio without a lease slot
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      studioLeaseSlots: 1,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("private_studios").doc("studio_alice_1").set(studioPayload)
+  );
+
+  // Admin grants Alice 1 studio lease slot
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).update({
+      studioLeaseSlots: 1,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Alice creates her Private Studio and secret invite lookup record
+  await assertSucceeds(
+    aliceDb.collection("private_studios").doc("studio_alice_1").set(studioPayload)
+  );
+  await assertSucceeds(
+    aliceDb.collection("studio_invites").doc("ATELIER7").set({
+      studioId: "studio_alice_1",
+      studioName: "Alice's Loft",
+      ownerId: ALICE_UID,
+      ownerName: "Alice A.",
+      defaultRole: "collaborator",
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Invite enumeration (list) MUST FAIL; direct get by signed-in user succeeds; unauth fails
+  await assertFails(bobDb.collection("studio_invites").get());
+  await assertFails(unauthDb.collection("studio_invites").doc("ATELIER7").get());
+  await assertSucceeds(bobDb.collection("studio_invites").doc("ATELIER7").get());
+
+  // Outsiders & unauthenticated users cannot read or list Alice's studio or its strokes
+  await assertFails(unauthDb.collection("private_studios").doc("studio_alice_1").get());
+  await assertFails(charlieDb.collection("private_studios").doc("studio_alice_1").get());
+  await assertFails(charlieDb.collection("private_studios").get());
+  await assertFails(
+    charlieDb.collection("private_studios").doc("studio_alice_1").collection("strokes").get()
+  );
+
+  // Alice (totalStrokes == 0) can immediately draw late-game Street Kit spray_fat in her Private Studio!
+  await assertSucceeds(
+    aliceDb
+      .collection("private_studios")
+      .doc("studio_alice_1")
+      .collection("strokes")
+      .doc("priv_stroke_1")
+      .set(validStrokePayload(ALICE_UID, { visibility: "private", toolId: "spray_fat" }))
+  );
+
+  // Public visibility stroke is rejected inside private studio subcollection
+  await assertFails(
+    aliceDb
+      .collection("private_studios")
+      .doc("studio_alice_1")
+      .collection("strokes")
+      .doc("priv_stroke_bad_vis")
+      .set(validStrokePayload(ALICE_UID, { visibility: "public" }))
+  );
+
+  // Studio bookmark creation & listing work for owner
+  await assertSucceeds(
+    aliceDb
+      .collection("private_studios")
+      .doc("studio_alice_1")
+      .collection("bookmarks")
+      .doc("sbm_1")
+      .set({
+        label: "Portrait Corner",
+        x: 120.0,
+        y: -80.0,
+        zoom: 1.4,
+        chunkId: "c_0_-1",
+        createdAt: now,
+      })
+  );
+
+  // Bob joins via invite code as collaborator; cannot self-escalate to owner
+  await assertFails(
+    bobDb.collection("private_studios").doc("studio_alice_1").update({
+      memberIds: [ALICE_UID, BOB_UID],
+      memberRoles: { [ALICE_UID]: "owner", [BOB_UID]: "owner" },
+      memberNames: { [ALICE_UID]: "Alice A.", [BOB_UID]: "Bob B." },
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("private_studios").doc("studio_alice_1").update({
+      memberIds: [ALICE_UID, BOB_UID],
+      memberRoles: { [ALICE_UID]: "owner", [BOB_UID]: "collaborator" },
+      memberNames: { [ALICE_UID]: "Alice A.", [BOB_UID]: "Bob B." },
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Member-filtered list query succeeds for Bob & Alice
+  await assertSucceeds(
+    bobDb.collection("private_studios").where("memberIds", "array-contains", BOB_UID).get()
+  );
+
+  // Collaborator Bob can read strokes, draw gouache_paint (even with 0 public strokes), and undo his own stroke
+  await assertSucceeds(
+    bobDb.collection("private_studios").doc("studio_alice_1").collection("strokes").get()
+  );
+  await assertSucceeds(
+    bobDb
+      .collection("private_studios")
+      .doc("studio_alice_1")
+      .collection("strokes")
+      .doc("bob_priv_stroke")
+      .set(validStrokePayload(BOB_UID, { visibility: "private", toolId: "gouache_paint" }))
+  );
+  // Collaborator Bob cannot delete Alice's stroke, but Alice (studio owner) can delete Bob's stroke
+  await assertFails(
+    bobDb.collection("private_studios").doc("studio_alice_1").collection("strokes").doc("priv_stroke_1").delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection("private_studios").doc("studio_alice_1").collection("strokes").doc("bob_priv_stroke").delete()
+  );
+
+  // Owner downgrades Bob to read-only visitor -> Bob can still view strokes, but cannot draw
+  await assertSucceeds(
+    aliceDb.collection("private_studios").doc("studio_alice_1").update({
+      memberRoles: { [ALICE_UID]: "owner", [BOB_UID]: "visitor" },
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("private_studios").doc("studio_alice_1").collection("strokes").get()
+  );
+  await assertFails(
+    bobDb
+      .collection("private_studios")
+      .doc("studio_alice_1")
+      .collection("strokes")
+      .doc("bob_visitor_blocked")
+      .set(validStrokePayload(BOB_UID, { visibility: "private" }))
+  );
+
+  // Bob can voluntarily leave the studio
+  await assertSucceeds(
+    bobDb.collection("private_studios").doc("studio_alice_1").update({
+      memberIds: [ALICE_UID],
+      memberRoles: { [ALICE_UID]: "owner" },
+      memberNames: { [ALICE_UID]: "Alice A." },
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Admin transitions studio to 90-day read-only grace period
+  const graceEndsAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
+  await assertSucceeds(
+    adminDb.collection("private_studios").doc("studio_alice_1").update({
+      leaseStatus: "grace",
+      graceEndsAt,
+      updatedAt: new Date(Date.now() - 150),
+    })
+  );
+
+  // During grace: Alice can STILL read her studio & strokes (for viewing & exporting), but CANNOT draw or delete strokes!
+  await assertSucceeds(aliceDb.collection("private_studios").doc("studio_alice_1").get());
+  await assertSucceeds(
+    aliceDb.collection("private_studios").doc("studio_alice_1").collection("strokes").get()
+  );
+  await assertFails(
+    aliceDb
+      .collection("private_studios")
+      .doc("studio_alice_1")
+      .collection("strokes")
+      .doc("grace_blocked_stroke")
+      .set(validStrokePayload(ALICE_UID, { visibility: "private" }))
+  );
+  await assertFails(
+    aliceDb
+      .collection("private_studios")
+      .doc("studio_alice_1")
+      .collection("strokes")
+      .doc("priv_stroke_1")
+      .delete()
+  );
+
+  // Alice cannot self-reactivate leaseStatus from grace to active
+  await assertFails(
+    aliceDb.collection("private_studios").doc("studio_alice_1").update({
+      leaseStatus: "active",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});
+
+
 
 
 

@@ -1,18 +1,40 @@
-import { FIREBASE_WEB_CONFIG, isFirebaseWebConfigured } from "./firebase-web-config.js?v=39";
+import { FIREBASE_WEB_CONFIG, isFirebaseWebConfigured } from "./firebase-web-config.js?v=40";
 import {
   ATELIER_PIGMENTS,
   MAX_STROKES_PER_HOUR,
   chunkIdFor,
   formatPublicArtistName,
   maskRawGoogleNameIfUnchanged,
-  sanitizeCustomArtistName
-} from "./renderer.js?v=39";
+  sanitizeCustomArtistName,
+  studioSurfaceToneById
+} from "./renderer.js?v=40";
 
 const FB_VERSION = "11.1.0";
 export const PUBLIC_CONTACT_EMAIL = "projects@steltzdesign.com";
 const BOOTSTRAP_ADMIN_EMAIL_SHA256 = "5092d6fecd27a15908a89884cc08254439f4dc127253a49e564d475e445f7364";
 export const MAX_EXTRA_HOURLY_QUOTA = 500;
+export const MAX_STUDIO_LEASE_SLOTS = 20;
 export const WALL_GLOBAL_LIMIT = 1200;
+
+const INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+function generateInviteCode(len = 8) {
+  let out = "";
+  const arr = new Uint32Array(len);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(arr);
+  } else {
+    for (let i = 0; i < len; i++) arr[i] = Math.floor(Math.random() * 0xffffffff);
+  }
+  for (let i = 0; i < len; i++) {
+    out += INVITE_ALPHABET[arr[i] % INVITE_ALPHABET.length];
+  }
+  return out;
+}
+
+function sanitizeStudioName(raw) {
+  const clean = String(raw || "").trim().replace(/\s+/g, " ").slice(0, 48);
+  return clean || "My Studio";
+}
 
 async function matchesBootstrapAdminEmail(email) {
   if (!email || !globalThis.crypto?.subtle) return false;
@@ -51,6 +73,11 @@ export class CloudWallBridge {
     this.unsubAllReports = null;
     this.unsubAllUsers = null;
     this.unsubStaffMembers = null;
+    this.unsubMyStudios = null;
+    this.unsubAllStudios = null;
+    this.unsubStudioStrokes = null;
+    this.studioSubGeneration = 0;
+    this.unsubStudioBookmarks = null;
   }
 
   async init(onAuthStateChange) {
@@ -131,12 +158,25 @@ export class CloudWallBridge {
     if (this.unsubAllReports) { this.unsubAllReports(); this.unsubAllReports = null; }
     if (this.unsubAllUsers) { this.unsubAllUsers(); this.unsubAllUsers = null; }
     if (this.unsubStaffMembers) { this.unsubStaffMembers(); this.unsubStaffMembers = null; }
+    if (this.unsubAllStudios) { this.unsubAllStudios(); this.unsubAllStudios = null; }
+  }
+
+  detachStudioStrokesListener() {
+    this.studioSubGeneration += 1;
+    if (this.unsubStudioStrokes) { this.unsubStudioStrokes(); this.unsubStudioStrokes = null; }
+  }
+
+  detachStudioBookmarksListener() {
+    if (this.unsubStudioBookmarks) { this.unsubStudioBookmarks(); this.unsubStudioBookmarks = null; }
   }
 
   detachUserListeners() {
     if (this.unsubProfile) { this.unsubProfile(); this.unsubProfile = null; }
     if (this.unsubBookmarks) { this.unsubBookmarks(); this.unsubBookmarks = null; }
     if (this.unsubStaffRole) { this.unsubStaffRole(); this.unsubStaffRole = null; }
+    if (this.unsubMyStudios) { this.unsubMyStudios(); this.unsubMyStudios = null; }
+    this.detachStudioStrokesListener();
+    this.detachStudioBookmarksListener();
     this.detachStaffListeners();
   }
 
@@ -875,6 +915,462 @@ export class CloudWallBridge {
         artistName: cleanName,
         grantedBy: adminUid,
         createdAt: this.sdk.serverTimestamp(),
+        updatedAt: this.sdk.serverTimestamp()
+      });
+    }
+  }
+
+  // --- Private Studios Subscriptions & Actions ---
+  _mapStudioDoc(docSnap) {
+    const d = docSnap.data() || {};
+    const graceMs = d.graceEndsAt
+      ? (typeof d.graceEndsAt.toMillis === "function"
+          ? d.graceEndsAt.toMillis()
+          : (typeof d.graceEndsAt.seconds === "number" ? d.graceEndsAt.seconds * 1000 : Number(d.graceEndsAt) || 0))
+      : 0;
+    return {
+      id: docSnap.id,
+      ownerId: String(d.ownerId || ""),
+      ownerName: sanitizeCustomArtistName(d.ownerName, "Wall Artist"),
+      name: sanitizeStudioName(d.name),
+      surfaceTone: studioSurfaceToneById(d.surfaceTone).id,
+      leaseStatus: d.leaseStatus === "grace" ? "grace" : "active",
+      graceEndsAtMs: graceMs,
+      memberIds: Array.isArray(d.memberIds) ? d.memberIds.map(String) : [],
+      memberRoles: d.memberRoles && typeof d.memberRoles === "object" ? { ...d.memberRoles } : {},
+      memberNames: d.memberNames && typeof d.memberNames === "object" ? { ...d.memberNames } : {},
+      inviteEnabled: Boolean(d.inviteEnabled),
+      inviteCode: String(d.inviteCode || ""),
+      inviteDefaultRole: d.inviteDefaultRole === "visitor" ? "visitor" : "collaborator"
+    };
+  }
+
+  subscribeMyStudios(uid, onStudios, onError) {
+    if (!this.configured || !this.initialized || !uid) return;
+    if (this.unsubMyStudios) { this.unsubMyStudios(); this.unsubMyStudios = null; }
+    const q = this.sdk.query(
+      this.sdk.collection(this.db, "private_studios"),
+      this.sdk.where("memberIds", "array-contains", uid),
+      this.sdk.limit(50)
+    );
+    this.unsubMyStudios = this.sdk.onSnapshot(
+      q,
+      (qs) => {
+        const list = [];
+        qs.forEach((docSnap) => list.push(this._mapStudioDoc(docSnap)));
+        list.sort((a, b) => {
+          const ao = a.ownerId === uid ? 0 : 1;
+          const bo = b.ownerId === uid ? 0 : 1;
+          if (ao !== bo) return ao - bo;
+          return a.name.localeCompare(b.name);
+        });
+        onStudios(list);
+      },
+      (err) => { if (onError) onError(err); }
+    );
+  }
+
+  subscribeAllStudiosForAdmin(onStudios, onError) {
+    if (!this.configured || !this.initialized) return;
+    if (this.unsubAllStudios) { this.unsubAllStudios(); this.unsubAllStudios = null; }
+    const q = this.sdk.query(this.sdk.collection(this.db, "private_studios"), this.sdk.limit(200));
+    this.unsubAllStudios = this.sdk.onSnapshot(
+      q,
+      (qs) => {
+        const list = [];
+        qs.forEach((docSnap) => list.push(this._mapStudioDoc(docSnap)));
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        onStudios(list);
+      },
+      (err) => { if (onError) onError(err); }
+    );
+  }
+
+  subscribeStudioStrokesDelta(studioId, sinceMs, forUid, onDelta, onError) {
+    if (!this.configured || !this.initialized || !studioId) return;
+    this.detachStudioStrokesListener();
+    const gen = ++this.studioSubGeneration;
+    const strokesCol = this.sdk.collection(this.db, "private_studios", studioId, "strokes");
+
+    const attachDelta = (watermarkMs) => {
+      if (gen !== this.studioSubGeneration) return;
+      const safeSince = Math.max(0, Number(watermarkMs || 0) - 5000);
+      const cutoffTs = this.sdk.Timestamp.fromMillis(safeSince);
+      const q = this.sdk.query(
+        strokesCol,
+        this.sdk.where("createdAt", ">", cutoffTs),
+        this.sdk.orderBy("createdAt", "desc"),
+        this.sdk.limit(250)
+      );
+      this.unsubStudioStrokes = this.sdk.onSnapshot(
+        q,
+        (qs) => {
+          if (gen !== this.studioSubGeneration) return;
+          const removedIds = [];
+          if (typeof qs.docChanges === "function") {
+            for (const change of qs.docChanges()) {
+              if (change.type === "removed" && change.doc?.id) removedIds.push(change.doc.id);
+            }
+          }
+          onDelta({ addedOrModified: this._mapStrokeSnapshot(qs, forUid), removedIds, isBootstrap: false });
+        },
+        (err) => {
+          if (gen !== this.studioSubGeneration) return;
+          if (onError) onError(err);
+        }
+      );
+    };
+
+    const validSince = Number.isFinite(Number(sinceMs)) && Number(sinceMs) > 0 ? Number(sinceMs) : 0;
+    if (validSince > 0) {
+      attachDelta(validSince);
+      return;
+    }
+
+    this.unsubStudioStrokes = () => {};
+    const bootQ = this.sdk.query(strokesCol, this.sdk.orderBy("createdAt", "desc"), this.sdk.limit(WALL_GLOBAL_LIMIT));
+    this.sdk.getDocs(bootQ)
+      .then((qs) => {
+        if (gen !== this.studioSubGeneration) return;
+        this.unsubStudioStrokes = null;
+        const list = this._mapStrokeSnapshot(qs, forUid);
+        onDelta({ addedOrModified: list, removedIds: [], isBootstrap: true });
+        let maxMs = 0;
+        for (const s of list) {
+          const ms = this._strokeTimestampMs(s);
+          if (ms < Number.MAX_SAFE_INTEGER && ms > maxMs) maxMs = ms;
+        }
+        attachDelta(maxMs > 0 ? maxMs : Date.now());
+      })
+      .catch((err) => {
+        if (gen !== this.studioSubGeneration) return;
+        this.unsubStudioStrokes = null;
+        if (onError) onError(err);
+      });
+  }
+
+  async fetchStudioStrokesDeltaOnce(studioId, sinceMs = 0, forUid = null, limitCount = 250) {
+    if (!this.configured || !this.initialized || !studioId) return { strokes: [], isBootstrap: false };
+    const strokesCol = this.sdk.collection(this.db, "private_studios", studioId, "strokes");
+    const validSince = Number.isFinite(Number(sinceMs)) && Number(sinceMs) > 0 ? Number(sinceMs) : 0;
+    if (validSince <= 0) {
+      const qs = await this.sdk.getDocs(
+        this.sdk.query(strokesCol, this.sdk.orderBy("createdAt", "desc"), this.sdk.limit(WALL_GLOBAL_LIMIT))
+      );
+      return { strokes: this._mapStrokeSnapshot(qs, forUid), isBootstrap: true };
+    }
+    const cutoffTs = this.sdk.Timestamp.fromMillis(Math.max(0, validSince - 5000));
+    const qs = await this.sdk.getDocs(
+      this.sdk.query(
+        strokesCol,
+        this.sdk.where("createdAt", ">", cutoffTs),
+        this.sdk.orderBy("createdAt", "desc"),
+        this.sdk.limit(limitCount)
+      )
+    );
+    return { strokes: this._mapStrokeSnapshot(qs, forUid), isBootstrap: false };
+  }
+
+  subscribeStudioBookmarks(studioId, onBookmarks, onError) {
+    if (!this.configured || !this.initialized || !studioId) return;
+    this.detachStudioBookmarksListener();
+    const q = this.sdk.query(
+      this.sdk.collection(this.db, "private_studios", studioId, "bookmarks"),
+      this.sdk.orderBy("createdAt", "desc"),
+      this.sdk.limit(30)
+    );
+    this.unsubStudioBookmarks = this.sdk.onSnapshot(
+      q,
+      (qs) => {
+        const list = [];
+        qs.forEach((docSnap) => {
+          const d = docSnap.data() || {};
+          list.push({
+            id: docSnap.id,
+            label: String(d.label || "Pinned Spot"),
+            x: Number(d.x || 0),
+            y: Number(d.y || 0),
+            zoom: Number(d.zoom || 1),
+            chunkId: String(d.chunkId || chunkIdFor(Number(d.x || 0), Number(d.y || 0)))
+          });
+        });
+        onBookmarks(list);
+      },
+      (err) => { if (onError) onError(err); }
+    );
+  }
+
+  async createPrivateStudio(uid, ownerName, name, surfaceTone = "limestone") {
+    const cleanName = sanitizeStudioName(name);
+    const cleanOwner = sanitizeCustomArtistName(ownerName, "Wall Artist");
+    const toneId = studioSurfaceToneById(surfaceTone).id;
+    const studioId = `st_${Date.now()}_${Math.floor(1000 + Math.random() * 8999)}`;
+    const inviteCode = generateInviteCode(8);
+    const studioRef = this.sdk.doc(this.db, "private_studios", studioId);
+    const inviteRef = this.sdk.doc(this.db, "studio_invites", inviteCode);
+
+    const studioPayload = {
+      ownerId: uid,
+      ownerName: cleanOwner,
+      name: cleanName,
+      surfaceTone: toneId,
+      leaseStatus: "active",
+      memberIds: [uid],
+      memberRoles: { [uid]: "owner" },
+      memberNames: { [uid]: cleanOwner },
+      inviteEnabled: false,
+      inviteCode,
+      inviteDefaultRole: "collaborator",
+      createdAt: this.sdk.serverTimestamp(),
+      updatedAt: this.sdk.serverTimestamp()
+    };
+    const invitePayload = {
+      studioId,
+      studioName: cleanName,
+      ownerId: uid,
+      ownerName: cleanOwner,
+      defaultRole: "collaborator",
+      active: false,
+      createdAt: this.sdk.serverTimestamp(),
+      updatedAt: this.sdk.serverTimestamp()
+    };
+
+    const batch = this.sdk.writeBatch(this.db);
+    batch.set(studioRef, studioPayload);
+    batch.set(inviteRef, invitePayload);
+    await batch.commit();
+
+    return {
+      id: studioId,
+      ownerId: uid,
+      ownerName: cleanOwner,
+      name: cleanName,
+      surfaceTone: toneId,
+      leaseStatus: "active",
+      graceEndsAtMs: 0,
+      memberIds: [uid],
+      memberRoles: { [uid]: "owner" },
+      memberNames: { [uid]: cleanOwner },
+      inviteEnabled: false,
+      inviteCode,
+      inviteDefaultRole: "collaborator"
+    };
+  }
+
+  async updateStudioSettings(studio, { name, surfaceTone, inviteEnabled, inviteDefaultRole, regenerateCode = false }) {
+    const cleanName = sanitizeStudioName(name ?? studio.name);
+    const toneId = studioSurfaceToneById(surfaceTone ?? studio.surfaceTone).id;
+    const enabled = Boolean(inviteEnabled);
+    const defaultRole = inviteDefaultRole === "visitor" ? "visitor" : "collaborator";
+    const oldCode = String(studio.inviteCode || "").trim().toUpperCase();
+    const nextCode = regenerateCode || oldCode.length < 6 ? generateInviteCode(8) : oldCode;
+
+    const studioRef = this.sdk.doc(this.db, "private_studios", studio.id);
+    const nextInviteRef = this.sdk.doc(this.db, "studio_invites", nextCode);
+
+    const batch = this.sdk.writeBatch(this.db);
+    batch.update(studioRef, {
+      name: cleanName,
+      surfaceTone: toneId,
+      inviteEnabled: enabled,
+      inviteCode: nextCode,
+      inviteDefaultRole: defaultRole,
+      updatedAt: this.sdk.serverTimestamp()
+    });
+    if (oldCode && oldCode !== nextCode) {
+      batch.delete(this.sdk.doc(this.db, "studio_invites", oldCode));
+    }
+    batch.set(
+      nextInviteRef,
+      {
+        studioId: studio.id,
+        studioName: cleanName,
+        ownerId: studio.ownerId,
+        ownerName: studio.ownerName,
+        defaultRole,
+        active: enabled,
+        createdAt: this.sdk.serverTimestamp(),
+        updatedAt: this.sdk.serverTimestamp()
+      },
+      { merge: true }
+    );
+    await batch.commit();
+    return {
+      ...studio,
+      name: cleanName,
+      surfaceTone: toneId,
+      inviteEnabled: enabled,
+      inviteCode: nextCode,
+      inviteDefaultRole: defaultRole
+    };
+  }
+
+  async joinStudioByInviteCode(uid, artistName, rawCode) {
+    const code = String(rawCode || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (code.length < 6 || code.length > 16) {
+      throw new Error("Please enter a valid invite code.");
+    }
+    const inviteSnap = await this.sdk.getDoc(this.sdk.doc(this.db, "studio_invites", code));
+    if (!inviteSnap.exists()) {
+      throw new Error("Invite code not found. Ask the studio owner for a fresh code.");
+    }
+    const invite = inviteSnap.data() || {};
+    if (!invite.active) {
+      throw new Error("This invite code is currently turned off by the studio owner.");
+    }
+    const studioId = String(invite.studioId || "");
+    if (!studioId) throw new Error("Invite code is incomplete.");
+    const role = invite.defaultRole === "visitor" ? "visitor" : "collaborator";
+    const cleanArtist = sanitizeCustomArtistName(artistName, "Wall Artist");
+    const studioRef = this.sdk.doc(this.db, "private_studios", studioId);
+    await this.sdk.updateDoc(studioRef, {
+      memberIds: this.sdk.arrayUnion(uid),
+      [`memberRoles.${uid}`]: role,
+      [`memberNames.${uid}`]: cleanArtist,
+      updatedAt: this.sdk.serverTimestamp()
+    });
+    const studioSnap = await this.sdk.getDoc(studioRef);
+    return this._mapStudioDoc(studioSnap);
+  }
+
+  async updateStudioMemberRole(studio, targetUid, newRole) {
+    if (!targetUid || targetUid === studio.ownerId) return;
+    const role = newRole === "visitor" ? "visitor" : "collaborator";
+    await this.sdk.updateDoc(this.sdk.doc(this.db, "private_studios", studio.id), {
+      [`memberRoles.${targetUid}`]: role,
+      updatedAt: this.sdk.serverTimestamp()
+    });
+  }
+
+  async removeStudioMember(studio, targetUid) {
+    if (!targetUid || targetUid === studio.ownerId) return;
+    await this.sdk.updateDoc(this.sdk.doc(this.db, "private_studios", studio.id), {
+      memberIds: this.sdk.arrayRemove(targetUid),
+      [`memberRoles.${targetUid}`]: this.sdk.deleteField(),
+      [`memberNames.${targetUid}`]: this.sdk.deleteField(),
+      updatedAt: this.sdk.serverTimestamp()
+    });
+  }
+
+  async leaveStudio(studio, uid) {
+    if (!uid || uid === studio.ownerId) return;
+    await this.sdk.updateDoc(this.sdk.doc(this.db, "private_studios", studio.id), {
+      memberIds: this.sdk.arrayRemove(uid),
+      [`memberRoles.${uid}`]: this.sdk.deleteField(),
+      [`memberNames.${uid}`]: this.sdk.deleteField(),
+      updatedAt: this.sdk.serverTimestamp()
+    });
+  }
+
+  async deleteStudio(studio) {
+    const batch = this.sdk.writeBatch(this.db);
+    if (studio.inviteCode) {
+      batch.delete(this.sdk.doc(this.db, "studio_invites", studio.inviteCode));
+    }
+    batch.delete(this.sdk.doc(this.db, "private_studios", studio.id));
+    await batch.commit();
+  }
+
+  async commitPrivateStroke(studioId, uid, authorName, strokeData) {
+    const strokeId = `ps_${Date.now()}_${Math.floor(10000 + Math.random() * 89999)}`;
+    const strokeRef = this.sdk.doc(this.db, "private_studios", studioId, "strokes", strokeId);
+    const safeBlend = ["normal", "multiply", "screen", "overlay"].includes(strokeData.blendMode)
+      ? strokeData.blendMode
+      : "normal";
+    const payload = {
+      userId: uid,
+      authorName: sanitizeCustomArtistName(authorName, "Wall Artist"),
+      toolId: strokeData.toolId,
+      colorArgb: Number(strokeData.colorArgb),
+      strokeWidth: Math.max(1, Math.min(60, Number(strokeData.strokeWidth))),
+      opacity: Math.max(0.1, Math.min(1, Number(strokeData.opacity))),
+      blendMode: safeBlend,
+      seed: Math.floor(Number(strokeData.seed) || 1),
+      chunkId: chunkIdFor(strokeData.pointsX[0], strokeData.pointsY[0]),
+      pointsX: strokeData.pointsX,
+      pointsY: strokeData.pointsY,
+      minX: strokeData.minX,
+      minY: strokeData.minY,
+      maxX: strokeData.maxX,
+      maxY: strokeData.maxY,
+      createdAt: this.sdk.serverTimestamp()
+    };
+    if (strokeData.stencil && typeof strokeData.stencil === "object") {
+      payload.stencil = {
+        shape: String(strokeData.stencil.shape || "circle"),
+        cx: Math.max(-999000, Math.min(999000, Number(strokeData.stencil.cx) || 0)),
+        cy: Math.max(-999000, Math.min(999000, Number(strokeData.stencil.cy) || 0)),
+        size: Math.max(24, Math.min(620, Number(strokeData.stencil.size) || 140)),
+        rotation: Math.max(-360, Math.min(360, Number(strokeData.stencil.rotation) || 0)),
+        invert: Boolean(strokeData.stencil.invert)
+      };
+    }
+    await this.sdk.setDoc(strokeRef, payload);
+    return { id: strokeId, ...payload, createdAtMs: Date.now() };
+  }
+
+  async deletePrivateStroke(studioId, strokeId) {
+    await this.sdk.deleteDoc(this.sdk.doc(this.db, "private_studios", studioId, "strokes", strokeId));
+  }
+
+  async deletePrivateStrokesByIds(studioId, strokeIds) {
+    const unique = Array.from(new Set((strokeIds || []).filter(Boolean)));
+    for (let i = 0; i < unique.length; i += 200) {
+      const slice = unique.slice(i, i + 200);
+      const batch = this.sdk.writeBatch(this.db);
+      for (const id of slice) {
+        batch.delete(this.sdk.doc(this.db, "private_studios", studioId, "strokes", id));
+      }
+      await batch.commit();
+    }
+    return unique;
+  }
+
+  async addStudioBookmark(studioId, uid, label, x, y, zoom) {
+    const cleanLabel = String(label || "").trim().replace(/\s+/g, " ").slice(0, 32) || "Pinned Spot";
+    const id = `sbm_${Date.now()}_${Math.floor(1000 + Math.random() * 8999)}`;
+    const clampedX = Math.max(-999000, Math.min(999000, Number(x) || 0));
+    const clampedY = Math.max(-999000, Math.min(999000, Number(y) || 0));
+    const clampedZ = Math.max(0.15, Math.min(8, Number(zoom) || 1));
+    await this.sdk.setDoc(this.sdk.doc(this.db, "private_studios", studioId, "bookmarks", id), {
+      userId: uid,
+      label: cleanLabel,
+      x: clampedX,
+      y: clampedY,
+      zoom: clampedZ,
+      chunkId: chunkIdFor(clampedX, clampedY),
+      createdAt: this.sdk.serverTimestamp()
+    });
+    return id;
+  }
+
+  async deleteStudioBookmark(studioId, bookmarkId) {
+    await this.sdk.deleteDoc(this.sdk.doc(this.db, "private_studios", studioId, "bookmarks", bookmarkId));
+  }
+
+  async adminUpdateUserLeaseSlots(targetUid, newSlots) {
+    if (!targetUid) throw new Error("Target artist UID is required.");
+    const clamped = Math.max(0, Math.min(MAX_STUDIO_LEASE_SLOTS, Math.floor(Number(newSlots) || 0)));
+    await this.sdk.updateDoc(this.sdk.doc(this.db, "users", targetUid), {
+      studioLeaseSlots: clamped,
+      updatedAt: this.sdk.serverTimestamp()
+    });
+  }
+
+  async adminSetStudioLeaseStatus(studioId, leaseStatus, graceDays = 90) {
+    if (!studioId) throw new Error("Studio ID is required.");
+    const ref = this.sdk.doc(this.db, "private_studios", studioId);
+    if (leaseStatus === "grace") {
+      const graceEnd = this.sdk.Timestamp.fromMillis(Date.now() + Math.max(1, graceDays) * 86400000);
+      await this.sdk.updateDoc(ref, {
+        leaseStatus: "grace",
+        graceEndsAt: graceEnd,
+        updatedAt: this.sdk.serverTimestamp()
+      });
+    } else {
+      await this.sdk.updateDoc(ref, {
+        leaseStatus: "active",
+        graceEndsAt: this.sdk.deleteField(),
         updatedAt: this.sdk.serverTimestamp()
       });
     }

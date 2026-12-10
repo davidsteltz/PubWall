@@ -413,11 +413,96 @@ export const GRID_STYLES = [
   { id: "none", label: "No grid" }
 ];
 
+export const STUDIO_SURFACE_TONES = [
+  {
+    id: "limestone",
+    displayName: "Sunlit Limestone",
+    shortName: "Limestone",
+    subtitle: "Warm travertine wall like the public gallery",
+    bgHex: "#F6F1E7",
+    gradCenter: "#FBF8F2",
+    gradEdge: "#F0E8DA",
+    gridRgb: "92, 78, 62",
+    dotRgba: "rgba(74, 62, 50, 0.24)",
+    sectorRgba: "rgba(184, 74, 50, 0.19)",
+    sectorDotRgba: "rgba(184, 74, 50, 0.34)",
+    originRgba: "rgba(184, 74, 50, 0.36)",
+    isDark: false
+  },
+  {
+    id: "paper",
+    displayName: "Cotton Sketch Paper",
+    shortName: "Paper",
+    subtitle: "Bright cream archival rag for crisp studies",
+    bgHex: "#FAF7F0",
+    gradCenter: "#FFFDF8",
+    gradEdge: "#F4EFE3",
+    gridRgb: "102, 90, 76",
+    dotRgba: "rgba(102, 90, 76, 0.20)",
+    sectorRgba: "rgba(184, 74, 50, 0.15)",
+    sectorDotRgba: "rgba(184, 74, 50, 0.28)",
+    originRgba: "rgba(184, 74, 50, 0.32)",
+    isDark: false
+  },
+  {
+    id: "slate",
+    displayName: "Charcoal Slate",
+    shortName: "Slate",
+    subtitle: "Deep obsidian stone where bright chalk glows",
+    bgHex: "#1F2226",
+    gradCenter: "#262A30",
+    gradEdge: "#181B1F",
+    gridRgb: "234, 226, 210",
+    dotRgba: "rgba(234, 226, 210, 0.22)",
+    sectorRgba: "rgba(201, 142, 52, 0.24)",
+    sectorDotRgba: "rgba(201, 142, 52, 0.42)",
+    originRgba: "rgba(201, 142, 52, 0.45)",
+    isDark: true
+  },
+  {
+    id: "blueprint",
+    displayName: "Atelier Blueprint",
+    shortName: "Blueprint",
+    subtitle: "Prussian drafting blue for architectural sketches",
+    bgHex: "#1B324B",
+    gradCenter: "#213C59",
+    gradEdge: "#152639",
+    gridRgb: "214, 232, 252",
+    dotRgba: "rgba(214, 232, 252, 0.26)",
+    sectorRgba: "rgba(214, 232, 252, 0.26)",
+    sectorDotRgba: "rgba(214, 232, 252, 0.46)",
+    originRgba: "rgba(246, 196, 98, 0.50)",
+    isDark: true
+  }
+];
+
+export function studioSurfaceToneById(raw) {
+  const clean = String(raw || "").trim().toLowerCase();
+  return STUDIO_SURFACE_TONES.find((t) => t.id === clean) || STUDIO_SURFACE_TONES[0];
+}
+
 const HALF_SQRT3 = 0.86602540378;
 const INV_SQRT3 = 0.57735026919;
 
-export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = true, gridStyle = "square", showOrigin = true) {
-  ctx.fillStyle = "#F6F1E7";
+export function drawInfiniteWallSurface(
+  ctx,
+  w,
+  h,
+  camera,
+  richSurfaceGrain = true,
+  gridStyle = "square",
+  showOrigin = true,
+  surfaceTone = "limestone"
+) {
+  const tone = studioSurfaceToneById(surfaceTone);
+  if (richSurfaceGrain && w > 0 && h > 0) {
+    const grad = ctx.createRadialGradient(w * 0.5, h * 0.35, 10, w * 0.5, h * 0.5, Math.max(w, h) * 0.85);
+    grad.addColorStop(0, tone.gradCenter);
+    grad.addColorStop(1, tone.gradEdge);
+    ctx.fillStyle = grad;
+  } else {
+    ctx.fillStyle = tone.bgHex;
+  }
   ctx.fillRect(0, 0, w, h);
 
   const halfW = w * 0.5;
@@ -439,9 +524,9 @@ export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = tr
     if (step > 0 && stepScreen >= 12) {
       const startX = Math.floor(worldLeft / step) * step;
       const startY = Math.floor(worldTop / step) * step;
-      const alpha = zoom >= 0.42 ? 0.155 : 0.13;
+      const alpha = zoom >= 0.42 ? (tone.isDark ? 0.14 : 0.155) : (tone.isDark ? 0.11 : 0.13);
 
-      ctx.strokeStyle = `rgba(92, 78, 62, ${alpha})`;
+      ctx.strokeStyle = `rgba(${tone.gridRgb}, ${alpha})`;
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let wx = startX; wx <= worldRight; wx += step) {
@@ -463,7 +548,7 @@ export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = tr
     const startSecX = Math.floor(worldLeft / gridStep) * gridStep;
     const startSecY = Math.floor(worldTop / gridStep) * gridStep;
 
-    ctx.strokeStyle = "rgba(184, 74, 50, 0.19)";
+    ctx.strokeStyle = tone.sectorRgba;
     ctx.lineWidth = 1.15;
     ctx.beginPath();
     for (let wx = startSecX; wx <= worldRight; wx += gridStep) {
@@ -487,7 +572,7 @@ export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = tr
       const countY = Math.ceil((worldBottom - startDotY) / step);
 
       if (countX <= 120 && countY <= 120) {
-        ctx.fillStyle = "rgba(74, 62, 50, 0.24)";
+        ctx.fillStyle = tone.dotRgba;
         ctx.beginPath();
         for (let wx = startDotX; wx <= worldRight; wx += step) {
           const sx = halfW + (wx - camera.centerX) * zoom;
@@ -501,10 +586,9 @@ export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = tr
         }
         ctx.fill();
 
-        // Subtle terracotta accent dots at major sector intersections
         const startSecX = Math.floor(worldLeft / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE;
         const startSecY = Math.floor(worldTop / WALL_SECTOR_SIZE) * WALL_SECTOR_SIZE;
-        ctx.fillStyle = "rgba(184, 74, 50, 0.34)";
+        ctx.fillStyle = tone.sectorDotRgba;
         ctx.beginPath();
         for (let wx = startSecX; wx <= worldRight; wx += WALL_SECTOR_SIZE) {
           const sx = halfW + (wx - camera.centerX) * zoom;
@@ -521,13 +605,12 @@ export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = tr
     if (step > 0 && stepScreen >= 12) {
       const side = step;
       const rowHeight = side * HALF_SQRT3;
-      const alpha = zoom >= 0.42 ? 0.155 : 0.13;
+      const alpha = zoom >= 0.42 ? (tone.isDark ? 0.14 : 0.155) : (tone.isDark ? 0.11 : 0.13);
 
-      ctx.strokeStyle = `rgba(92, 78, 62, ${alpha})`;
+      ctx.strokeStyle = `rgba(${tone.gridRgb}, ${alpha})`;
       ctx.lineWidth = 1;
       ctx.beginPath();
 
-      // 1. Horizontal lines: y = k * rowHeight
       const startRow = Math.floor(worldTop / rowHeight) * rowHeight;
       for (let wy = startRow; wy <= worldBottom; wy += rowHeight) {
         const sy = halfH + (wy - camera.centerY) * zoom;
@@ -535,7 +618,6 @@ export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = tr
         ctx.lineTo(w, sy);
       }
 
-      // 2. +60 deg diagonals: x = n * side + y / sqrt(3)
       const minN1 = Math.floor((worldLeft - worldBottom * INV_SQRT3) / side);
       const maxN1 = Math.ceil((worldRight - worldTop * INV_SQRT3) / side);
       if (maxN1 - minN1 <= 160) {
@@ -547,7 +629,6 @@ export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = tr
         }
       }
 
-      // 3. -60 deg diagonals: x = n * side - y / sqrt(3)
       const minN2 = Math.floor((worldLeft + worldTop * INV_SQRT3) / side);
       const maxN2 = Math.ceil((worldRight + worldBottom * INV_SQRT3) / side);
       if (maxN2 - minN2 <= 160) {
@@ -562,14 +643,12 @@ export function drawInfiniteWallSurface(ctx, w, h, camera, richSurfaceGrain = tr
       ctx.stroke();
     }
   }
-  // style === "none": pure sunlit limestone surface with no grid lines or dots
 
   if (showOrigin) {
-    // Origin crosshair
     const ox = halfW + (0 - camera.centerX) * zoom;
     const oy = halfH + (0 - camera.centerY) * zoom;
     if (ox >= -20 && ox <= w + 20 && oy >= -20 && oy <= h + 20) {
-      ctx.strokeStyle = "rgba(184, 74, 50, 0.36)";
+      ctx.strokeStyle = tone.originRgba;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(ox - 12, oy);

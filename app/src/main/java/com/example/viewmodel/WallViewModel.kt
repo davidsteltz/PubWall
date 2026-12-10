@@ -3,14 +3,18 @@ package com.example.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ActiveWallSpace
 import com.example.data.ArtistAlertStatus
 import com.example.data.ArtistWallEntry
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
 import com.example.data.MAX_EXTRA_HOURLY_QUOTA
+import com.example.data.MAX_STUDIO_LEASE_SLOTS
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PendingTrialStroke
 import com.example.data.PerformanceSettings
+import com.example.data.PrivateStudio
+import com.example.data.PrivateStudioRepository
 import com.example.data.QuotaClock
 import com.example.data.ReportReason
 import com.example.data.SavedCorner
@@ -19,6 +23,9 @@ import com.example.data.StaffMember
 import com.example.data.StaffRole
 import com.example.data.StrokeBlendMode
 import com.example.data.StrokePoint
+import com.example.data.StudioLeaseStatus
+import com.example.data.StudioRole
+import com.example.data.StudioSurfaceTone
 import com.example.data.UserProfile
 import com.example.data.WallAdmire
 import com.example.data.WallReportItem
@@ -113,8 +120,47 @@ data class WallUiState(
     val isPerformingModAction: Boolean = false,
     val isServerQuotaExceeded: Boolean = false,
     val isServerQuotaDismissed: Boolean = false,
+    val activeSpace: ActiveWallSpace = ActiveWallSpace.PublicWall,
+    val myStudios: List<PrivateStudio> = emptyList(),
+    val adminAllStudios: List<PrivateStudio> = emptyList(),
+    val studioBookmarks: List<SavedCorner> = emptyList(),
+    val isStudioActionBusy: Boolean = false,
     val statusNotice: String? = null
 ) {
+    val activePrivateStudio: PrivateStudio?
+        get() = (activeSpace as? ActiveWallSpace.PrivateStudioSpace)?.let { space ->
+            myStudios.firstOrNull { it.id == space.studioId }
+        }
+
+    val isInPrivateStudio: Boolean
+        get() = activeSpace is ActiveWallSpace.PrivateStudioSpace
+
+    val activeSurfaceTone: StudioSurfaceTone
+        get() = activePrivateStudio?.tone ?: StudioSurfaceTone.LIMESTONE
+
+    val allToolsUnlockedInCurrentSpace: Boolean
+        get() = isInPrivateStudio
+
+    val isCurrentSpaceReadOnly: Boolean
+        get() {
+            if (wallGazerMode) return true
+            val studio = activePrivateStudio ?: return false
+            val uid = profile.userId
+            return !studio.canDraw(uid)
+        }
+
+    val activeBookmarks: List<SavedCorner>
+        get() = if (isInPrivateStudio) studioBookmarks else savedCorners
+
+    val ownedStudioCount: Int
+        get() = myStudios.count { it.ownerId == profile.userId && it.ownerId.isNotBlank() }
+
+    val remainingLeaseSlots: Int
+        get() = (profile.studioLeaseSlots.toInt() - ownedStudioCount).coerceAtLeast(0)
+
+    val canCreateNewStudio: Boolean
+        get() = staffRole.isAdmin || remainingLeaseSlots > 0
+
     val showServerQuotaBanner: Boolean
         get() = isServerQuotaExceeded && !isServerQuotaDismissed
 
@@ -128,10 +174,10 @@ data class WallUiState(
         get() = profile.remainingStrokesInBucket(currentHourBucket)
 
     val isQuotaExhausted: Boolean
-        get() = strokesRemainingThisHour <= 0
+        get() = if (isInPrivateStudio) false else strokesRemainingThisHour <= 0
 
     val canUndo: Boolean
-        get() = !wallGazerMode && undoStackIds.isNotEmpty() && !isUndoing
+        get() = !wallGazerMode && !isCurrentSpaceReadOnly && undoStackIds.isNotEmpty() && !isUndoing
 
     val currentSector: Pair<Int, Int>
         get() = WallSectorMath.sectorCoord(camera.centerX) to WallSectorMath.sectorCoord(camera.centerY)
@@ -143,7 +189,8 @@ class WallViewModel(
     val currentUserId: String,
     initialDisplayName: String,
     initialPerformanceSettings: PerformanceSettings = PerformanceSettings.Full,
-    private val strokeCacheStore: WallStrokeCacheStore? = null
+    private val strokeCacheStore: WallStrokeCacheStore? = null,
+    private val privateStudioRepository: PrivateStudioRepository? = null
 ) : ViewModel() {
 
     private data class WallSyncMeta(
@@ -158,12 +205,18 @@ class WallViewModel(
 
     private val manualWallStrokes = MutableStateFlow<List<WallStroke>>(emptyList())
     private val wallSyncMetaFlow = MutableStateFlow(WallSyncMeta())
+    private val studioStrokesFlow = MutableStateFlow<List<WallStroke>>(emptyList())
+    private val studioSyncMetaFlow = MutableStateFlow(WallSyncMeta(loaded = true))
     private val sectorCacheFlow = MutableStateFlow<Map<String, List<WallStroke>>>(emptyMap())
     private val deletedStrokeIdsFlow = MutableStateFlow<Set<String>>(emptySet())
     private val viewportSizeFlow = MutableStateFlow(1080f to 2200f)
     private val isGlobalWallCappedFlow = MutableStateFlow(false)
     private val adminConsoleOpenFlow = MutableStateFlow(false)
     private val appInForegroundFlow = MutableStateFlow(true)
+
+    private val activeSpaceFlow = _uiState
+        .map { it.activeSpace }
+        .distinctUntilChanged()
 
     private val blockedIdsFlow = _uiState
         .map { it.profile.blockedUserIds.toSet() }
@@ -177,7 +230,7 @@ class WallViewModel(
         .map { it.performanceSettings.liveAdmiresStream }
         .distinctUntilChanged()
 
-    val wallFeedState: StateFlow<WallFeedState> = combine(
+    private val publicWallFeedFlow = combine(
         manualWallStrokes,
         wallSyncMetaFlow,
         sectorCacheFlow,
@@ -198,7 +251,9 @@ class WallViewModel(
                 focusedSectorStrokes = emptyList(),
                 deletedIds = deletedIds
             )
-            syncUndoStackWithServerStrokes(merged)
+            if (!_uiState.value.isInPrivateStudio) {
+                syncUndoStackWithServerStrokes(merged)
+            }
             val filtered = if (blockedIds.isEmpty()) {
                 merged
             } else {
@@ -210,6 +265,31 @@ class WallViewModel(
             WallFeedState.Ready(filtered)
         }
     }
+
+    private val privateStudioFeedFlow = combine(
+        studioStrokesFlow,
+        studioSyncMetaFlow,
+        deletedStrokeIdsFlow
+    ) { strokes, syncMeta, deletedIds ->
+        if (!syncMeta.loaded && strokes.isEmpty()) {
+            val err = syncMeta.errorMessage
+            if (err != null) WallFeedState.Error(err) else WallFeedState.Loading
+        } else {
+            val filtered = if (deletedIds.isEmpty()) strokes else strokes.filterNot { it.id in deletedIds }
+            if (_uiState.value.isInPrivateStudio) {
+                syncUndoStackWithServerStrokes(filtered)
+            }
+            WallFeedState.Ready(filtered)
+        }
+    }
+
+    val wallFeedState: StateFlow<WallFeedState> = activeSpaceFlow
+        .flatMapLatest { space ->
+            when (space) {
+                ActiveWallSpace.PublicWall -> publicWallFeedFlow
+                is ActiveWallSpace.PrivateStudioSpace -> privateStudioFeedFlow
+            }
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -233,12 +313,16 @@ class WallViewModel(
     private var cameraGlideJob: Job? = null
     private var staffCollectionsJob: Job? = null
     private var cacheSaveJob: Job? = null
+    private var studioCacheSaveJob: Job? = null
 
     private var wallSeedGeneratedAt: String = ""
     private var wallSeedCheckedAtMs: Long = 0L
     private var wallWatermarkMs: Long = 0L
+    private var studioWatermarkMs: Long = 0L
     private var admiresLoadedAtMs: Long = 0L
     private var admiresLoading: Boolean = false
+    private var savedPublicCamera: CameraState? = null
+    private val savedStudioCameras = HashMap<String, CameraState>()
 
     init {
         initializeArtistSession(initialDisplayName)
@@ -247,6 +331,8 @@ class WallViewModel(
         observeSavedCorners()
         observeWallAdmiresSetting()
         startCacheSeedAndDeltaWallSync()
+        observeMyPrivateStudios()
+        observeActiveStudioData()
         observeFrontierSpawnReadiness()
         observeVisibleSectorChunks()
         startQuotaClockTicker()
@@ -453,6 +539,14 @@ class WallViewModel(
                             }
                             if (role.isAdmin) {
                                 refreshArtistAlertStatus()
+                                val studioRepo = privateStudioRepository
+                                if (studioRepo != null) {
+                                    launch {
+                                        studioRepo.observeAllStudiosForAdmin().collect { studios ->
+                                            _uiState.update { it.copy(adminAllStudios = studios) }
+                                        }
+                                    }
+                                }
                             }
                         }
                     } else if (!role.canModerate) {
@@ -461,6 +555,7 @@ class WallViewModel(
                                 adminReports = emptyList(),
                                 adminArtists = emptyList(),
                                 staffMembers = emptyList(),
+                                adminAllStudios = emptyList(),
                                 artistAlertStatus = null
                             )
                         }
@@ -766,6 +861,28 @@ class WallViewModel(
                     }
                 }
             }
+            val activeStudioSpace = _uiState.value.activeSpace as? ActiveWallSpace.PrivateStudioSpace
+            if (activeStudioSpace != null) {
+                val studioRepo = privateStudioRepository
+                if (studioRepo == null) {
+                    _uiState.update { it.copy(isRefreshingWall = false) }
+                    return@launch
+                }
+                val res = studioRepo.fetchStudioStrokesDeltaOnce(
+                    studioId = activeStudioSpace.studioId,
+                    sinceMs = studioWatermarkMs
+                )
+                _uiState.update { it.copy(isRefreshingWall = false) }
+                res.onSuccess { batch ->
+                    ingestStudioDeltaBatch(activeStudioSpace.studioId, batch)
+                    if (!silent) {
+                        showNotice("Studio up to date (${studioStrokesFlow.value.size} strokes).")
+                    }
+                }.onFailure { err ->
+                    reportCloudError(err, "Could not refresh studio.", showToastIfNotQuota = !silent)
+                }
+                return@launch
+            }
             val res = repository.fetchPublicWallStrokesDeltaOnce(
                 sinceMs = wallWatermarkMs,
                 forUserId = currentUserId
@@ -793,7 +910,31 @@ class WallViewModel(
     }
 
     fun pinCurrentCorner(label: String) {
-        val cam = _uiState.value.camera
+        val state = _uiState.value
+        val cam = state.camera
+        val studioSpace = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace
+        if (studioSpace != null) {
+            if (state.isCurrentSpaceReadOnly) {
+                showNotice("Studio is read-only — bookmarking is disabled.")
+                return
+            }
+            val studioRepo = privateStudioRepository ?: return
+            viewModelScope.launch {
+                val res = studioRepo.saveStudioBookmark(
+                    studioId = studioSpace.studioId,
+                    label = label,
+                    x = cam.centerX,
+                    y = cam.centerY,
+                    zoom = cam.zoom
+                )
+                res.onSuccess {
+                    showNotice("Pinned spot in Private Studio.")
+                }.onFailure { err ->
+                    showNotice(err.localizedMessage ?: "Could not save studio spot.")
+                }
+            }
+            return
+        }
         viewModelScope.launch {
             val res = repository.addSavedCorner(
                 userId = currentUserId,
@@ -811,6 +952,17 @@ class WallViewModel(
     }
 
     fun deleteSavedCorner(bookmarkId: String) {
+        val studioSpace = _uiState.value.activeSpace as? ActiveWallSpace.PrivateStudioSpace
+        if (studioSpace != null) {
+            val studioRepo = privateStudioRepository ?: return
+            viewModelScope.launch {
+                val res = studioRepo.deleteStudioBookmark(studioSpace.studioId, bookmarkId)
+                res.onFailure { err ->
+                    showNotice(err.localizedMessage ?: "Could not remove studio spot.")
+                }
+            }
+            return
+        }
         viewModelScope.launch {
             val res = repository.deleteSavedCorner(currentUserId, bookmarkId)
             res.onFailure { err ->
@@ -980,8 +1132,9 @@ class WallViewModel(
     }
 
     fun selectTool(tool: DrawingTool) {
-        val profile = _uiState.value.profile
-        if (!tool.isUnlocked(profile.totalStrokes, profile.activeDays)) {
+        val state = _uiState.value
+        val profile = state.profile
+        if (!state.allToolsUnlockedInCurrentSpace && !tool.isUnlocked(profile.totalStrokes, profile.activeDays)) {
             showNotice("Unlock ${tool.displayName} with ${tool.unlockRequirementText()}.")
             return
         }
@@ -997,8 +1150,10 @@ class WallViewModel(
     }
 
     fun selectColor(colorArgb: Long) {
-        val profile = _uiState.value.profile
-        if (AtelierPalette.isMasterPigment(colorArgb) &&
+        val state = _uiState.value
+        val profile = state.profile
+        if (!state.allToolsUnlockedInCurrentSpace &&
+            AtelierPalette.isMasterPigment(colorArgb) &&
             !AtelierPalette.isMasterPaletteUnlocked(profile.totalStrokes, profile.activeDays)
         ) {
             showNotice("Master Pigments unlock once all 6 mediums are mastered (85 strokes or 7 active days).")
@@ -1041,7 +1196,7 @@ class WallViewModel(
             _uiState.update { it.copy(activeStencil = null) }
             return
         }
-        if (!state.profile.isStreetKitUnlocked) return
+        if (!state.allToolsUnlockedInCurrentSpace && !state.profile.isStreetKitUnlocked) return
         val existing = state.activeStencil
         val defaultRadius = (130.0 / state.camera.zoom.coerceIn(0.35f, 3.0f)).coerceIn(48.0, 320.0)
         val next = if (existing != null) {
@@ -1133,6 +1288,26 @@ class WallViewModel(
             showNotice("Connecting to PubWall studio…")
             return
         }
+        val activeStudio = state.activePrivateStudio
+        if (activeStudio != null) {
+            if (activeStudio.isGracePeriod) {
+                val days = activeStudio.graceDaysRemaining() ?: 90
+                showNotice("Studio is in its $days-day read-only grace period. You can still browse and export PNG artwork.")
+                return
+            }
+            if (!activeStudio.canDraw(currentUserId)) {
+                showNotice("You're visiting \"${activeStudio.name}\" in read-only mode.")
+                return
+            }
+            hasUserMovedCamera = true
+            _uiState.update {
+                it.copy(
+                    activeDraftPoints = listOf(worldPoint),
+                    activeDraftSeed = Random.nextLong(1L, 999_999_999L)
+                )
+            }
+            return
+        }
         if (!state.profile.guidelinesAccepted) {
             showNotice("Please accept the PubWall Community Guidelines before drawing.")
             return
@@ -1179,6 +1354,40 @@ class WallViewModel(
         // Clear local draft immediately on start of commit; snapshot listener renders it instantly via local cache
         _uiState.update { it.copy(activeDraftPoints = emptyList(), isSyncingStroke = true) }
 
+        val studioSpace = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace
+        if (studioSpace != null) {
+            val studioRepo = privateStudioRepository
+            if (studioRepo == null) {
+                _uiState.update { it.copy(isSyncingStroke = false) }
+                return
+            }
+            viewModelScope.launch {
+                val res = studioRepo.commitPrivateStroke(
+                    studioId = studioSpace.studioId,
+                    userId = currentUserId,
+                    authorName = state.profile.artistName,
+                    tool = state.selectedTool,
+                    colorArgb = state.selectedColorArgb,
+                    strokeWidth = state.strokeWidth,
+                    opacity = state.strokeOpacity,
+                    blendMode = state.selectedBlendMode,
+                    stencil = state.activeStencil,
+                    points = draft,
+                    seed = seed
+                )
+                _uiState.update { it.copy(isSyncingStroke = false) }
+                res.onSuccess { committed ->
+                    ingestStudioDeltaBatch(
+                        studioId = studioSpace.studioId,
+                        batch = WallStrokeDeltaBatch(addedOrModified = listOf(committed))
+                    )
+                }.onFailure { err ->
+                    reportCloudError(err, "Stroke could not be saved to your Private Studio.")
+                }
+            }
+            return
+        }
+
         val previouslyUnlocked = state.profile.unlockedTools().toSet()
         viewModelScope.launch {
             val result = repository.commitStroke(
@@ -1220,7 +1429,7 @@ class WallViewModel(
 
     fun undoLastStroke() {
         val state = _uiState.value
-        if (state.wallGazerMode) return
+        if (state.wallGazerMode || state.isCurrentSpaceReadOnly) return
         val targetStrokeId = state.undoStackIds.lastOrNull() ?: return
         if (state.isUndoing) return
 
@@ -1230,6 +1439,29 @@ class WallViewModel(
                 undoStackIds = it.undoStackIds.dropLast(1)
             )
         }
+
+        val studioSpace = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace
+        if (studioSpace != null) {
+            val studioRepo = privateStudioRepository
+            if (studioRepo == null) {
+                _uiState.update { it.copy(isUndoing = false) }
+                return
+            }
+            viewModelScope.launch {
+                val res = studioRepo.deletePrivateStroke(studioSpace.studioId, targetStrokeId)
+                _uiState.update { it.copy(isUndoing = false) }
+                res.onSuccess {
+                    deletedStrokeIdsFlow.update { it + targetStrokeId }
+                    studioStrokesFlow.update { list -> list.filterNot { it.id == targetStrokeId } }
+                    schedulePersistStudioCache(studioSpace.studioId)
+                    showNotice("Undid last studio stroke.")
+                }.onFailure { err ->
+                    showNotice(err.localizedMessage ?: "Unable to undo studio stroke.")
+                }
+            }
+            return
+        }
+
         viewModelScope.launch {
             val result = repository.undoStroke(
                 userId = currentUserId,
@@ -1596,6 +1828,29 @@ class WallViewModel(
     fun deleteSelectedStrokes(strokeIds: List<String>) {
         val unique = strokeIds.filter { it.isNotBlank() }.distinct()
         if (unique.isEmpty() || _uiState.value.isPerformingModAction) return
+        val studioSpace = _uiState.value.activeSpace as? ActiveWallSpace.PrivateStudioSpace
+        if (studioSpace != null) {
+            if (_uiState.value.isCurrentSpaceReadOnly) {
+                showNotice("Studio is read-only — deleting strokes is disabled.")
+                return
+            }
+            val studioRepo = privateStudioRepository ?: return
+            _uiState.update { it.copy(isPerformingModAction = true) }
+            viewModelScope.launch {
+                val res = studioRepo.deletePrivateStrokesByIds(studioSpace.studioId, unique)
+                _uiState.update { it.copy(isPerformingModAction = false) }
+                res.onSuccess { deleted ->
+                    val deletedSet = deleted.toSet()
+                    deletedStrokeIdsFlow.update { it + deletedSet }
+                    studioStrokesFlow.update { list -> list.filterNot { it.id in deletedSet } }
+                    schedulePersistStudioCache(studioSpace.studioId)
+                    showNotice("Deleted ${deleted.size} studio stroke${if (deleted.size == 1) "" else "s"}.")
+                }.onFailure { err ->
+                    showNotice(err.localizedMessage ?: "Unable to delete selected studio strokes.")
+                }
+            }
+            return
+        }
         _uiState.update { it.copy(isPerformingModAction = true) }
         viewModelScope.launch {
             val res = repository.deleteStrokesByIds(unique)
@@ -1606,9 +1861,8 @@ class WallViewModel(
                 sectorCacheFlow.update { cache ->
                     cache.mapValues { (_, list) -> list.filterNot { it.id in deletedSet } }
                 }
-                if (!_uiState.value.performanceSettings.liveWallStream) {
-                    manualWallStrokes.update { list -> list.filterNot { it.id in deletedSet } }
-                }
+                manualWallStrokes.update { list -> list.filterNot { it.id in deletedSet } }
+                schedulePersistStrokeCache()
                 showNotice("Deleted ${deleted.size} selected stroke${if (deleted.size == 1) "" else "s"}.")
             }.onFailure { err ->
                 showNotice(err.localizedMessage ?: "Unable to delete selected strokes.")
@@ -1786,8 +2040,381 @@ class WallViewModel(
         }
     }
 
+    // ── Private Studios Lifecycle, Invites, Surface & Admin Leases ──────────
+
+    private fun observeMyPrivateStudios() {
+        val studioRepo = privateStudioRepository ?: return
+        viewModelScope.launch {
+            appInForegroundFlow.flatMapLatest { inForeground ->
+                if (inForeground) studioRepo.observeMyStudios(currentUserId) else emptyFlow()
+            }.collect { studios ->
+                _uiState.update { state ->
+                    val currentSpace = state.activeSpace
+                    val stillMember = when (currentSpace) {
+                        ActiveWallSpace.PublicWall -> true
+                        is ActiveWallSpace.PrivateStudioSpace ->
+                            studios.any { it.id == currentSpace.studioId }
+                    }
+                    state.copy(
+                        myStudios = studios,
+                        activeSpace = if (stillMember) currentSpace else ActiveWallSpace.PublicWall
+                    )
+                }
+            }
+        }
+    }
+
+    private fun observeActiveStudioData() {
+        val studioRepo = privateStudioRepository ?: return
+        viewModelScope.launch {
+            combine(activeSpaceFlow, appInForegroundFlow, liveWallStreamFlow) { space, fg, live ->
+                Triple(space, fg, live)
+            }.distinctUntilChanged().collectLatest { (space, inForeground, liveEnabled) ->
+                val studioSpace = space as? ActiveWallSpace.PrivateStudioSpace
+                if (studioSpace == null || !inForeground) {
+                    if (studioSpace == null) {
+                        _uiState.update { it.copy(studioBookmarks = emptyList()) }
+                    }
+                    return@collectLatest
+                }
+                val studioId = studioSpace.studioId
+                // 1. Hydrate studio strokes instantaneously from on-device cache (0 Firestore reads)
+                studioStrokesFlow.value = emptyList()
+                studioWatermarkMs = 0L
+                studioSyncMetaFlow.value = WallSyncMeta(loaded = false, errorMessage = null)
+                val cached = strokeCacheStore?.loadStudioCache(studioId)
+                if (cached != null) {
+                    studioStrokesFlow.value = cached.strokes
+                    studioWatermarkMs = cached.watermarkMs
+                    studioSyncMetaFlow.value = WallSyncMeta(loaded = true, errorMessage = null)
+                }
+
+                // 2. Observe studio bookmarks + delta-only strokes in parallel
+                coroutineScope {
+                    launch {
+                        studioRepo.observeStudioBookmarks(studioId).collect { bms ->
+                            _uiState.update { it.copy(studioBookmarks = bms) }
+                        }
+                    }
+                    launch {
+                        if (liveEnabled) {
+                            studioRepo.observeStudioStrokesDelta(
+                                studioId = studioId,
+                                sinceMs = studioWatermarkMs
+                            ).catch { err ->
+                                val firestoreError = generateSequence(err) { it.cause }
+                                    .filterIsInstance<FirebaseFirestoreException>()
+                                    .firstOrNull()
+                                if (firestoreError == null && err is CancellationException) throw err
+                                reportCloudError(firestoreError ?: err, "Could not load studio artwork.")
+                                studioSyncMetaFlow.value = WallSyncMeta(
+                                    loaded = studioStrokesFlow.value.isNotEmpty(),
+                                    errorMessage = (firestoreError ?: err).localizedMessage ?: "Studio sync error."
+                                )
+                            }.collect { batch ->
+                                ingestStudioDeltaBatch(studioId, batch)
+                            }
+                        } else {
+                            val res = studioRepo.fetchStudioStrokesDeltaOnce(
+                                studioId = studioId,
+                                sinceMs = studioWatermarkMs
+                            )
+                            res.onSuccess { batch ->
+                                ingestStudioDeltaBatch(studioId, batch)
+                            }.onFailure { err ->
+                                reportCloudError(err, "Could not load studio artwork.")
+                                studioSyncMetaFlow.value = WallSyncMeta(
+                                    loaded = studioStrokesFlow.value.isNotEmpty(),
+                                    errorMessage = err.localizedMessage ?: "Studio sync error."
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun ingestStudioDeltaBatch(studioId: String, batch: WallStrokeDeltaBatch) {
+        val current = studioStrokesFlow.value
+        val merged = if (batch.isBootstrap) {
+            WallStrokeCacheStore.mergeDelta(
+                existing = emptyList(),
+                addedOrModified = batch.addedOrModified,
+                removedIds = batch.removedIds
+            )
+        } else {
+            WallStrokeCacheStore.mergeDelta(
+                existing = current,
+                addedOrModified = batch.addedOrModified,
+                removedIds = batch.removedIds
+            )
+        }
+        studioStrokesFlow.value = merged
+        studioWatermarkMs = WallStrokeCacheStore.computeWatermarkMs(merged, studioWatermarkMs)
+        studioSyncMetaFlow.value = WallSyncMeta(loaded = true, errorMessage = null)
+        schedulePersistStudioCache(studioId)
+    }
+
+    private fun schedulePersistStudioCache(studioId: String) {
+        val store = strokeCacheStore ?: return
+        studioCacheSaveJob?.cancel()
+        studioCacheSaveJob = viewModelScope.launch {
+            delay(1_200L)
+            store.saveStudioCache(
+                studioId = studioId,
+                watermarkMs = studioWatermarkMs,
+                strokes = studioStrokesFlow.value
+            )
+        }
+    }
+
+    fun enterPublicWall() {
+        val state = _uiState.value
+        val prevStudio = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace ?: return
+        savedStudioCameras[prevStudio.studioId] = state.camera
+        cancelCameraGlide()
+        val restoreCam = savedPublicCamera ?: CameraState(
+            centerX = state.profile.lastViewportX.toFloat(),
+            centerY = state.profile.lastViewportY.toFloat(),
+            zoom = state.profile.lastViewportZoom.toFloat().coerceIn(MIN_ZOOM, MAX_ZOOM)
+        )
+        // Ensure equipped tool & pigment are unlocked on the Public Wall
+        val safeTool = if (state.selectedTool.isUnlocked(state.profile.totalStrokes, state.profile.activeDays)) {
+            state.selectedTool
+        } else {
+            DrawingTool.GRAPHITE_PENCIL
+        }
+        val safeColor = if (AtelierPalette.isMasterPigment(state.selectedColorArgb) &&
+            !AtelierPalette.isMasterPaletteUnlocked(state.profile.totalStrokes, state.profile.activeDays)
+        ) {
+            AtelierPalette.defaultColorArgb
+        } else {
+            state.selectedColorArgb
+        }
+        val safeStencil = if (state.profile.isStreetKitUnlocked) state.activeStencil else null
+        _uiState.update {
+            it.copy(
+                activeSpace = ActiveWallSpace.PublicWall,
+                camera = restoreCam,
+                selectedTool = safeTool,
+                strokeWidth = safeTool.defaultWidth,
+                strokeOpacity = safeTool.defaultOpacity,
+                selectedColorArgb = safeColor,
+                activeStencil = safeStencil,
+                activeDraftPoints = emptyList()
+            )
+        }
+        showNotice("Returned to the Public Wall.")
+    }
+
+    fun enterPrivateStudio(studioId: String) {
+        if (studioId.isBlank()) return
+        val state = _uiState.value
+        val target = state.myStudios.firstOrNull { it.id == studioId } ?: return
+        if (state.activeSpace is ActiveWallSpace.PublicWall) {
+            savedPublicCamera = state.camera
+        } else if (state.activeSpace is ActiveWallSpace.PrivateStudioSpace) {
+            savedStudioCameras[state.activeSpace.studioId] = state.camera
+        }
+        cancelCameraGlide()
+        val restoreCam = savedStudioCameras[studioId] ?: CameraState(0f, 0f, 1f)
+        _uiState.update {
+            it.copy(
+                activeSpace = ActiveWallSpace.PrivateStudioSpace(studioId),
+                camera = restoreCam,
+                activeDraftPoints = emptyList()
+            )
+        }
+        val modeNote = when {
+            target.isGracePeriod -> "Entered \"${target.name}\" (90-day read-only grace)."
+            !target.canDraw(currentUserId) -> "Visiting \"${target.name}\" (read-only)."
+            else -> "Entered \"${target.name}\" · All mediums unlocked."
+        }
+        showNotice(modeNote)
+    }
+
+    fun createPrivateStudio(name: String, surfaceTone: StudioSurfaceTone, onCreated: (PrivateStudio) -> Unit = {}) {
+        val studioRepo = privateStudioRepository ?: return
+        val state = _uiState.value
+        if (!state.canCreateNewStudio) {
+            showNotice("No available studio lease slots. Request a Private Studio lease to open your space.")
+            return
+        }
+        if (state.isStudioActionBusy) return
+        _uiState.update { it.copy(isStudioActionBusy = true) }
+        viewModelScope.launch {
+            val res = studioRepo.createPrivateStudio(
+                userId = currentUserId,
+                ownerName = state.profile.artistName,
+                name = name,
+                surfaceTone = surfaceTone
+            )
+            _uiState.update { it.copy(isStudioActionBusy = false) }
+            res.onSuccess { created ->
+                _uiState.update { cur ->
+                    val nextStudios = if (cur.myStudios.any { it.id == created.id }) cur.myStudios else listOf(created) + cur.myStudios
+                    cur.copy(myStudios = nextStudios)
+                }
+                enterPrivateStudio(created.id)
+                onCreated(created)
+            }.onFailure { err ->
+                reportCloudError(err, "Could not create Private Studio.")
+            }
+        }
+    }
+
+    fun updateActiveStudioSettings(
+        studio: PrivateStudio,
+        newName: String,
+        newSurfaceTone: StudioSurfaceTone,
+        inviteEnabled: Boolean,
+        inviteDefaultRole: StudioRole,
+        regenerateCode: Boolean = false
+    ) {
+        val studioRepo = privateStudioRepository ?: return
+        if (_uiState.value.isStudioActionBusy) return
+        _uiState.update { it.copy(isStudioActionBusy = true) }
+        viewModelScope.launch {
+            val res = studioRepo.updateStudioSettings(
+                studio = studio,
+                newName = newName,
+                newSurfaceTone = newSurfaceTone,
+                inviteEnabled = inviteEnabled,
+                inviteDefaultRole = inviteDefaultRole,
+                regenerateCode = regenerateCode
+            )
+            _uiState.update { it.copy(isStudioActionBusy = false) }
+            res.onSuccess { updated ->
+                showNotice(
+                    if (regenerateCode) "Generated fresh invite code: ${updated.inviteCode}"
+                    else "Saved studio settings for \"${updated.name}\"."
+                )
+            }.onFailure { err ->
+                reportCloudError(err, "Could not update studio settings.")
+            }
+        }
+    }
+
+    fun joinStudioByInviteCode(rawCode: String, onJoined: (PrivateStudio) -> Unit = {}) {
+        val studioRepo = privateStudioRepository ?: return
+        if (_uiState.value.isStudioActionBusy) return
+        _uiState.update { it.copy(isStudioActionBusy = true) }
+        viewModelScope.launch {
+            val res = studioRepo.joinStudioByInviteCode(
+                userId = currentUserId,
+                artistName = _uiState.value.profile.artistName,
+                rawCode = rawCode
+            )
+            _uiState.update { it.copy(isStudioActionBusy = false) }
+            res.onSuccess { joined ->
+                _uiState.update { cur ->
+                    val nextStudios = if (cur.myStudios.any { it.id == joined.id }) cur.myStudios else cur.myStudios + joined
+                    cur.copy(myStudios = nextStudios)
+                }
+                enterPrivateStudio(joined.id)
+                onJoined(joined)
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Could not join studio with that code.")
+            }
+        }
+    }
+
+    fun updateStudioMemberRole(studio: PrivateStudio, targetUserId: String, newRole: StudioRole) {
+        val studioRepo = privateStudioRepository ?: return
+        viewModelScope.launch {
+            val res = studioRepo.updateMemberRole(studio, targetUserId, newRole)
+            res.onSuccess {
+                val memberName = studio.memberNames[targetUserId] ?: "Member"
+                showNotice("$memberName is now a ${newRole.label}.")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Could not update member role.")
+            }
+        }
+    }
+
+    fun removeStudioMember(studio: PrivateStudio, targetUserId: String) {
+        val studioRepo = privateStudioRepository ?: return
+        viewModelScope.launch {
+            val res = studioRepo.removeMember(studio, targetUserId)
+            res.onSuccess {
+                val memberName = studio.memberNames[targetUserId] ?: "Member"
+                showNotice("Removed $memberName from \"${studio.name}\".")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Could not remove member.")
+            }
+        }
+    }
+
+    fun leaveStudio(studio: PrivateStudio) {
+        val studioRepo = privateStudioRepository ?: return
+        viewModelScope.launch {
+            val res = studioRepo.leaveStudio(studio, currentUserId)
+            res.onSuccess {
+                if ((_uiState.value.activeSpace as? ActiveWallSpace.PrivateStudioSpace)?.studioId == studio.id) {
+                    enterPublicWall()
+                }
+                showNotice("Left \"${studio.name}\".")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Could not leave studio.")
+            }
+        }
+    }
+
+    fun deleteStudio(studio: PrivateStudio) {
+        val studioRepo = privateStudioRepository ?: return
+        if (_uiState.value.isStudioActionBusy) return
+        _uiState.update { it.copy(isStudioActionBusy = true) }
+        viewModelScope.launch {
+            val res = studioRepo.deleteStudio(studio)
+            _uiState.update { it.copy(isStudioActionBusy = false) }
+            res.onSuccess {
+                if ((_uiState.value.activeSpace as? ActiveWallSpace.PrivateStudioSpace)?.studioId == studio.id) {
+                    enterPublicWall()
+                }
+                showNotice("Deleted Private Studio \"${studio.name}\".")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Could not delete studio.")
+            }
+        }
+    }
+
+    fun adminSetUserLeaseSlots(targetUserId: String, newSlots: Long, artistName: String) {
+        if (!_uiState.value.staffRole.isAdmin || targetUserId.isBlank()) return
+        val studioRepo = privateStudioRepository ?: return
+        val clamped = newSlots.coerceIn(0L, MAX_STUDIO_LEASE_SLOTS.toLong())
+        val displayName = WallRepository.sanitizeArtistName(artistName)
+        viewModelScope.launch {
+            val res = studioRepo.adminUpdateUserLeaseSlots(targetUserId, clamped)
+            res.onSuccess {
+                showNotice("$displayName studio lease slots set to $clamped.")
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Unable to update studio lease slots.")
+            }
+        }
+    }
+
+    fun adminSetStudioLeaseStatus(studio: PrivateStudio, status: StudioLeaseStatus) {
+        if (!_uiState.value.staffRole.isAdmin || studio.id.isBlank()) return
+        val studioRepo = privateStudioRepository ?: return
+        viewModelScope.launch {
+            val res = studioRepo.adminSetStudioLeaseStatus(studio.id, status, graceDays = 90)
+            res.onSuccess {
+                val msg = if (status == StudioLeaseStatus.GRACE) {
+                    "\"${studio.name}\" placed in 90-day read-only grace period."
+                } else {
+                    "\"${studio.name}\" lease reactivated."
+                }
+                showNotice(msg)
+            }.onFailure { err ->
+                showNotice(err.localizedMessage ?: "Unable to update studio lease status.")
+            }
+        }
+    }
+
     private fun scheduleViewportAndPreferenceSync() {
-        if (!_uiState.value.profileLoaded) return
+        val state = _uiState.value
+        if (!state.profileLoaded || state.isInPrivateStudio) return
         hasPendingViewportSync = true
         viewportSyncJob?.cancel()
         viewportSyncJob = viewModelScope.launch {
@@ -1797,7 +2424,8 @@ class WallViewModel(
     }
 
     private fun flushPendingViewportAndPreferenceSync() {
-        if (!hasPendingViewportSync || !_uiState.value.profileLoaded) return
+        val state = _uiState.value
+        if (!hasPendingViewportSync || !state.profileLoaded || state.isInPrivateStudio) return
         viewportSyncJob?.cancel()
         viewportSyncJob = viewModelScope.launch {
             commitViewportAndPreferenceSyncIfNeeded()

@@ -93,9 +93,10 @@ fun PigmentCraftDrawer(
     activeDays: Long = 0L,
     onSelectTool: ((DrawingTool) -> Unit)? = null,
     activeStencil: StencilMask? = null,
-    onSelectStencilShape: ((StencilShape?) -> Unit)? = null
+    onSelectStencilShape: ((StencilShape?) -> Unit)? = null,
+    allToolsUnlocked: Boolean = false
 ) {
-    val streetKitUnlocked = DrawingTool.isStreetKitUnlocked(totalStrokes)
+    val streetKitUnlocked = allToolsUnlocked || DrawingTool.isStreetKitUnlocked(totalStrokes)
     var showingStreetTab by remember(streetKitUnlocked, selectedTool.isSecretKit) {
         mutableStateOf(streetKitUnlocked && (selectedTool.isSecretKit || activeStencil != null))
     }
@@ -205,7 +206,8 @@ fun PigmentCraftDrawer(
                     strokeOpacity = strokeOpacity,
                     totalStrokes = totalStrokes,
                     activeDays = activeDays,
-                    onSelectTool = onSelectTool
+                    onSelectTool = onSelectTool,
+                    allToolsUnlocked = allToolsUnlocked
                 )
 
                 // Stencils Row (only shown in Street Kit tab once unlocked at 1,000 strokes)

@@ -36,6 +36,7 @@ import com.example.data.StencilMask
 import com.example.data.StrokeBlendMode
 import com.example.data.StrokeHitTester
 import com.example.data.StrokePoint
+import com.example.data.StudioSurfaceTone
 import com.example.data.WallStroke
 import com.example.ui.canvas.TactileStrokeRenderer.drawActiveStencilOverlay
 import com.example.ui.canvas.TactileStrokeRenderer.drawDraftStroke
@@ -82,6 +83,7 @@ fun InfiniteWallCanvas(
     allowInspectInPan: Boolean = false,
     richSurfaceGrain: Boolean = true,
     gridStyle: WallGridStyle = WallGridStyle.SQUARE,
+    surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE,
     activeStencil: StencilMask? = null,
     onUpdateStencil: ((StencilMask) -> Unit)? = null,
     onStrokeSoundBegin: ((screenX: Float, screenY: Float, viewportWidth: Float) -> Unit)? = null,
@@ -406,8 +408,13 @@ fun InfiniteWallCanvas(
                 }
             }
     ) {
-        // 1. Infinite tactile limestone/cotton wall surface & architectural sector grid
-        drawInfiniteWallSurface(camera, richSurfaceGrain = richSurfaceGrain, gridStyle = gridStyle)
+        // 1. Infinite tactile studio wall surface & architectural sector grid
+        drawInfiniteWallSurface(
+            camera = camera,
+            richSurfaceGrain = richSurfaceGrain,
+            gridStyle = gridStyle,
+            surfaceTone = surfaceTone
+        )
 
         // Query only strokes belonging to visible spatial sectors for O(visible) scaling
         val halfW = size.width * 0.5f

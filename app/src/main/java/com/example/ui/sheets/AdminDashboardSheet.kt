@@ -54,8 +54,11 @@ import com.example.R
 import com.example.data.ArtistAlertStatus
 import com.example.data.MAX_EXTRA_HOURLY_QUOTA
 import com.example.data.MAX_STROKES_PER_HOUR
+import com.example.data.MAX_STUDIO_LEASE_SLOTS
+import com.example.data.PrivateStudio
 import com.example.data.StaffMember
 import com.example.data.StaffRole
+import com.example.data.StudioLeaseStatus
 import com.example.data.UserProfile
 import com.example.data.WallReportItem
 import com.example.data.WallRepository
@@ -101,7 +104,10 @@ fun AdminDashboardSheet(
     onAdjustUserExtraQuota: (userId: String, newExtraQuota: Long, artistName: String) -> Unit,
     onRefillUserHour: (userId: String, artistName: String) -> Unit,
     onSetUserStaffRole: (userId: String, artistName: String, role: StaffRole) -> Unit,
-    onRefreshAlertStatus: () -> Unit
+    onRefreshAlertStatus: () -> Unit,
+    privateStudios: List<PrivateStudio> = emptyList(),
+    onSetUserLeaseSlots: (userId: String, newSlots: Long, artistName: String) -> Unit = { _, _, _ -> },
+    onSetStudioLeaseStatus: (PrivateStudio, StudioLeaseStatus) -> Unit = { _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var activeTab by remember { mutableStateOf(if (reports.isNotEmpty()) AdminConsoleTab.REPORTS else AdminConsoleTab.ARTISTS) }
@@ -219,7 +225,7 @@ fun AdminDashboardSheet(
                         modifier = Modifier.weight(1f)
                     )
                     AdminTabPill(
-                        label = "Staff & Alerts",
+                        label = "Studios & Staff",
                         selected = activeTab == AdminConsoleTab.STAFF,
                         testTag = "admin_tab_staff",
                         onClick = {
@@ -495,6 +501,35 @@ fun AdminDashboardSheet(
                                                 }
                                             }
                                         }
+                                        val leaseSlots = artist.studioLeaseSlots.coerceIn(0L, MAX_STUDIO_LEASE_SLOTS.toLong())
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            RoleChip(
+                                                text = "STUDIOS: $leaseSlots",
+                                                container = if (leaseSlots > 0L) SageContainer else LimestonePaperLight,
+                                                content = if (leaseSlots > 0L) OnSageContainer else EspressoInk
+                                            )
+                                            if (leaseSlots > 0L) {
+                                                QuotaStepButton(
+                                                    label = "-1 Lease",
+                                                    testTag = "admin_lease_minus_$uid",
+                                                    onClick = { onSetUserLeaseSlots(uid, leaseSlots - 1L, artist.artistName) }
+                                                )
+                                            }
+                                            QuotaStepButton(
+                                                label = "+1 Lease",
+                                                testTag = "admin_lease_plus1_$uid",
+                                                onClick = { onSetUserLeaseSlots(uid, leaseSlots + 1L, artist.artistName) }
+                                            )
+                                            QuotaStepButton(
+                                                label = "+3 Leases",
+                                                testTag = "admin_lease_plus3_$uid",
+                                                onClick = { onSetUserLeaseSlots(uid, leaseSlots + 3L, artist.artistName) }
+                                            )
+                                        }
                                     }
 
                                     HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.65f))
@@ -574,6 +609,82 @@ fun AdminDashboardSheet(
                 }
 
                 AdminConsoleTab.STAFF -> {
+                    if (staffRole.isAdmin) {
+                        item {
+                            Text(
+                                text = "Private Studios (${privateStudios.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = EspressoInk
+                            )
+                        }
+                        if (privateStudios.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "No Private Studios created yet. Grant lease slots in the Quotas tab or open one from the Space Switcher.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            items(privateStudios, key = { "admin_studio_${it.id}" }) { studio ->
+                                Surface(
+                                    color = LimestoneCanvas,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (studio.isGracePeriod) TerracottaPrimary.copy(alpha = 0.55f) else LimestoneBorder
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("admin_private_studio_${studio.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = studio.name,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = EspressoInk
+                                                )
+                                                RoleChip(
+                                                    text = if (studio.isGracePeriod) "90D GRACE" else "ACTIVE",
+                                                    container = if (studio.isGracePeriod) TerracottaContainer else SageContainer,
+                                                    content = if (studio.isGracePeriod) EspressoInk else OnSageContainer
+                                                )
+                                            }
+                                            Text(
+                                                text = "Owner: ${studio.ownerName} · ${studio.memberIds.size} member(s) · ${studio.tone.displayName}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                val next = if (studio.isGracePeriod) StudioLeaseStatus.ACTIVE else StudioLeaseStatus.GRACE
+                                                onSetStudioLeaseStatus(studio, next)
+                                            },
+                                            modifier = Modifier.testTag("admin_toggle_lease_${studio.id}")
+                                        ) {
+                                            Text(
+                                                text = if (studio.isGracePeriod) "Reactivate" else "Start Grace",
+                                                color = if (studio.isGracePeriod) SageSync else TerracottaPrimary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item { HorizontalDivider(color = LimestoneBorder) }
+                    }
                     item {
                         Text(
                             text = "Staff Roster",

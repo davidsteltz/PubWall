@@ -327,7 +327,8 @@ fun ToolTextureGrid(
     totalStrokes: Long,
     activeDays: Long,
     onSelectTool: (DrawingTool) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    allToolsUnlocked: Boolean = false
 ) {
     val rows = tools.chunked(3)
     Column(
@@ -341,7 +342,7 @@ fun ToolTextureGrid(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 rowTools.forEach { tool ->
-                    val unlocked = tool.isUnlocked(totalStrokes, activeDays)
+                    val unlocked = allToolsUnlocked || tool.isUnlocked(totalStrokes, activeDays)
                     val isSelected = selectedTool == tool
                     ToolTextureTile(
                         tool = tool,

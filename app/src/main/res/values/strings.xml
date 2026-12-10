@@ -266,6 +266,30 @@
     <string name="perf_studio_sound_title">Studio Sound (Stereo ASMR)</string>
     <string name="perf_studio_sound_desc">Velocity-sensitive binaural brush, charcoal, stone &amp; spray textures with headphones panning.</string>
     <string name="perf_studio_sound_volume">Sound Volume · %1$d%%</string>
+
+    <!-- Private Studios -->
+    <string name="private_studios_eyebrow">PUBWALL · PRIVATE STUDIOS</string>
+    <string name="private_studios_headline">A little space of your own.</string>
+    <string name="private_studios_body">Every artist deserves a studio. Somewhere to experiment, make mistakes, discover new ideas, and create without an audience.</string>
+    <string name="private_studios_subline">Your art. Your space. Wherever you are.</string>
+    <string name="private_studios_footer">The public wall is for everyone. The studio is for you.</string>
+    <string name="private_studios_sustainability_note">All mediums, pigments &amp; stencils unlocked · Unlimited ink · Private studio leases help keep the public wall free for everyone.</string>
+    <string name="space_public_wall">Public Wall</string>
+    <string name="space_switcher_desc">Switch between the Public Wall and Private Studios</string>
+    <string name="private_studios_create_title">Open a Private Studio</string>
+    <string name="private_studios_name_hint">Studio name (e.g. Sunlit Loft)</string>
+    <string name="private_studios_surface_label">Wall Surface</string>
+    <string name="private_studios_create_action">Create Studio</string>
+    <string name="private_studios_join_title">Join with an Invite Code</string>
+    <string name="private_studios_join_hint">8-character invite code</string>
+    <string name="private_studios_join_action">Join</string>
+    <string name="private_studios_request_lease_title">Private Studio Leases</string>
+    <string name="private_studios_request_lease_body">Each lease opens one infinite private wall with every brush, spray can, stencil, and pigment unlocked — plus invite-only collaborators and custom surfaces. Leases sustain the free public wall.</string>
+    <string name="private_studios_request_lease_action">Request Early-Access Lease</string>
+    <string name="private_studios_grace_banner">90-Day Read-Only Grace (%1$d days left) · Export your artwork anytime.</string>
+    <string name="private_studios_visitor_banner">Visiting %1$s · Read-only access</string>
+    <string name="private_studios_export_png">Export PNG</string>
+    <string name="private_studios_unlimited_ink">∞ Ink</string>
 </resources>
 
 

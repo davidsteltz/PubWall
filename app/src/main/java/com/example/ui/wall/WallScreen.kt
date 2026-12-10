@@ -85,6 +85,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -101,6 +102,7 @@ import com.example.DeepLinkSpot
 import com.example.R
 import com.example.audio.StudioSoundEngine
 import com.example.data.PerformanceSettings
+import com.example.data.PrivateStudioRepository
 import com.example.data.WallStroke
 import com.example.auth.deleteCurrentAuthAccount
 import com.example.auth.signOutUser
@@ -141,6 +143,7 @@ import com.example.ui.sheets.ConfirmBlockArtistDialog
 import com.example.ui.sheets.ConfirmModDeleteStrokeDialog
 import com.example.ui.sheets.DeleteAccountConfirmDialog
 import com.example.ui.sheets.PrivacyPolicySheet
+import com.example.ui.sheets.PrivateStudiosSheet
 import com.example.ui.sheets.ReportArtworkDialog
 import com.example.ui.sheets.WallArchiveSheet
 import com.example.ui.sheets.WallAtlasSheet
@@ -160,6 +163,8 @@ import com.example.viewmodel.InteractionMode
 import com.example.viewmodel.WallFeedState
 import com.example.viewmodel.WallUiState
 import com.example.viewmodel.WallViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -174,6 +179,8 @@ fun WallScreen(
     onUpdatePerformanceSettings: (PerformanceSettings) -> Unit = {},
     deepLinkSpot: DeepLinkSpot? = null,
     onConsumeDeepLinkSpot: (DeepLinkSpot) -> Unit = {},
+    incomingStudioInviteCode: String? = null,
+    onConsumeStudioInviteCode: () -> Unit = {},
     pendingTrialStrokes: List<PendingTrialStroke> = emptyList(),
     onTrialStrokesConsumed: (publishedLocalIds: List<String>) -> Unit = {},
     onSignedOut: () -> Unit
@@ -196,7 +203,8 @@ fun WallScreen(
                     currentUserId = currentUserId,
                     initialDisplayName = initialDisplayName,
                     initialPerformanceSettings = performanceSettings,
-                    strokeCacheStore = WallStrokeCacheStore(app)
+                    strokeCacheStore = WallStrokeCacheStore(app),
+                    privateStudioRepository = PrivateStudioRepository(db, Firebase.auth)
                 )
             }
         }
@@ -268,6 +276,16 @@ fun WallScreen(
     }
 
     var showStudioSheet by remember { mutableStateOf(false) }
+    var showPrivateStudiosSheet by remember { mutableStateOf(false) }
+    var prefillInviteCode by remember { mutableStateOf("") }
+    LaunchedEffect(incomingStudioInviteCode) {
+        val code = incomingStudioInviteCode
+        if (!code.isNullOrBlank()) {
+            prefillInviteCode = code
+            showPrivateStudiosSheet = true
+            onConsumeStudioInviteCode()
+        }
+    }
     var showAtlasSheet by remember { mutableStateOf(false) }
     var showArchiveSheet by remember { mutableStateOf(false) }
     var showSafetySheet by remember { mutableStateOf(false) }
@@ -396,7 +414,7 @@ fun WallScreen(
             ?: emptySet()
     }
     var spaceReturnMode by remember { mutableStateOf<InteractionMode?>(null) }
-    val anyOverlayOpen = showStudioSheet || showAtlasSheet || showSafetySheet || showArchiveSheet ||
+    val anyOverlayOpen = showStudioSheet || showPrivateStudiosSheet || showAtlasSheet || showSafetySheet || showArchiveSheet ||
         showAdminSheet || showGuidelinesViewer || showPrivacyPolicySheet ||
         showDeleteAccountDialog || directReportTarget != null || directBlockTarget != null ||
         pendingDeleteArea != null || !uiState.profile.guidelinesAccepted
@@ -524,6 +542,7 @@ fun WallScreen(
             allowInspectInPan = uiState.wallGazerMode,
             richSurfaceGrain = uiState.performanceSettings.richSurfaceGrain,
             gridStyle = gridStyle,
+            surfaceTone = uiState.activeSurfaceTone,
             activeStencil = if (uiState.wallGazerMode) null else uiState.activeStencil,
             onUpdateStencil = { viewModel.updateActiveStencil(it) },
             onInspectTap = { worldPoint ->
@@ -648,8 +667,9 @@ fun WallScreen(
 
         // Subtle first-stroke onboarding whisper when wall is empty
         if (feedState is WallFeedState.Ready && strokes.isEmpty() && uiState.activeDraftPoints.isEmpty()) {
+            val activeStudio = uiState.activePrivateStudio
             Surface(
-                color = LimestonePaperLight.copy(alpha = 0.88f),
+                color = LimestonePaperLight.copy(alpha = 0.9f),
                 shape = RoundedCornerShape(18.dp),
                 border = BorderStroke(1.dp, LimestoneBorder),
                 modifier = Modifier
@@ -662,12 +682,16 @@ fun WallScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "Blank Limestone Wall",
+                        text = activeStudio?.name ?: "Blank Limestone Wall",
                         style = MaterialTheme.typography.titleLarge,
                         color = EspressoInk
                     )
                     Text(
-                        text = "Sketch directly with touch or mouse. Pinch or switch to Pan to explore infinitely.",
+                        text = if (activeStudio != null) {
+                            "A little space of your own. All mediums, pigments, and stencils are unlocked with unlimited ink."
+                        } else {
+                            "Sketch directly with touch or mouse. Pinch or switch to Pan to explore infinitely."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -696,12 +720,63 @@ fun WallScreen(
                     .fillMaxWidth()
                     .widthIn(max = 900.dp)
             ) {
-                // Top-Center Navigation: Manual Refresh (when paused) + Live Atlas Coordinates Pill
+                // Top-Center Navigation: Space Switcher + Manual Refresh (when paused) + Live Atlas Coordinates Pill
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val activeStudio = uiState.activePrivateStudio
+                    val tone = uiState.activeSurfaceTone
+                    Surface(
+                        color = if (activeStudio != null) CharcoalPanel.copy(alpha = 0.94f) else LimestonePaperLight.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, if (activeStudio != null) OchreGold.copy(alpha = 0.8f) else LimestoneBorder),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showPrivateStudiosSheet = true }
+                            .minimumInteractiveComponentSize()
+                            .testTag("space_switcher_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (activeStudio != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(tone.backgroundArgb))
+                                        .border(1.dp, OchreGold, CircleShape)
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = stringResource(R.string.space_switcher_desc),
+                                    tint = OchreGold,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = PubWallIcons.Easel,
+                                    contentDescription = stringResource(R.string.space_switcher_desc),
+                                    tint = TerracottaPrimary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Text(
+                                text = activeStudio?.name ?: stringResource(R.string.space_public_wall),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (activeStudio != null) LimestonePaperLight else EspressoInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = if (isWideScreen) 180.dp else 112.dp)
+                            )
+                        }
+                    }
+
                     if (!liveWallOn) {
                         Surface(
                             color = LimestonePaperLight.copy(alpha = 0.94f),
@@ -771,6 +846,66 @@ fun WallScreen(
                                 text = "S(${uiState.currentSector.first},${uiState.currentSector.second}) · $zoomPercent%",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = EspressoInk
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Private Studio 90-Day Grace or Visitor Read-Only Banner
+            val activeStudioForBanner = uiState.activePrivateStudio
+            if (activeStudioForBanner != null && (activeStudioForBanner.isGracePeriod || !activeStudioForBanner.canDraw(currentUserId))) {
+                Surface(
+                    color = CharcoalPanel.copy(alpha = 0.95f),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, if (activeStudioForBanner.isGracePeriod) OchreGold else LimestoneBorder),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .testTag("studio_readonly_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = OchreGold,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (activeStudioForBanner.isGracePeriod) {
+                                stringResource(
+                                    R.string.private_studios_grace_banner,
+                                    activeStudioForBanner.graceDaysRemaining() ?: 90
+                                )
+                            } else {
+                                stringResource(R.string.private_studios_visitor_banner, activeStudioForBanner.name)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = LimestonePaperLight,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                PostcardExporter.shareViewportPostcard(
+                                    context = context,
+                                    strokes = strokes,
+                                    camera = uiState.camera,
+                                    viewportSizePx = viewportSize,
+                                    surfaceTone = uiState.activeSurfaceTone,
+                                    studioTitle = activeStudioForBanner.name
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("studio_banner_export_png")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.private_studios_export_png),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = OchreGold
                             )
                         }
                     }
@@ -1665,10 +1800,11 @@ fun WallScreen(
                 enter = slideInVertically { it / 2 } + fadeIn(),
                 exit = slideOutVertically { it / 2 } + fadeOut()
             ) {
-                val masterPigmentsUnlocked = AtelierPalette.isMasterPaletteUnlocked(
-                    uiState.profile.totalStrokes,
-                    uiState.profile.activeDays
-                )
+                val masterPigmentsUnlocked = uiState.allToolsUnlockedInCurrentSpace ||
+                    AtelierPalette.isMasterPaletteUnlocked(
+                        uiState.profile.totalStrokes,
+                        uiState.profile.activeDays
+                    )
                 PigmentCraftDrawer(
                     selectedTool = uiState.selectedTool,
                     selectedColorArgb = uiState.selectedColorArgb,
@@ -1679,8 +1815,9 @@ fun WallScreen(
                     isWideScreen = isWideScreen,
                     totalStrokes = uiState.profile.totalStrokes,
                     activeDays = uiState.profile.activeDays,
+                    allToolsUnlocked = uiState.allToolsUnlockedInCurrentSpace,
                     onSelectTool = { tool ->
-                        val unlocked = tool.isUnlocked(
+                        val unlocked = uiState.allToolsUnlockedInCurrentSpace || tool.isUnlocked(
                             uiState.profile.totalStrokes,
                             uiState.profile.activeDays
                         )
@@ -1787,10 +1924,16 @@ fun WallScreen(
                                 )
                             }
                             Text(
-                                text = "${uiState.strokesRemainingThisHour}/${uiState.maxStrokesPerHour}",
+                                text = when {
+                                    uiState.isInPrivateStudio && uiState.isCurrentSpaceReadOnly -> "Read-Only"
+                                    uiState.isInPrivateStudio -> stringResource(R.string.private_studios_unlimited_ink)
+                                    else -> "${uiState.strokesRemainingThisHour}/${uiState.maxStrokesPerHour}"
+                                },
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = if (uiState.isQuotaExhausted) {
                                     MaterialTheme.colorScheme.onErrorContainer
+                                } else if (uiState.isInPrivateStudio) {
+                                    OchreGold
                                 } else {
                                     LimestonePaperLight
                                 }
@@ -1916,7 +2059,7 @@ fun WallScreen(
             onDismiss = { showStudioSheet = false },
             onSelectTool = { tool ->
                 viewModel.selectTool(tool)
-                if (tool.isUnlocked(uiState.profile.totalStrokes, uiState.profile.activeDays)) {
+                if (uiState.allToolsUnlockedInCurrentSpace || tool.isUnlocked(uiState.profile.totalStrokes, uiState.profile.activeDays)) {
                     if (tool.isSprayTool) soundEngine.playCanRattle() else soundEngine.playStudioTick()
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
@@ -1966,7 +2109,7 @@ fun WallScreen(
             totalWallStrokes = strokes.size,
             loadedSectorCount = uiState.loadedSectorCount,
             sectors = viewModel.computeActiveSectors(strokes),
-            savedCorners = uiState.savedCorners,
+            savedCorners = uiState.activeBookmarks,
             onDismiss = { showAtlasSheet = false },
             onJumpOrigin = { viewModel.jumpToWorldPoint(0f, 0f, 1f) },
             onCenterArtwork = { viewModel.centerOnArtwork(strokes) },
@@ -1983,7 +2126,9 @@ fun WallScreen(
                     context = context,
                     strokes = strokes,
                     camera = uiState.camera,
-                    viewportSizePx = viewportSize
+                    viewportSizePx = viewportSize,
+                    surfaceTone = uiState.activeSurfaceTone,
+                    studioTitle = uiState.activePrivateStudio?.name
                 )
             },
             onOpenArchive = { showArchiveSheet = true },
@@ -2078,6 +2223,50 @@ fun WallScreen(
             },
             onRefreshAlertStatus = {
                 viewModel.refreshArtistAlertStatus()
+            },
+            privateStudios = uiState.adminAllStudios,
+            onSetUserLeaseSlots = { uid, slots, name ->
+                viewModel.adminSetUserLeaseSlots(uid, slots, name)
+            },
+            onSetStudioLeaseStatus = { studio, status ->
+                viewModel.adminSetStudioLeaseStatus(studio, status)
+            }
+        )
+    }
+
+    if (showPrivateStudiosSheet) {
+        PrivateStudiosSheet(
+            uiState = uiState,
+            currentUserId = currentUserId,
+            initialInviteCode = prefillInviteCode,
+            onDismiss = {
+                showPrivateStudiosSheet = false
+                prefillInviteCode = ""
+            },
+            onSelectPublicWall = { viewModel.enterPublicWall() },
+            onSelectStudio = { studioId -> viewModel.enterPrivateStudio(studioId) },
+            onCreateStudio = { name, tone -> viewModel.createPrivateStudio(name, tone) },
+            onJoinByInviteCode = { code -> viewModel.joinStudioByInviteCode(code) },
+            onUpdateStudioSettings = { studio, name, tone, enabled, role, regen ->
+                viewModel.updateActiveStudioSettings(studio, name, tone, enabled, role, regen)
+            },
+            onUpdateMemberRole = { studio, uid, role ->
+                viewModel.updateStudioMemberRole(studio, uid, role)
+            },
+            onRemoveMember = { studio, uid ->
+                viewModel.removeStudioMember(studio, uid)
+            },
+            onLeaveStudio = { studio -> viewModel.leaveStudio(studio) },
+            onDeleteStudio = { studio -> viewModel.deleteStudio(studio) },
+            onExportActivePng = {
+                PostcardExporter.shareViewportPostcard(
+                    context = context,
+                    strokes = strokes,
+                    camera = uiState.camera,
+                    viewportSizePx = viewportSize,
+                    surfaceTone = uiState.activeSurfaceTone,
+                    studioTitle = uiState.activePrivateStudio?.name
+                )
             }
         )
     }

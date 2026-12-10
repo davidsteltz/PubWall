@@ -33,6 +33,7 @@ data class UserProfile(
     val lastViewportZoom: Double = 1.0,
     val blockedUserIds: List<String> = emptyList(),
     val guidelinesAccepted: Boolean = false,
+    val studioLeaseSlots: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -60,6 +61,155 @@ data class UserProfile(
 }
 
 const val MAX_EXTRA_HOURLY_QUOTA = 500
+const val MAX_STUDIO_LEASE_SLOTS = 20
+
+enum class StudioSurfaceTone(
+    val id: String,
+    val displayName: String,
+    val subtitle: String,
+    val backgroundArgb: Long,
+    val gridArgb: Long,
+    val dotArgb: Long,
+    val isDark: Boolean
+) {
+    LIMESTONE(
+        id = "limestone",
+        displayName = "Sunlit Limestone",
+        subtitle = "Warm travertine wall like the public gallery",
+        backgroundArgb = 0xFFF3EFE6L,
+        gridArgb = 0x1F5E4E3CL,
+        dotArgb = 0x2E5E4E3CL,
+        isDark = false
+    ),
+    PAPER(
+        id = "paper",
+        displayName = "Cotton Sketch Paper",
+        subtitle = "Bright cream archival rag for crisp studies",
+        backgroundArgb = 0xFFFAF7F0L,
+        gridArgb = 0x18665A4CL,
+        dotArgb = 0x24665A4CL,
+        isDark = false
+    ),
+    SLATE(
+        id = "slate",
+        displayName = "Charcoal Slate",
+        subtitle = "Deep obsidian stone where bright chalk glows",
+        backgroundArgb = 0xFF1F2226L,
+        gridArgb = 0x22EAE2D2L,
+        dotArgb = 0x2EEAE2D2L,
+        isDark = true
+    ),
+    BLUEPRINT(
+        id = "blueprint",
+        displayName = "Atelier Blueprint",
+        subtitle = "Prussian drafting blue for architectural sketches",
+        backgroundArgb = 0xFF1B324BL,
+        gridArgb = 0x2AD6E8FCL,
+        dotArgb = 0x38D6E8FCL,
+        isDark = true
+    );
+
+    companion object {
+        fun fromId(raw: String?): StudioSurfaceTone {
+            val clean = raw?.trim()?.lowercase(Locale.US)
+            return entries.firstOrNull { it.id == clean } ?: LIMESTONE
+        }
+    }
+}
+
+enum class StudioRole(val id: String, val label: String) {
+    OWNER("owner", "Owner"),
+    COLLABORATOR("collaborator", "Collaborator"),
+    VISITOR("visitor", "Visitor");
+
+    val canDrawRole: Boolean get() = this == OWNER || this == COLLABORATOR
+
+    companion object {
+        fun fromId(raw: String?): StudioRole {
+            val clean = raw?.trim()?.lowercase(Locale.US)
+            return entries.firstOrNull { it.id == clean } ?: VISITOR
+        }
+    }
+}
+
+enum class StudioLeaseStatus(val id: String, val label: String) {
+    ACTIVE("active", "Active Lease"),
+    GRACE("grace", "90-Day Read-Only Grace");
+
+    companion object {
+        fun fromId(raw: String?): StudioLeaseStatus {
+            val clean = raw?.trim()?.lowercase(Locale.US)
+            return entries.firstOrNull { it.id == clean } ?: ACTIVE
+        }
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PrivateStudio(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val ownerName: String = "Wall Artist",
+    val name: String = "My Studio",
+    val surfaceTone: String = StudioSurfaceTone.LIMESTONE.id,
+    val leaseStatus: String = StudioLeaseStatus.ACTIVE.id,
+    val graceEndsAt: Timestamp? = null,
+    val memberIds: List<String> = emptyList(),
+    val memberRoles: Map<String, String> = emptyMap(),
+    val memberNames: Map<String, String> = emptyMap(),
+    val inviteEnabled: Boolean = false,
+    val inviteCode: String = "",
+    val inviteDefaultRole: String = StudioRole.COLLABORATOR.id,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val tone: StudioSurfaceTone get() = StudioSurfaceTone.fromId(surfaceTone)
+    val lease: StudioLeaseStatus get() = StudioLeaseStatus.fromId(leaseStatus)
+    val defaultInviteRole: StudioRole
+        get() = when (StudioRole.fromId(inviteDefaultRole)) {
+            StudioRole.VISITOR -> StudioRole.VISITOR
+            else -> StudioRole.COLLABORATOR
+        }
+    val isGracePeriod: Boolean get() = lease == StudioLeaseStatus.GRACE
+
+    fun roleFor(userId: String): StudioRole {
+        if (userId.isNotBlank() && userId == ownerId) return StudioRole.OWNER
+        return StudioRole.fromId(memberRoles[userId])
+    }
+
+    fun isOwner(userId: String): Boolean = userId.isNotBlank() && userId == ownerId
+
+    fun canDraw(userId: String): Boolean {
+        if (lease != StudioLeaseStatus.ACTIVE) return false
+        return roleFor(userId).canDrawRole
+    }
+
+    fun graceDaysRemaining(nowMillis: Long = System.currentTimeMillis()): Int? {
+        if (!isGracePeriod) return null
+        val endMs = graceEndsAt?.toDate()?.time ?: return 90
+        val diff = endMs - nowMillis
+        return ((diff + 86_399_999L) / 86_400_000L).toInt().coerceIn(0, 90)
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StudioInviteInfo(
+    @DocumentId val id: String = "",
+    val studioId: String = "",
+    val studioName: String = "",
+    val ownerId: String = "",
+    val ownerName: String = "",
+    val defaultRole: String = StudioRole.COLLABORATOR.id,
+    val active: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+sealed class ActiveWallSpace {
+    data object PublicWall : ActiveWallSpace()
+    data class PrivateStudioSpace(val studioId: String) : ActiveWallSpace()
+}
 
 enum class StaffRole(val id: String, val label: String) {
     NONE("none", "Artist"),

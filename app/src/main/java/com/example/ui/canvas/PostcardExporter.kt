@@ -18,6 +18,7 @@ import android.graphics.Typeface
 import androidx.compose.ui.unit.IntSize
 import androidx.core.content.FileProvider
 import com.example.data.StrokeBlendMode
+import com.example.data.StudioSurfaceTone
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
 import com.example.viewmodel.CameraState
@@ -69,12 +70,15 @@ object PostcardExporter {
         context: Context,
         strokes: List<WallStroke>,
         camera: CameraState,
-        viewportSizePx: IntSize
+        viewportSizePx: IntSize,
+        surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE,
+        studioTitle: String? = null
     ): Boolean {
         return try {
-            val bitmap = renderPostcardBitmap(strokes, camera, viewportSizePx)
+            val bitmap = renderPostcardBitmap(strokes, camera, viewportSizePx, surfaceTone, studioTitle)
             val dir = File(context.cacheDir, "postcards").apply { mkdirs() }
-            val outFile = File(dir, "pubwall_postcard_${System.currentTimeMillis()}.png")
+            val prefix = if (studioTitle.isNullOrBlank()) "pubwall_postcard" else "pubwall_studio"
+            val outFile = File(dir, "${prefix}_${System.currentTimeMillis()}.png")
             FileOutputStream(outFile).use { stream ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 96, stream)
             }
@@ -92,16 +96,19 @@ object PostcardExporter {
             )
             val sx = WallSectorMath.sectorCoord(camera.centerX)
             val sy = WallSectorMath.sectorCoord(camera.centerY)
+            val shareText = if (studioTitle.isNullOrBlank()) {
+                "Postcard from PubWall · Sector ($sx, $sy) · ${buildSpotLink(camera)}"
+            } else {
+                "Artwork exported from $studioTitle · PubWall Private Studio"
+            }
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "image/png"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(
-                    Intent.EXTRA_TEXT,
-                    "Postcard from PubWall · Sector ($sx, $sy) · ${buildSpotLink(camera)}"
-                )
+                putExtra(Intent.EXTRA_TEXT, shareText)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val chooser = Intent.createChooser(shareIntent, "Share PubWall Postcard").apply {
+            val chooserTitle = if (studioTitle.isNullOrBlank()) "Share PubWall Postcard" else "Export Studio Artwork"
+            val chooser = Intent.createChooser(shareIntent, chooserTitle).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)
@@ -114,7 +121,9 @@ object PostcardExporter {
     private fun renderPostcardBitmap(
         strokes: List<WallStroke>,
         camera: CameraState,
-        viewportSizePx: IntSize
+        viewportSizePx: IntSize,
+        surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE,
+        studioTitle: String? = null
     ): Bitmap {
         val cardW = 1600
         val cardH = 1200
@@ -143,14 +152,20 @@ object PostcardExporter {
         canvas.clipRect(artRect)
         canvas.translate(artLeft, artTop)
 
-        // Limestone background gradient
+        // Studio wall surface radial gradient
+        val (gradCenter, gradEdge) = when (surfaceTone) {
+            StudioSurfaceTone.LIMESTONE -> Color.parseColor("#FBF8F2") to Color.parseColor("#F2ECE1")
+            StudioSurfaceTone.PAPER -> Color.parseColor("#FFFDF8") to Color.parseColor("#F6F1E6")
+            StudioSurfaceTone.SLATE -> Color.parseColor("#262A30") to Color.parseColor("#1A1D21")
+            StudioSurfaceTone.BLUEPRINT -> Color.parseColor("#213C59") to Color.parseColor("#16293E")
+        }
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
                 artW * 0.5f,
                 artH * 0.35f,
                 max(artW, artH) * 0.9f,
-                Color.parseColor("#FBF8F2"),
-                Color.parseColor("#F2ECE1"),
+                gradCenter,
+                gradEdge,
                 Shader.TileMode.CLAMP
             )
         }
@@ -249,15 +264,17 @@ object PostcardExporter {
         }
 
         val baselineY = artTop + artH + 68f
+        val placardTitle = if (studioTitle.isNullOrBlank()) "PubWall" else studioTitle.take(36)
+        val placardSub = if (studioTitle.isNullOrBlank()) "·  pubwall.art" else "·  PubWall Studio"
         canvas.drawCircle(artLeft + 10f, baselineY - 11f, 7f, accentPaint)
-        canvas.drawText("PubWall", artLeft + 30f, baselineY, titlePaint)
-        val titleW = titlePaint.measureText("PubWall")
+        canvas.drawText(placardTitle, artLeft + 30f, baselineY, titlePaint)
+        val titleW = titlePaint.measureText(placardTitle)
         val domainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#8C7F72")
             textSize = 22f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
-        canvas.drawText("·  pubwall.art", artLeft + 30f + titleW + 14f, baselineY - 2f, domainPaint)
+        canvas.drawText(placardSub, artLeft + 30f + titleW + 14f, baselineY - 2f, domainPaint)
 
         val dateLabel = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date())
         val rightText = "Sector ($sx, $sy)  ·  X ${camera.centerX.toInt()}, Y ${camera.centerY.toInt()}  ·  $dateLabel"

@@ -99,6 +99,66 @@ class WallStrokeCacheStore(context: Context) {
         }
     }
 
+    private fun studioCacheFile(studioId: String): File {
+        val safe = studioId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(64)
+        return File(appContext.filesDir, "pubwall_studio_cache_$safe.json")
+    }
+
+    suspend fun loadStudioCache(studioId: String): CachedWallSnapshot? = withContext(Dispatchers.IO) {
+        if (studioId.isBlank()) return@withContext null
+        val file = studioCacheFile(studioId)
+        if (!file.exists()) return@withContext null
+        try {
+            val raw = file.readText(Charsets.UTF_8)
+            if (raw.isBlank()) return@withContext null
+            val root = JSONObject(raw)
+            val arr = root.optJSONArray("strokes") ?: return@withContext null
+            val strokes = parseStrokeArray(arr)
+            val watermark = computeWatermarkMs(strokes, root.optLong("watermarkMs", 0L))
+            CachedWallSnapshot(
+                watermarkMs = watermark,
+                strokes = strokes
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read studio stroke cache for $studioId", e)
+            null
+        }
+    }
+
+    suspend fun saveStudioCache(
+        studioId: String,
+        watermarkMs: Long,
+        strokes: List<WallStroke>
+    ) = withContext(Dispatchers.IO) {
+        if (studioId.isBlank()) return@withContext
+        val file = studioCacheFile(studioId)
+        try {
+            val capped = if (strokes.size > MAX_CACHED_STROKES) {
+                strokes.takeLast(MAX_CACHED_STROKES)
+            } else {
+                strokes
+            }
+            val arr = JSONArray()
+            for (s in capped) {
+                arr.put(serializeStroke(s))
+            }
+            val root = JSONObject().apply {
+                put("version", 1)
+                put("savedAtMs", System.currentTimeMillis())
+                put("watermarkMs", computeWatermarkMs(capped, watermarkMs))
+                put("strokes", arr)
+            }
+            val tmpFile = File(appContext.filesDir, "${file.name}.tmp")
+            tmpFile.writeText(root.toString(), Charsets.UTF_8)
+            if (!tmpFile.renameTo(file)) {
+                file.writeText(root.toString(), Charsets.UTF_8)
+                tmpFile.delete()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to persist studio stroke cache for $studioId", e)
+        }
+    }
+
     /**
      * Downloads the static CDN wall seed if our local copy is missing or stale.
      * Gracefully returns null if offline or if `wall-seed.json` has not been published yet (404).
