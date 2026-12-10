@@ -115,7 +115,7 @@ data class ArtistAlertStatus(
     val notifiedUserIds: List<String> = emptyList(),
     val lastCheckedAt: String = "",
     val lastNotifiedArtistName: String = "",
-    val alertRecipient: String = "davidsteltz@gmail.com"
+    val alertRecipient: String = "projects@steltzdesign.com"
 )
 
 @Keep

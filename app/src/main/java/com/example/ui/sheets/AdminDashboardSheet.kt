@@ -594,7 +594,7 @@ fun AdminDashboardSheet(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = WallRepository.BOOTSTRAP_ADMIN_EMAIL,
+                                        text = WallRepository.PUBLIC_CONTACT_EMAIL,
                                         style = MaterialTheme.typography.titleSmall,
                                         color = LimestonePaperLight
                                     )
@@ -698,7 +698,7 @@ fun AdminDashboardSheet(
                                             Text("Refresh", color = TerracottaPrimary)
                                         }
                                     }
-                                    val recipient = artistAlertStatus?.alertRecipient ?: WallRepository.BOOTSTRAP_ADMIN_EMAIL
+                                    val recipient = artistAlertStatus?.alertRecipient ?: WallRepository.PUBLIC_CONTACT_EMAIL
                                     val trackedCount = artistAlertStatus?.notifiedUserIds?.size ?: 0
                                     Text(
                                         text = "Recipient: $recipient",

@@ -19,13 +19,13 @@
  *     ALERT_EMAIL_FROM             - Optional sender (default: "PubWall Alerts <onboarding@resend.dev>")
  *
  *   Option B (Gmail App Password / SMTP):
- *     SMTP_USER                    - Your Gmail address (e.g. davidsteltz@gmail.com)
+ *     SMTP_USER                    - Your SMTP email address (e.g. projects@steltzdesign.com)
  *     SMTP_PASS                    - 16-character Google App Password
  *     SMTP_HOST                    - Optional (default: smtp.gmail.com)
  *     SMTP_PORT                    - Optional (default: 465)
  *
  * Optional:
- *   ALERT_EMAIL_TO                 - Recipient email (default: davidsteltz@gmail.com)
+ *   ALERT_EMAIL_TO                 - Recipient email (default: projects@steltzdesign.com)
  *   PUBWALL_WEB_URL                - Public web viewer URL (default: https://pubwall.art/)
  *   SEND_TEST_EMAIL                - "true" to send a test alert even if no new artists joined
  */
@@ -36,7 +36,7 @@ import { createRequire } from "node:module";
 
 import { FIREBASE_WEB_CONFIG } from "../docs/firebase-web-config.js";
 
-const DEFAULT_RECIPIENT = "davidsteltz@gmail.com";
+const DEFAULT_RECIPIENT = "projects@steltzdesign.com";
 const DEFAULT_WEB_URL = "https://pubwall.art/";
 const CHUNK_SIZE_WORLD = 2000;
 const HEARTBEAT_WRITE_INTERVAL_MS = 6 * 60 * 60 * 1000; // Refresh lastCheckedAt at most every 6h on quiet runs

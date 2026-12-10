@@ -1,4 +1,4 @@
-import { FIREBASE_WEB_CONFIG, isFirebaseWebConfigured } from "./firebase-web-config.js?v=34";
+import { FIREBASE_WEB_CONFIG, isFirebaseWebConfigured } from "./firebase-web-config.js?v=35";
 import {
   ATELIER_PIGMENTS,
   MAX_STROKES_PER_HOUR,
@@ -6,12 +6,27 @@ import {
   formatPublicArtistName,
   maskRawGoogleNameIfUnchanged,
   sanitizeCustomArtistName
-} from "./renderer.js?v=34";
+} from "./renderer.js?v=35";
 
 const FB_VERSION = "11.1.0";
-export const BOOTSTRAP_ADMIN_EMAIL = "davidsteltz@gmail.com";
+export const PUBLIC_CONTACT_EMAIL = "projects@steltzdesign.com";
+const BOOTSTRAP_ADMIN_EMAIL_SHA256 = "5092d6fecd27a15908a89884cc08254439f4dc127253a49e564d475e445f7364";
 export const MAX_EXTRA_HOURLY_QUOTA = 500;
 export const WALL_GLOBAL_LIMIT = 1200;
+
+async function matchesBootstrapAdminEmail(email) {
+  if (!email || !globalThis.crypto?.subtle) return false;
+  try {
+    const bytes = new TextEncoder().encode(String(email).trim().toLowerCase());
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+    const hex = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    return hex === BOOTSTRAP_ADMIN_EMAIL_SHA256;
+  } catch {
+    return false;
+  }
+}
 
 export class CloudWallBridge {
   constructor() {
@@ -587,23 +602,36 @@ export class CloudWallBridge {
     }
     if (this.unsubStaffRole) { this.unsubStaffRole(); this.unsubStaffRole = null; }
     const email = String(user.email || "").trim().toLowerCase();
-    if (email === BOOTSTRAP_ADMIN_EMAIL && user.emailVerified) {
-      onRole("admin");
+    let cancelled = false;
+    const startFirestoreSub = () => {
+      if (cancelled) return;
+      const ref = this.sdk.doc(this.db, "staff_roles", user.uid);
+      this.unsubStaffRole = this.sdk.onSnapshot(
+        ref,
+        (snap) => {
+          if (!snap.exists()) {
+            onRole("none");
+          } else {
+            const r = String(snap.data()?.role || "").toLowerCase();
+            onRole(r === "admin" || r === "moderator" ? r : "none");
+          }
+        },
+        () => onRole("none")
+      );
+    };
+    if (email && user.emailVerified) {
+      this.unsubStaffRole = () => { cancelled = true; };
+      matchesBootstrapAdminEmail(email).then((isOwner) => {
+        if (cancelled) return;
+        if (isOwner) {
+          onRole("admin");
+        } else {
+          startFirestoreSub();
+        }
+      });
       return;
     }
-    const ref = this.sdk.doc(this.db, "staff_roles", user.uid);
-    this.unsubStaffRole = this.sdk.onSnapshot(
-      ref,
-      (snap) => {
-        if (!snap.exists()) {
-          onRole("none");
-        } else {
-          const r = String(snap.data()?.role || "").toLowerCase();
-          onRole(r === "admin" || r === "moderator" ? r : "none");
-        }
-      },
-      () => onRole("none")
-    );
+    startFirestoreSub();
   }
 
   subscribeAllReports(onReports, onError) {
@@ -675,7 +703,7 @@ export class CloudWallBridge {
       notifiedUserIds: Array.isArray(data.notifiedUserIds) ? data.notifiedUserIds : [],
       lastCheckedAt: String(data.lastCheckedAt || ""),
       lastNotifiedArtistName: String(data.lastNotifiedArtistName || ""),
-      alertRecipient: String(data.alertRecipient || BOOTSTRAP_ADMIN_EMAIL)
+      alertRecipient: String(data.alertRecipient || PUBLIC_CONTACT_EMAIL)
     };
   }
 

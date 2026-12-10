@@ -981,7 +981,7 @@ class WallRepository(
                         lastCheckedAt = snap.getString("lastCheckedAt").orEmpty(),
                         lastNotifiedArtistName = snap.getString("lastNotifiedArtistName").orEmpty(),
                         alertRecipient = snap.getString("alertRecipient").orEmpty()
-                            .ifBlank { BOOTSTRAP_ADMIN_EMAIL }
+                            .ifBlank { PUBLIC_CONTACT_EMAIL }
                     )
                 )
             }
@@ -1152,6 +1152,7 @@ class WallRepository(
     }
 
     companion object {
+        const val PUBLIC_CONTACT_EMAIL = "projects@steltzdesign.com"
         const val BOOTSTRAP_ADMIN_EMAIL = "davidsteltz@gmail.com"
 
         fun formatDefaultGoogleName(raw: String?): String {

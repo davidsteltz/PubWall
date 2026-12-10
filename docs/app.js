@@ -1,6 +1,6 @@
-import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=34";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=35";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
-import { StudioSoundEngine } from "./studio-audio.js?v=34";
+import { StudioSoundEngine } from "./studio-audio.js?v=35";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -37,7 +37,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=34";
+} from "./renderer.js?v=35";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -4214,7 +4214,7 @@ function renderModal(options = {}) {
         <h3 style="margin:0;font-size:15px;">Staff Roster</h3>
         <div class="sync-card" style="flex-direction:row;align-items:center;justify-content:space-between;">
           <div>
-            <div style="font-size:13.5px;font-weight:700;">${escapeHtml(BOOTSTRAP_ADMIN_EMAIL)}</div>
+            <div style="font-size:13.5px;font-weight:700;">${escapeHtml(PUBLIC_CONTACT_EMAIL)}</div>
             <div style="font-size:12px;opacity:0.8;">Primary Owner · Permanent Super Admin</div>
           </div>
           <span class="badge ochre">OWNER</span>
@@ -4242,7 +4242,7 @@ function renderModal(options = {}) {
               <strong style="font-size:14px;">New-Artist Email Alerts</strong>
               <button class="locate-link" id="btn-refresh-alert-status">Refresh</button>
             </div>
-            <div class="medium-desc">Recipient: <strong>${escapeHtml(alertInfo?.alertRecipient || BOOTSTRAP_ADMIN_EMAIL)}</strong></div>
+            <div class="medium-desc">Recipient: <strong>${escapeHtml(alertInfo?.alertRecipient || PUBLIC_CONTACT_EMAIL)}</strong></div>
             <div class="medium-desc">${alertInfo
               ? `Tracked artists: ${alertInfo.notifiedUserIds.length} · Last check: ${escapeHtml(alertInfo.lastCheckedAt || "Pending")}`
               : "Runs automatically every 15 minutes via GitHub Actions once RESEND_API_KEY (or SMTP_USER + SMTP_PASS) is added to your GitHub repository Secrets."}</div>
