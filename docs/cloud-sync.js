@@ -1,4 +1,4 @@
-import { FIREBASE_WEB_CONFIG, isFirebaseWebConfigured } from "./firebase-web-config.js?v=38";
+import { FIREBASE_WEB_CONFIG, isFirebaseWebConfigured } from "./firebase-web-config.js?v=39";
 import {
   ATELIER_PIGMENTS,
   MAX_STROKES_PER_HOUR,
@@ -6,13 +6,13 @@ import {
   formatPublicArtistName,
   maskRawGoogleNameIfUnchanged,
   sanitizeCustomArtistName
-} from "./renderer.js?v=38";
+} from "./renderer.js?v=39";
 
 const FB_VERSION = "11.1.0";
 export const PUBLIC_CONTACT_EMAIL = "projects@steltzdesign.com";
 const BOOTSTRAP_ADMIN_EMAIL_SHA256 = "5092d6fecd27a15908a89884cc08254439f4dc127253a49e564d475e445f7364";
 export const MAX_EXTRA_HOURLY_QUOTA = 500;
-export const WALL_GLOBAL_LIMIT = 600;
+export const WALL_GLOBAL_LIMIT = 1200;
 
 async function matchesBootstrapAdminEmail(email) {
   if (!email || !globalThis.crypto?.subtle) return false;
@@ -37,6 +37,7 @@ export class CloudWallBridge {
     this.sdk = null;
     this.unsubProfile = null;
     this.unsubWall = null;
+    this.wallSubGeneration = 0;
     this.wallForUid = null;
     this.wallOnStrokes = null;
     this.wallOnError = null;
@@ -117,6 +118,7 @@ export class CloudWallBridge {
   }
 
   detachWallListener() {
+    this.wallSubGeneration += 1;
     if (this.unsubWall) { this.unsubWall(); this.unsubWall = null; }
     this.detachSectorListener();
   }
@@ -262,44 +264,106 @@ export class CloudWallBridge {
     await this.sdk.deleteDoc(ref);
   }
 
-  subscribeWall(forUid, onStrokes, onError) {
+  /**
+   * Ultra-low-read delta wall subscription:
+   * - When `sinceMs > 0` (hydrated from CDN `wall-seed.json` or local cache), only streams
+   *   strokes with `createdAt > sinceMs - 5s` (1 read when idle instead of 600-2,000!).
+   * - When `sinceMs <= 0` (cold first visit before CDN seed exists), runs ONE bootstrap `getDocs`
+   *   and immediately transitions to the lightweight delta `onSnapshot`.
+   */
+  subscribeWallDelta(sinceMs, forUid, onDelta, onError) {
     if (!this.configured || !this.initialized) return;
     this.wallForUid = forUid || null;
-    this.wallOnStrokes = onStrokes;
+    this.wallOnStrokes = onDelta;
     this.wallOnError = onError;
-    // Reuse existing public wall listener across sign-in/sign-out to avoid re-reading all strokes
+    // Reuse existing live delta listener across sign-in/sign-out without re-reading
     if (this.unsubWall) return;
-    const wallQuery = this.sdk.query(
-      this.sdk.collection(this.db, "wall_strokes"),
-      this.sdk.where("visibility", "==", "public"),
-      this.sdk.orderBy("createdAt", "desc"),
-      this.sdk.limit(WALL_GLOBAL_LIMIT)
-    );
-    this.unsubWall = this.sdk.onSnapshot(
-      wallQuery,
-      (qs) => {
-        const activeUid = this.wallForUid;
-        const rawGoogleName = activeUid ? (this.auth?.currentUser?.displayName || "") : "";
-        const list = [];
-        qs.forEach((docSnap) => {
-          const data = docSnap.data() || {};
-          const displayAuthor = activeUid && data.userId === activeUid
-            ? maskRawGoogleNameIfUnchanged(data.authorName, rawGoogleName, "Wall Artist")
-            : sanitizeCustomArtistName(data.authorName, "Wall Artist");
-          list.push({
-            id: docSnap.id,
-            ...data,
-            authorName: displayAuthor
-          });
-        });
-        list.reverse();
-        if (this.wallOnStrokes) this.wallOnStrokes(list);
-      },
-      (err) => { if (this.wallOnError) this.wallOnError(err); }
-    );
+
+    const gen = ++this.wallSubGeneration;
+    const attachDeltaListener = (watermarkMs) => {
+      if (gen !== this.wallSubGeneration) return;
+      const safeSince = Math.max(0, Number(watermarkMs || 0) - 5000);
+      const cutoffTs = this.sdk.Timestamp.fromMillis(safeSince);
+      const deltaQuery = this.sdk.query(
+        this.sdk.collection(this.db, "wall_strokes"),
+        this.sdk.where("visibility", "==", "public"),
+        this.sdk.where("createdAt", ">", cutoffTs),
+        this.sdk.orderBy("createdAt", "desc"),
+        this.sdk.limit(250)
+      );
+      this.unsubWall = this.sdk.onSnapshot(
+        deltaQuery,
+        (qs) => {
+          if (gen !== this.wallSubGeneration) return;
+          const removedIds = [];
+          if (typeof qs.docChanges === "function") {
+            for (const change of qs.docChanges()) {
+              if (change.type === "removed" && change.doc?.id) {
+                removedIds.push(change.doc.id);
+              }
+            }
+          }
+          const addedOrModified = this._mapStrokeSnapshot(qs, this.wallForUid);
+          if (this.wallOnStrokes) {
+            this.wallOnStrokes({ addedOrModified, removedIds, isBootstrap: false });
+          }
+        },
+        (err) => {
+          if (gen !== this.wallSubGeneration) return;
+          if (this.wallOnError) this.wallOnError(err);
+        }
+      );
+    };
+
+    const validSince = Number.isFinite(Number(sinceMs)) && Number(sinceMs) > 0 ? Number(sinceMs) : 0;
+    if (validSince > 0) {
+      attachDeltaListener(validSince);
+      return;
+    }
+
+    // Reserve unsub handle while one-time bootstrap getDocs is in flight
+    this.unsubWall = () => {};
+    this.fetchPublicWallOnce(this.wallForUid, WALL_GLOBAL_LIMIT)
+      .then((list) => {
+        if (gen !== this.wallSubGeneration) return;
+        this.unsubWall = null;
+        if (this.wallOnStrokes) {
+          this.wallOnStrokes({ addedOrModified: list, removedIds: [], isBootstrap: true });
+        }
+        let maxMs = 0;
+        for (const s of list) {
+          const ms = this._strokeTimestampMs(s);
+          if (ms < Number.MAX_SAFE_INTEGER && ms > maxMs) maxMs = ms;
+        }
+        attachDeltaListener(maxMs > 0 ? maxMs : Date.now());
+      })
+      .catch((err) => {
+        if (gen !== this.wallSubGeneration) return;
+        this.unsubWall = null;
+        if (this.wallOnError) this.wallOnError(err);
+      });
   }
 
-  async fetchPublicWallOnce(forUid = null, limitCount = 350) {
+  async fetchPublicWallDeltaOnce(sinceMs = 0, forUid = null, limitCount = 250) {
+    if (!this.configured || !this.initialized) return { strokes: [], isBootstrap: false };
+    const validSince = Number.isFinite(Number(sinceMs)) && Number(sinceMs) > 0 ? Number(sinceMs) : 0;
+    if (validSince <= 0) {
+      const all = await this.fetchPublicWallOnce(forUid, WALL_GLOBAL_LIMIT);
+      return { strokes: all, isBootstrap: true };
+    }
+    const cutoffTs = this.sdk.Timestamp.fromMillis(Math.max(0, validSince - 5000));
+    const deltaQuery = this.sdk.query(
+      this.sdk.collection(this.db, "wall_strokes"),
+      this.sdk.where("visibility", "==", "public"),
+      this.sdk.where("createdAt", ">", cutoffTs),
+      this.sdk.orderBy("createdAt", "desc"),
+      this.sdk.limit(limitCount)
+    );
+    const qs = await this.sdk.getDocs(deltaQuery);
+    return { strokes: this._mapStrokeSnapshot(qs, forUid), isBootstrap: false };
+  }
+
+  async fetchPublicWallOnce(forUid = null, limitCount = WALL_GLOBAL_LIMIT) {
     if (!this.configured || !this.initialized) return [];
     const rawGoogleName = forUid ? (this.auth?.currentUser?.displayName || "") : "";
     const wallQuery = this.sdk.query(
@@ -326,6 +390,9 @@ export class CloudWallBridge {
   }
 
   _strokeTimestampMs(stroke) {
+    if (Number.isFinite(Number(stroke?.createdAtMs)) && Number(stroke.createdAtMs) > 0) {
+      return Number(stroke.createdAtMs);
+    }
     const ts = stroke?.createdAt;
     if (!ts) return Number.MAX_SAFE_INTEGER;
     if (typeof ts.toMillis === "function") return ts.toMillis();
@@ -392,6 +459,27 @@ export class CloudWallBridge {
       },
       (err) => { if (onError) onError(err); }
     );
+  }
+
+  async fetchPublicAdmiresOnce(limitCount = 250) {
+    if (!this.configured || !this.initialized) return [];
+    const admiresQuery = this.sdk.query(
+      this.sdk.collection(this.db, "wall_admires"),
+      this.sdk.where("visibility", "==", "public"),
+      this.sdk.limit(limitCount)
+    );
+    const qs = await this.sdk.getDocs(admiresQuery);
+    const list = [];
+    qs.forEach((docSnap) => {
+      const d = docSnap.data() || {};
+      list.push({
+        id: docSnap.id,
+        strokeId: String(d.strokeId || ""),
+        strokeAuthorId: String(d.strokeAuthorId || ""),
+        userId: String(d.userId || "")
+      });
+    });
+    return list;
   }
 
   subscribeAdmires(onAdmires, onError) {

@@ -30,13 +30,14 @@ const ARCHIVE_DIR = path.join(REPO_ROOT, "docs", "archive");
 const SNAPSHOTS_DIR = path.join(ARCHIVE_DIR, "snapshots");
 const THUMBS_DIR = path.join(ARCHIVE_DIR, "thumbs");
 const MANIFEST_PATH = path.join(ARCHIVE_DIR, "index.json");
+const SEED_PATH = path.join(ARCHIVE_DIR, "wall-seed.json");
 
 const FULL_WIDTH = 3840;
 const FULL_HEIGHT = 2160;
 const THUMB_WIDTH = 768;
 const THUMB_HEIGHT = 432;
 const MAX_SNAPSHOTS = Math.max(4, Number.parseInt(process.env.MAX_ARCHIVE_SNAPSHOTS || "60", 10) || 60);
-const FORCE_SNAPSHOT = String(process.env.FORCE_SNAPSHOT ?? "true").toLowerCase() !== "false";
+const FORCE_SNAPSHOT = String(process.env.FORCE_SNAPSHOT ?? "false").toLowerCase() === "true";
 
 // Load @napi-rs/canvas from either local node_modules or NODE_PATH (installed by GitHub Actions)
 function loadCanvasModule() {
@@ -131,6 +132,146 @@ function decodeDocument(doc) {
     obj[k] = decodeFirestoreValue(v);
   }
   return obj;
+}
+
+function roundCoord1(n) {
+  const v = Number(n);
+  return Number.isFinite(v) ? Math.round(v * 10) / 10 : 0;
+}
+
+/**
+ * Ultra-low-read (2 Firestore reads) change check:
+ * 1) Aggregation COUNT of public wall_strokes (1 read per 1,000 index entries)
+ * 2) Latest 1 public stroke ordered by createdAt DESC (1 read)
+ * Returns null on any unexpected error so caller falls back safely to full fetch.
+ */
+async function checkWallSummaryFast(accessToken, projectId, databaseId) {
+  try {
+    const docsRoot = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
+    const headers = {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    };
+
+    const [aggRes, latestRes] = await Promise.all([
+      fetch(`${docsRoot}:runAggregationQuery`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          structuredAggregationQuery: {
+            aggregations: [{ alias: "strokeCount", count: {} }],
+            structuredQuery: {
+              from: [{ collectionId: "wall_strokes" }],
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: "visibility" },
+                  op: "EQUAL",
+                  value: { stringValue: "public" }
+                }
+              }
+            }
+          }
+        })
+      }),
+      fetch(`${docsRoot}:runQuery`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: "wall_strokes" }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: "visibility" },
+                op: "EQUAL",
+                value: { stringValue: "public" }
+              }
+            },
+            orderBy: [{ field: { fieldPath: "createdAt" }, direction: "DESCENDING" }],
+            limit: 1,
+            select: { fields: [{ fieldPath: "createdAt" }] }
+          }
+        })
+      })
+    ]);
+
+    if (!aggRes.ok || !latestRes.ok) {
+      return null;
+    }
+
+    const aggRows = await aggRes.json();
+    const countVal = aggRows?.[0]?.result?.aggregateFields?.strokeCount?.integerValue;
+    const strokeCount = Number.isFinite(Number(countVal)) ? Number(countVal) : null;
+
+    const latestRows = await latestRes.json();
+    const latestDoc = Array.isArray(latestRows) ? latestRows.find((r) => r && r.document)?.document : null;
+    const latestStrokeId = latestDoc ? String(latestDoc.name || "").split("/").pop() || "" : "";
+    const latestCreatedAt = latestDoc?.fields?.createdAt?.timestampValue || "";
+    const latestCreatedAtMs = latestCreatedAt ? Date.parse(latestCreatedAt) : 0;
+
+    if (strokeCount === null) return null;
+    return {
+      strokeCount,
+      latestStrokeId,
+      latestCreatedAtMs: Number.isFinite(latestCreatedAtMs) ? latestCreatedAtMs : 0
+    };
+  } catch (err) {
+    console.warn("Fast 2-read summary check failed; falling back to full scan:", err?.message || err);
+    return null;
+  }
+}
+
+function writeWallSeedJson(strokes, generatedAtIso) {
+  let latestCreatedAtMs = 0;
+  let latestStrokeId = "";
+  const compactStrokes = strokes.map((s) => {
+    const createdAtMs = s.createdAt ? Date.parse(String(s.createdAt)) : 0;
+    const safeMs = Number.isFinite(createdAtMs) ? createdAtMs : 0;
+    if (safeMs >= latestCreatedAtMs) {
+      latestCreatedAtMs = safeMs;
+      latestStrokeId = String(s.id || "");
+    }
+    const item = {
+      id: String(s.id || ""),
+      userId: String(s.userId || ""),
+      authorName: String(s.authorName || "Wall Artist"),
+      visibility: "public",
+      toolId: String(s.toolId || "graphite_2b"),
+      colorArgb: Number(s.colorArgb) || 0xFF231F1C,
+      strokeWidth: roundCoord1(s.strokeWidth || 4),
+      opacity: Math.round((Number(s.opacity) || 0.85) * 1000) / 1000,
+      blendMode: String(s.blendMode || "normal"),
+      seed: Number(s.seed) || 7,
+      chunkId: String(s.chunkId || "c_0_0"),
+      pointsX: s.pointsX.map(roundCoord1),
+      pointsY: s.pointsY.map(roundCoord1),
+      minX: roundCoord1(s.minX),
+      minY: roundCoord1(s.minY),
+      maxX: roundCoord1(s.maxX),
+      maxY: roundCoord1(s.maxY),
+      createdAtMs: safeMs
+    };
+    if (s.stencil && typeof s.stencil === "object") {
+      item.stencil = s.stencil;
+    }
+    return item;
+  });
+
+  const payload = {
+    version: 1,
+    generatedAt: generatedAtIso,
+    latestCreatedAtMs,
+    latestStrokeId,
+    strokeCount: compactStrokes.length,
+    strokes: compactStrokes
+  };
+
+  fs.mkdirSync(ARCHIVE_DIR, { recursive: true });
+  const serialized = JSON.stringify(payload);
+  fs.writeFileSync(SEED_PATH, serialized, "utf8");
+  console.log(
+    `Published CDN wall seed: docs/archive/wall-seed.json (${compactStrokes.length} strokes, ${(serialized.length / 1024).toFixed(1)} KB).`
+  );
+  return { latestCreatedAtMs, latestStrokeId };
 }
 
 async function fetchAllPublicStrokes(accessToken, projectId, databaseId) {
@@ -287,6 +428,25 @@ async function main() {
 
   console.log(`Connecting to Firestore project=${projectId} db=${databaseId}...`);
   const token = await getGoogleAccessToken(serviceAccount);
+  const manifest = loadManifest();
+  const latest = manifest.snapshots[0];
+  const seedExists = fs.existsSync(SEED_PATH);
+
+  if (!FORCE_SNAPSHOT && seedExists && latest && latest.latestStrokeId) {
+    const summary = await checkWallSummaryFast(token, projectId, databaseId);
+    if (
+      summary &&
+      summary.strokeCount === latest.strokeCount &&
+      summary.latestStrokeId &&
+      summary.latestStrokeId === latest.latestStrokeId
+    ) {
+      console.log(
+        `Wall unchanged (${summary.strokeCount} strokes, latest=${summary.latestStrokeId}); skipped full scan using only 2 Firestore reads.`
+      );
+      return;
+    }
+  }
+
   const strokes = await fetchAllPublicStrokes(token, projectId, databaseId);
   const artistCount = new Set(strokes.map((s) => s.userId).filter(Boolean)).size;
   const fingerprint = crypto
@@ -297,10 +457,19 @@ async function main() {
 
   console.log(`Fetched ${strokes.length} public strokes from ${artistCount} artist(s).`);
 
-  const manifest = loadManifest();
-  const latest = manifest.snapshots[0];
+  const now = new Date();
+  const capturedAt = now.toISOString();
+  // Always publish/refresh the zero-read CDN seed file whenever a full fetch runs
+  const { latestCreatedAtMs, latestStrokeId } = writeWallSeedJson(strokes, capturedAt);
+
   if (!FORCE_SNAPSHOT && latest && latest.fingerprint === fingerprint && strokes.length > 0) {
-    console.log("Wall has not changed since the last archived snapshot; skipping duplicate capture.");
+    // Backfill latestStrokeId on the latest manifest entry so future scheduled runs use the 2-read fast path
+    if (!latest.latestStrokeId && latestStrokeId) {
+      latest.latestStrokeId = latestStrokeId;
+      latest.latestCreatedAtMs = latestCreatedAtMs;
+      fs.writeFileSync(MANIFEST_PATH, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    }
+    console.log("Wall image unchanged since last archived snapshot; updated CDN seed and skipped duplicate 4K render.");
     return;
   }
 
@@ -308,8 +477,6 @@ async function main() {
   fs.mkdirSync(THUMBS_DIR, { recursive: true });
 
   const { createCanvas } = loadCanvasModule();
-  const now = new Date();
-  const capturedAt = now.toISOString();
   const stamp = capturedAt.slice(0, 16).replace(/[-:]/g, "").replace("T", "_");
   const id = `wall_${stamp}Z`;
 
@@ -335,6 +502,8 @@ async function main() {
     width: FULL_WIDTH,
     height: FULL_HEIGHT,
     fingerprint,
+    latestStrokeId,
+    latestCreatedAtMs,
     imagePath: fullRelPath,
     thumbPath: thumbRelPath
   };

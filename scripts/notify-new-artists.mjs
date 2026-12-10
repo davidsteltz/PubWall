@@ -144,65 +144,73 @@ function firestoreDocumentsBase(projectId, databaseId) {
 }
 
 /**
- * Queries ONLY the lightweight `users` collection (with field mask) for artists
- * who have drawn at least 1 stroke (`totalStrokes > 0`), avoiding expensive full
- * scans of `wall_strokes`.
+ * Queries ONLY active artists (`totalStrokes > 0`) in the `users` collection via
+ * Firestore REST `:runQuery` (single-field automatic index + field projection),
+ * ensuring zero-stroke viewer profiles are never read or billed.
  */
 async function fetchActiveArtistsFromUsers(accessToken, projectId, databaseId) {
   const artists = [];
-  let pageToken = "";
-  const baseUrl = `${firestoreDocumentsBase(projectId, databaseId)}/users`;
-
-  while (true) {
-    const url = new URL(baseUrl);
-    url.searchParams.set("pageSize", "300");
-    for (const field of [
-      "userId",
-      "artistName",
-      "totalStrokes",
-      "lastViewportX",
-      "lastViewportY",
-      "updatedAt",
-      "createdAt"
-    ]) {
-      url.searchParams.append("mask.fieldPaths", field);
+  const runQueryUrl = `${firestoreDocumentsBase(projectId, databaseId)}:runQuery`;
+  const body = {
+    structuredQuery: {
+      from: [{ collectionId: "users" }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: "totalStrokes" },
+          op: "GREATER_THAN",
+          value: { integerValue: "0" }
+        }
+      },
+      select: {
+        fields: [
+          { fieldPath: "userId" },
+          { fieldPath: "artistName" },
+          { fieldPath: "totalStrokes" },
+          { fieldPath: "lastViewportX" },
+          { fieldPath: "lastViewportY" },
+          { fieldPath: "updatedAt" },
+          { fieldPath: "createdAt" }
+        ]
+      }
     }
-    if (pageToken) url.searchParams.set("pageToken", pageToken);
+  };
 
-    const res = await fetch(url.toString(), {
-      headers: { Authorization: `Bearer ${accessToken}` }
+  const res = await fetch(runQueryUrl, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(body)
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Firestore users query failed (${res.status}): ${errText}`);
+  }
+  const rows = await res.json();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || !row.document) continue;
+    const parsed = decodeDocument(row.document);
+    const strokeCount = Math.max(0, Math.floor(Number(parsed.totalStrokes || 0)));
+    if (strokeCount <= 0) continue;
+
+    const userId = String(parsed.userId || parsed.id || "").trim();
+    if (!userId) continue;
+
+    const cx = Number.isFinite(Number(parsed.lastViewportX)) ? Number(parsed.lastViewportX) : 0;
+    const cy = Number.isFinite(Number(parsed.lastViewportY)) ? Number(parsed.lastViewportY) : 0;
+    const tsRaw = parsed.updatedAt || parsed.createdAt || "";
+    const tsMs = tsRaw ? Date.parse(String(tsRaw)) : 0;
+
+    artists.push({
+      userId,
+      authorName: String(parsed.artistName || "").trim() || "Wall Artist",
+      strokeCount,
+      latestChunkId: chunkIdFor(cx, cy),
+      centerX: cx,
+      centerY: cy,
+      lastSeenAtMs: Number.isFinite(tsMs) ? tsMs : 0
     });
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Firestore users read failed (${res.status}): ${errText}`);
-    }
-    const json = await res.json();
-    for (const doc of json.documents || []) {
-      const parsed = decodeDocument(doc);
-      const strokeCount = Math.max(0, Math.floor(Number(parsed.totalStrokes || 0)));
-      if (strokeCount <= 0) continue;
-
-      const userId = String(parsed.userId || parsed.id || "").trim();
-      if (!userId) continue;
-
-      const cx = Number.isFinite(Number(parsed.lastViewportX)) ? Number(parsed.lastViewportX) : 0;
-      const cy = Number.isFinite(Number(parsed.lastViewportY)) ? Number(parsed.lastViewportY) : 0;
-      const tsRaw = parsed.updatedAt || parsed.createdAt || "";
-      const tsMs = tsRaw ? Date.parse(String(tsRaw)) : 0;
-
-      artists.push({
-        userId,
-        authorName: String(parsed.artistName || "").trim() || "Wall Artist",
-        strokeCount,
-        latestChunkId: chunkIdFor(cx, cy),
-        centerX: cx,
-        centerY: cy,
-        lastSeenAtMs: Number.isFinite(tsMs) ? tsMs : 0
-      });
-    }
-
-    if (!json.nextPageToken) break;
-    pageToken = json.nextPageToken;
   }
 
   return artists.sort((a, b) => a.lastSeenAtMs - b.lastSeenAtMs);

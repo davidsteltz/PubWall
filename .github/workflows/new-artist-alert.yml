@@ -2,8 +2,8 @@ name: PubWall New Artist Email Alert
 
 on:
   schedule:
-    # Checks the lightweight users collection every 2 hours for first-time artists (reduces daily Firestore reads by 75%)
-    - cron: "0 */2 * * *"
+    # Checks active artists (`totalStrokes > 0`) every 4 hours to keep Firestore reads ultra-low
+    - cron: "0 */4 * * *"
   workflow_dispatch:
     inputs:
       send_test_email:

@@ -6,10 +6,12 @@ import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.util.Date
 import kotlin.math.max
 import kotlin.math.min
 
@@ -139,17 +142,128 @@ class WallRepository(
             }
 
     /**
+     * Ultra-low-read delta stream (`visibility == "public"` AND `createdAt > sinceMs - 5s`,
+     * ordered by `createdAt DESC`) using the existing composite index.
+     * Costs only 1 Firestore read on attach when the wall hasn't changed since the cached watermark.
+     */
+    fun observePublicWallStrokesDelta(
+        sinceMs: Long,
+        forUserId: String? = null,
+        limitCount: Long = 250L,
+        onError: ((Throwable) -> Unit)? = null
+    ): Flow<WallStrokeDeltaBatch> {
+        val safeSinceMs = (sinceMs - 5_000L).coerceAtLeast(0L)
+        val cutoff = Timestamp(Date(safeSinceMs))
+        return db.collection("wall_strokes")
+            .whereEqualTo("visibility", "public")
+            .whereGreaterThan("createdAt", cutoff)
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(limitCount)
+            .snapshots()
+            .map { snapshot ->
+                val rawGoogleName = if (forUserId != null) auth.currentUser?.displayName else null
+                val removedIds = snapshot.documentChanges
+                    .asSequence()
+                    .filter { it.type == DocumentChange.Type.REMOVED }
+                    .map { it.document.id }
+                    .filter { it.isNotBlank() }
+                    .toSet()
+                val strokes = snapshot.toObjects(
+                    WallStroke::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).map { stroke ->
+                    val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
+                        maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
+                    } else {
+                        sanitizeArtistName(stroke.authorName)
+                    }
+                    stroke.copy(authorName = displayAuthor)
+                }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                WallStrokeDeltaBatch(
+                    addedOrModified = strokes,
+                    removedIds = removedIds,
+                    isBootstrap = false
+                )
+            }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                if (forUserId != null && auth.currentUser?.uid == forUserId && rootError is Exception) {
+                    handleFirestoreError(rootError, OperationType.LIST, "wall_strokes")
+                }
+                onError?.invoke(rootError)
+            }
+    }
+
+    /**
+     * One-shot delta fetch when `sinceMs > 0` (1 read when idle), or one-time bootstrap fetch
+     * (up to 1,200 strokes) when neither local cache nor CDN `wall-seed.json` is available yet.
+     */
+    suspend fun fetchPublicWallStrokesDeltaOnce(
+        sinceMs: Long = 0L,
+        forUserId: String? = null,
+        limitCount: Long = 250L
+    ): Result<WallStrokeDeltaBatch> {
+        val path = "wall_strokes"
+        return try {
+            val isBootstrap = sinceMs <= 0L
+            val query = if (isBootstrap) {
+                db.collection("wall_strokes")
+                    .whereEqualTo("visibility", "public")
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(WALL_GLOBAL_BOOTSTRAP_LIMIT)
+            } else {
+                val cutoff = Timestamp(Date((sinceMs - 5_000L).coerceAtLeast(0L)))
+                db.collection("wall_strokes")
+                    .whereEqualTo("visibility", "public")
+                    .whereGreaterThan("createdAt", cutoff)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(limitCount)
+            }
+            val snapshot = query.get().await()
+            val rawGoogleName = if (forUserId != null) auth.currentUser?.displayName else null
+            val list = snapshot.toObjects(
+                WallStroke::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).map { stroke ->
+                val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
+                    maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
+                } else {
+                    sanitizeArtistName(stroke.authorName)
+                }
+                stroke.copy(authorName = displayAuthor)
+            }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+            Result.success(
+                WallStrokeDeltaBatch(
+                    addedOrModified = list,
+                    removedIds = emptySet(),
+                    isBootstrap = isBootstrap
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
      * One-shot fetch of public strokes used when the user disables Live Wall Sync
      * (Slow Connection Mode / manual refresh) to save background bandwidth.
      */
     suspend fun fetchPublicWallStrokesOnce(
         forUserId: String? = null,
-        limitCount: Long = 350L
+        limitCount: Long = WALL_GLOBAL_BOOTSTRAP_LIMIT
     ): Result<List<WallStroke>> {
         val path = "wall_strokes"
         return try {
             val snapshot = db.collection("wall_strokes")
                 .whereEqualTo("visibility", "public")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(limitCount)
                 .get()
                 .await()
@@ -363,6 +477,31 @@ class WallRepository(
                     emit(emptyList())
                 }
         )
+    }
+
+    /**
+     * One-shot lazy fetch of public admires so startup consumes 0 admire reads;
+     * called only when inspecting a stroke or opening Artist Studio.
+     */
+    suspend fun fetchPublicAdmiresOnce(limitCount: Long = 250L): Result<List<WallAdmire>> {
+        val path = "wall_admires"
+        return try {
+            val snapshot = db.collection("wall_admires")
+                .whereEqualTo("visibility", "public")
+                .limit(limitCount)
+                .get()
+                .await()
+            val list = snapshot.toObjects(
+                WallAdmire::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
     }
 
     fun observePublicAdmiresReadOnly(): Flow<List<WallAdmire>> =
@@ -1154,6 +1293,7 @@ class WallRepository(
     companion object {
         const val PUBLIC_CONTACT_EMAIL = "projects@steltzdesign.com"
         const val BOOTSTRAP_ADMIN_EMAIL = "davidsteltz@gmail.com"
+        const val WALL_GLOBAL_BOOTSTRAP_LIMIT = 1200L
 
         fun formatDefaultGoogleName(raw: String?): String {
             return ArtistNameFormatter.toFirstNameLastInitial(raw, fallback = "Wall Artist")

@@ -116,6 +116,7 @@ import com.example.data.SpatialStrokeIndex
 import com.example.data.StrokeHitTester
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
+import com.example.data.WallStrokeCacheStore
 import com.example.data.WallStrokeMerger
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
@@ -194,7 +195,8 @@ fun WallScreen(
                     repository = WallRepository(db),
                     currentUserId = currentUserId,
                     initialDisplayName = initialDisplayName,
-                    initialPerformanceSettings = performanceSettings
+                    initialPerformanceSettings = performanceSettings,
+                    strokeCacheStore = WallStrokeCacheStore(app)
                 )
             }
         }
@@ -283,6 +285,11 @@ fun WallScreen(
     var inspectedStroke by remember { mutableStateOf<WallStroke?>(null) }
     var inspectedStrokeTool by remember { mutableStateOf<DrawingTool?>(null) }
     var inspectedIsSelf by remember { mutableStateOf(false) }
+    LaunchedEffect(showStudioSheet, inspectedStroke != null) {
+        if (showStudioSheet || inspectedStroke != null) {
+            viewModel.ensureAdmiresLoaded()
+        }
+    }
     var selectedArea by remember { mutableStateOf<SelectedWallArea?>(null) }
     var pendingDeleteArea by remember { mutableStateOf<Pair<List<WallStroke>, String>?>(null) }
     var directReportTarget by remember { mutableStateOf<ArtistWallEntry?>(null) }

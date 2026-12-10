@@ -25,6 +25,8 @@ import com.example.data.WallReportItem
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
+import com.example.data.WallStrokeCacheStore
+import com.example.data.WallStrokeDeltaBatch
 import com.example.data.WallStrokeMerger
 import com.example.ui.components.isServerQuotaExceededError
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -140,8 +142,14 @@ class WallViewModel(
     private val repository: WallRepository,
     val currentUserId: String,
     initialDisplayName: String,
-    initialPerformanceSettings: PerformanceSettings = PerformanceSettings.Full
+    initialPerformanceSettings: PerformanceSettings = PerformanceSettings.Full,
+    private val strokeCacheStore: WallStrokeCacheStore? = null
 ) : ViewModel() {
+
+    private data class WallSyncMeta(
+        val loaded: Boolean = false,
+        val errorMessage: String? = null
+    )
 
     private val _uiState = MutableStateFlow(
         WallUiState(performanceSettings = initialPerformanceSettings)
@@ -149,6 +157,7 @@ class WallViewModel(
     val uiState: StateFlow<WallUiState> = _uiState.asStateFlow()
 
     private val manualWallStrokes = MutableStateFlow<List<WallStroke>>(emptyList())
+    private val wallSyncMetaFlow = MutableStateFlow(WallSyncMeta())
     private val sectorCacheFlow = MutableStateFlow<Map<String, List<WallStroke>>>(emptyMap())
     private val deletedStrokeIdsFlow = MutableStateFlow<Set<String>>(emptySet())
     private val viewportSizeFlow = MutableStateFlow(1080f to 2200f)
@@ -168,75 +177,39 @@ class WallViewModel(
         .map { it.performanceSettings.liveAdmiresStream }
         .distinctUntilChanged()
 
-    private val centerChunkIdFlow = _uiState
-        .map { WallSectorMath.chunkIdFor(it.camera.centerX, it.camera.centerY) }
-        .distinctUntilChanged()
-
-    private val rawWallStrokesFlow = liveWallStreamFlow.flatMapLatest { liveEnabled ->
-        if (liveEnabled) {
-            repository.observePublicWallStrokes()
-        } else {
-            manualWallStrokes
-        }
-    }
-
-    private val focusedSectorStrokesFlow = combine(
-        liveWallStreamFlow,
-        isGlobalWallCappedFlow,
-        centerChunkIdFlow
-    ) { liveEnabled, isCapped, chunkId ->
-        Triple(liveEnabled, isCapped, chunkId)
-    }
-        .distinctUntilChanged()
-        .flatMapLatest { (liveEnabled, isCapped, chunkId) ->
-            if (liveEnabled && isCapped) {
-                repository.observeSectorStrokes(chunkId = chunkId, forUserId = currentUserId)
-            } else {
-                flowOf(emptyList())
-            }
-        }
-
     val wallFeedState: StateFlow<WallFeedState> = combine(
-        rawWallStrokesFlow,
+        manualWallStrokes,
+        wallSyncMetaFlow,
         sectorCacheFlow,
-        focusedSectorStrokesFlow,
         deletedStrokeIdsFlow,
         blockedIdsFlow
-    ) { globalStrokes, sectorCache, focusedSectorStrokes, deletedIds, blockedIds ->
-        val capThreshold = if (_uiState.value.performanceSettings.liveWallStream) 600 else 350
-        val cappedNow = globalStrokes.size >= capThreshold
-        if (isGlobalWallCappedFlow.value != cappedNow) {
-            isGlobalWallCappedFlow.value = cappedNow
-        }
-        val merged = WallStrokeMerger.merge(
-            globalStrokes = globalStrokes,
-            sectorCache = sectorCache,
-            focusedSectorStrokes = focusedSectorStrokes,
-            deletedIds = deletedIds
-        )
-        syncUndoStackWithServerStrokes(merged)
-        val filtered = if (blockedIds.isEmpty()) {
-            merged
-        } else {
-            merged.filter { it.userId !in blockedIds }
-        }
-        if (_uiState.value.isServerQuotaExceeded && globalStrokes.isNotEmpty()) {
-            _uiState.update { it.copy(isServerQuotaExceeded = false, isServerQuotaDismissed = false) }
-        }
-        WallFeedState.Ready(filtered) as WallFeedState
-    }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing public wall strokes", rootError)
-            if (rootError.isServerQuotaExceededError()) {
-                _uiState.update { it.copy(isServerQuotaExceeded = true, isServerQuotaDismissed = false) }
+    ) { globalStrokes, syncMeta, sectorCache, deletedIds, blockedIds ->
+        if (!syncMeta.loaded && globalStrokes.isEmpty()) {
+            val err = syncMeta.errorMessage
+            if (err != null) {
+                WallFeedState.Error(err)
+            } else {
+                WallFeedState.Loading
             }
-            emit(WallFeedState.Error(rootError.localizedMessage ?: "Unable to sync public wall"))
+        } else {
+            val merged = WallStrokeMerger.merge(
+                globalStrokes = globalStrokes,
+                sectorCache = sectorCache,
+                focusedSectorStrokes = emptyList(),
+                deletedIds = deletedIds
+            )
+            syncUndoStackWithServerStrokes(merged)
+            val filtered = if (blockedIds.isEmpty()) {
+                merged
+            } else {
+                merged.filter { it.userId !in blockedIds }
+            }
+            if (_uiState.value.isServerQuotaExceeded && globalStrokes.isNotEmpty()) {
+                _uiState.update { it.copy(isServerQuotaExceeded = false, isServerQuotaDismissed = false) }
+            }
+            WallFeedState.Ready(filtered)
         }
+    }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -259,18 +232,158 @@ class WallViewModel(
     private var noticeClearJob: Job? = null
     private var cameraGlideJob: Job? = null
     private var staffCollectionsJob: Job? = null
+    private var cacheSaveJob: Job? = null
+
+    private var wallSeedGeneratedAt: String = ""
+    private var wallSeedCheckedAtMs: Long = 0L
+    private var wallWatermarkMs: Long = 0L
+    private var admiresLoadedAtMs: Long = 0L
+    private var admiresLoading: Boolean = false
 
     init {
         initializeArtistSession(initialDisplayName)
         observeArtistProfile()
         observeStaffRoleAndConsole()
         observeSavedCorners()
-        observeWallAdmires()
+        observeWallAdmiresSetting()
+        startCacheSeedAndDeltaWallSync()
         observeFrontierSpawnReadiness()
         observeVisibleSectorChunks()
         startQuotaClockTicker()
-        if (!initialPerformanceSettings.liveWallStream) {
-            manualRefreshWall(silent = true)
+    }
+
+    private fun schedulePersistStrokeCache() {
+        val store = strokeCacheStore ?: return
+        cacheSaveJob?.cancel()
+        cacheSaveJob = viewModelScope.launch {
+            delay(1_200L)
+            val snapshot = manualWallStrokes.value
+            if (snapshot.isNotEmpty()) {
+                store.saveCache(
+                    seedGeneratedAt = wallSeedGeneratedAt,
+                    seedCheckedAtMs = wallSeedCheckedAtMs,
+                    watermarkMs = wallWatermarkMs,
+                    strokes = snapshot
+                )
+            }
+        }
+    }
+
+    private fun ingestDeltaBatch(batch: WallStrokeDeltaBatch) {
+        if (batch.removedIds.isNotEmpty()) {
+            deletedStrokeIdsFlow.update { it + batch.removedIds }
+        }
+        val nextList = if (batch.isBootstrap) {
+            isGlobalWallCappedFlow.value = batch.addedOrModified.size >= WallRepository.WALL_GLOBAL_BOOTSTRAP_LIMIT.toInt()
+            batch.addedOrModified.filterNot { it.id in deletedStrokeIdsFlow.value }
+        } else {
+            WallStrokeCacheStore.mergeDelta(
+                existing = manualWallStrokes.value,
+                addedOrModified = batch.addedOrModified,
+                removedIds = batch.removedIds,
+                deletedIds = deletedStrokeIdsFlow.value
+            )
+        }
+        manualWallStrokes.value = nextList
+        wallWatermarkMs = WallStrokeCacheStore.computeWatermarkMs(nextList, wallWatermarkMs)
+        wallSyncMetaFlow.value = WallSyncMeta(loaded = true, errorMessage = null)
+        if (_uiState.value.isServerQuotaExceeded) {
+            _uiState.update { it.copy(isServerQuotaExceeded = false, isServerQuotaDismissed = false) }
+        }
+        if (batch.addedOrModified.isNotEmpty() || batch.removedIds.isNotEmpty() || batch.isBootstrap) {
+            schedulePersistStrokeCache()
+        }
+    }
+
+    private fun startCacheSeedAndDeltaWallSync() {
+        viewModelScope.launch {
+            // 1. Instant 0-read hydration from on-device cache
+            strokeCacheStore?.loadCache()?.let { cached ->
+                if (cached.strokes.isNotEmpty()) {
+                    wallSeedGeneratedAt = cached.seedGeneratedAt
+                    wallSeedCheckedAtMs = cached.seedCheckedAtMs
+                    wallWatermarkMs = cached.watermarkMs
+                    isGlobalWallCappedFlow.value = false
+                    manualWallStrokes.value = cached.strokes
+                    wallSyncMetaFlow.value = WallSyncMeta(loaded = true, errorMessage = null)
+                }
+            }
+
+            // 2. Refresh historical baseline from zero-read CDN wall-seed.json (at most every 4h)
+            strokeCacheStore?.fetchCdnSeedIfNeeded(
+                currentSeedGeneratedAt = wallSeedGeneratedAt,
+                currentSeedCheckedAtMs = wallSeedCheckedAtMs,
+                hasExistingStrokes = manualWallStrokes.value.isNotEmpty(),
+                force = false
+            )?.let { seed ->
+                wallSeedGeneratedAt = seed.seedGeneratedAt
+                wallSeedCheckedAtMs = seed.seedCheckedAtMs
+                if (seed.strokes.isNotEmpty()) {
+                    val merged = WallStrokeCacheStore.mergeSeedBaseline(
+                        seedStrokes = seed.strokes,
+                        seedWatermarkMs = seed.watermarkMs,
+                        existingStrokes = manualWallStrokes.value,
+                        deletedIds = deletedStrokeIdsFlow.value
+                    )
+                    manualWallStrokes.value = merged
+                    wallWatermarkMs = WallStrokeCacheStore.computeWatermarkMs(merged, seed.watermarkMs)
+                    isGlobalWallCappedFlow.value = false
+                    wallSyncMetaFlow.value = WallSyncMeta(loaded = true, errorMessage = null)
+                    schedulePersistStrokeCache()
+                } else {
+                    schedulePersistStrokeCache()
+                }
+            }
+
+            // 3. Cold first-run fallback if neither local cache nor CDN wall-seed.json exists yet
+            if (manualWallStrokes.value.isEmpty()) {
+                val bootstrap = repository.fetchPublicWallStrokesDeltaOnce(
+                    sinceMs = 0L,
+                    forUserId = currentUserId
+                )
+                bootstrap.onSuccess { batch ->
+                    ingestDeltaBatch(batch)
+                }.onFailure { err ->
+                    Log.w(TAG, "Error bootstrapping public wall strokes", err)
+                    if (err.isServerQuotaExceededError()) {
+                        _uiState.update { it.copy(isServerQuotaExceeded = true, isServerQuotaDismissed = false) }
+                    }
+                    wallSyncMetaFlow.value = WallSyncMeta(
+                        loaded = false,
+                        errorMessage = err.localizedMessage ?: "Unable to sync public wall"
+                    )
+                }
+            }
+
+            // 4. Stream ONLY live deltas (`createdAt > wallWatermarkMs - 5s`) while live sync + foreground
+            combine(liveWallStreamFlow, appInForegroundFlow) { liveEnabled, inForeground ->
+                liveEnabled && inForeground
+            }
+                .distinctUntilChanged()
+                .collectLatest { shouldStream ->
+                    if (!shouldStream) return@collectLatest
+                    val sinceMs = wallWatermarkMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    repository.observePublicWallStrokesDelta(
+                        sinceMs = sinceMs,
+                        forUserId = currentUserId,
+                        onError = { err ->
+                            Log.w(TAG, "Error observing live wall delta", err)
+                            if (err.isServerQuotaExceededError()) {
+                                _uiState.update {
+                                    it.copy(isServerQuotaExceeded = true, isServerQuotaDismissed = false)
+                                }
+                            }
+                            if (manualWallStrokes.value.isEmpty()) {
+                                wallSyncMetaFlow.value = WallSyncMeta(
+                                    loaded = false,
+                                    errorMessage = err.localizedMessage ?: "Unable to sync public wall"
+                                )
+                            }
+                        }
+                    ).collect { batch ->
+                        ingestDeltaBatch(batch)
+                    }
+                }
         }
     }
 
@@ -557,36 +670,65 @@ class WallViewModel(
         }
     }
 
-    private fun observeWallAdmires() {
+    private fun observeWallAdmiresSetting() {
         viewModelScope.launch {
-            combine(liveAdmiresStreamFlow, appInForegroundFlow) { enabled, inForeground ->
-                enabled to inForeground
-            }.distinctUntilChanged().flatMapLatest { (enabled, inForeground) ->
-                when {
-                    !enabled -> flowOf(emptyList())
-                    !inForeground -> emptyFlow()
-                    else -> repository.observePublicAdmires()
-                }
-            }.collect { admires: List<WallAdmire> ->
-                val counts = HashMap<String, Int>()
-                val mine = HashSet<String>()
-                var received = 0
-                for (a in admires) {
-                    counts[a.strokeId] = (counts[a.strokeId] ?: 0) + 1
-                    if (a.userId == currentUserId) {
-                        mine.add(a.strokeId)
-                    }
-                    if (a.strokeAuthorId == currentUserId) {
-                        received++
+            liveAdmiresStreamFlow.collect { enabled ->
+                if (!enabled) {
+                    admiresLoadedAtMs = 0L
+                    _uiState.update {
+                        it.copy(
+                            admireCountsByStroke = emptyMap(),
+                            myAdmiredStrokeIds = emptySet(),
+                            totalAdmiresReceived = 0
+                        )
                     }
                 }
-                _uiState.update {
-                    it.copy(
-                        admireCountsByStroke = counts,
-                        myAdmiredStrokeIds = mine,
-                        totalAdmiresReceived = received
-                    )
+            }
+        }
+    }
+
+    /**
+     * Lazy, 5-minute-cached admire loader (0 Firestore reads on app startup).
+     * Triggered only when inspecting a stroke or opening Artist Studio.
+     */
+    fun ensureAdmiresLoaded(force: Boolean = false) {
+        if (!_uiState.value.performanceSettings.liveAdmiresStream) return
+        val now = System.currentTimeMillis()
+        if (!force && (admiresLoading || (admiresLoadedAtMs > 0L && (now - admiresLoadedAtMs) < ADMIRES_CACHE_TTL_MS))) {
+            return
+        }
+        admiresLoading = true
+        viewModelScope.launch {
+            try {
+                val res = repository.fetchPublicAdmiresOnce(limitCount = 250L)
+                res.onSuccess { admires: List<WallAdmire> ->
+                    admiresLoadedAtMs = System.currentTimeMillis()
+                    val counts = HashMap<String, Int>()
+                    val mine = HashSet<String>()
+                    var received = 0
+                    for (a in admires) {
+                        counts[a.strokeId] = (counts[a.strokeId] ?: 0) + 1
+                        if (a.userId == currentUserId) {
+                            mine.add(a.strokeId)
+                        }
+                        if (a.strokeAuthorId == currentUserId) {
+                            received++
+                        }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            admireCountsByStroke = counts,
+                            myAdmiredStrokeIds = mine,
+                            totalAdmiresReceived = received
+                        )
+                    }
+                }.onFailure { err ->
+                    if (err.isServerQuotaExceededError()) {
+                        _uiState.update { it.copy(isServerQuotaExceeded = true, isServerQuotaDismissed = false) }
+                    }
                 }
+            } finally {
+                admiresLoading = false
             }
         }
     }
@@ -594,15 +736,7 @@ class WallViewModel(
     fun updatePerformanceSettings(settings: PerformanceSettings) {
         val prev = _uiState.value.performanceSettings
         _uiState.update { it.copy(performanceSettings = settings) }
-        if (prev.liveWallStream && !settings.liveWallStream) {
-            // Snapshot currently visible strokes into manual cache so canvas stays populated
-            val current = (wallFeedState.value as? WallFeedState.Ready)?.strokes
-            if (current != null) {
-                manualWallStrokes.value = current
-            } else {
-                manualRefreshWall(silent = true)
-            }
-        } else if (!prev.liveWallStream && settings.liveWallStream) {
+        if (!prev.liveWallStream && settings.liveWallStream) {
             showNotice("Live wall sync resumed.")
         }
         if (!settings.animationsEnabled) {
@@ -614,30 +748,35 @@ class WallViewModel(
         if (_uiState.value.isRefreshingWall) return
         _uiState.update { it.copy(isRefreshingWall = true) }
         viewModelScope.launch {
-            val cam = _uiState.value.camera
-            val vp = viewportSizeFlow.value
-            val visibleSectors = WallSectorMath.visibleSectorIds(
-                centerX = cam.centerX,
-                centerY = cam.centerY,
-                zoom = cam.zoom,
-                viewportWidthPx = vp.first,
-                viewportHeightPx = vp.second,
-                maxSectors = 4
-            )
-            val res = repository.fetchPublicWallStrokesOnce(forUserId = currentUserId)
-            val fetchedList = res.getOrNull().orEmpty()
-            if (fetchedList.size >= 350) {
-                fetchAndCacheSectors(visibleSectors)
-            }
-            _uiState.update { it.copy(isRefreshingWall = false) }
-            res.onSuccess { list ->
-                manualWallStrokes.value = list
-                if (_uiState.value.isServerQuotaExceeded) {
-                    _uiState.update { it.copy(isServerQuotaExceeded = false, isServerQuotaDismissed = false) }
+            if (manualWallStrokes.value.isEmpty()) {
+                strokeCacheStore?.fetchCdnSeedIfNeeded(
+                    currentSeedGeneratedAt = wallSeedGeneratedAt,
+                    currentSeedCheckedAtMs = wallSeedCheckedAtMs,
+                    hasExistingStrokes = false,
+                    force = true
+                )?.let { seed ->
+                    wallSeedGeneratedAt = seed.seedGeneratedAt
+                    wallSeedCheckedAtMs = seed.seedCheckedAtMs
+                    if (seed.strokes.isNotEmpty()) {
+                        manualWallStrokes.value = seed.strokes
+                        wallWatermarkMs = seed.watermarkMs
+                        isGlobalWallCappedFlow.value = false
+                        wallSyncMetaFlow.value = WallSyncMeta(loaded = true, errorMessage = null)
+                        schedulePersistStrokeCache()
+                    }
                 }
+            }
+            val res = repository.fetchPublicWallStrokesDeltaOnce(
+                sinceMs = wallWatermarkMs,
+                forUserId = currentUserId
+            )
+            _uiState.update { it.copy(isRefreshingWall = false) }
+            res.onSuccess { batch ->
+                ingestDeltaBatch(batch)
                 if (!silent) {
-                    val totalVisibleCount = (wallFeedState.value as? WallFeedState.Ready)?.strokes?.size ?: list.size
-                    showNotice("Wall refreshed ($totalVisibleCount strokes).")
+                    val totalVisibleCount = (wallFeedState.value as? WallFeedState.Ready)?.strokes?.size
+                        ?: manualWallStrokes.value.size
+                    showNotice("Wall up to date ($totalVisibleCount strokes).")
                 }
             }.onFailure { err ->
                 reportCloudError(err, "Could not refresh wall.", showToastIfNotQuota = !silent)
@@ -1103,10 +1242,9 @@ class WallViewModel(
                 sectorCacheFlow.update { cache ->
                     cache.mapValues { (_, list) -> list.filterNot { it.id == targetStrokeId } }
                 }
+                manualWallStrokes.update { list -> list.filterNot { it.id == targetStrokeId } }
+                schedulePersistStrokeCache()
                 showNotice("Last stroke undone (+1 hourly quota restored).")
-                if (!_uiState.value.performanceSettings.liveWallStream) {
-                    manualRefreshWall(silent = true)
-                }
             }.onFailure { err ->
                 showNotice(err.localizedMessage ?: "Unable to undo stroke.")
             }
@@ -1699,6 +1837,7 @@ class WallViewModel(
         private const val TAG = "WallViewModel"
         private const val STOP_TIMEOUT_MILLIS = 60_000L
         private const val PREF_SYNC_DEBOUNCE_MILLIS = 8_000L
+        private const val ADMIRES_CACHE_TTL_MS = 300_000L
         const val MIN_ZOOM = 0.2f
         const val MAX_ZOOM = 6.0f
         private const val WORLD_LIMIT = 950_000f

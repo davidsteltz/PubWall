@@ -35,11 +35,11 @@ jobs:
           mkdir -p /tmp/pubwall-canvas
           npm install --prefix /tmp/pubwall-canvas @napi-rs/canvas
 
-      - name: Render 4K wall snapshot & thumbnail
+      - name: Render 4K wall snapshot, thumbnail & CDN seed
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           CANVAS_MODULE_DIR: /tmp/pubwall-canvas
-          FORCE_SNAPSHOT: ${{ github.event_name == 'workflow_dispatch' && inputs.force || 'true' }}
+          FORCE_SNAPSHOT: ${{ github.event_name == 'workflow_dispatch' && inputs.force || 'false' }}
         run: node scripts/capture-wall-snapshot.mjs
 
       - name: Commit & publish archive to GitHub Pages

@@ -97,7 +97,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 private const val MINIMAP_ZOOM_MIN = 0.35f
-private const val MINIMAP_ZOOM_MAX = 14f
+private const val MINIMAP_DEFAULT_ZOOM = 14f
+private const val MINIMAP_ZOOM_MAX = 28f
 private const val WORLD_BOUND_LIMIT = 950_000f
 
 data class FreshInkPulse(
@@ -246,9 +247,10 @@ fun WallMinimap(
     var cardSizePx by remember { mutableStateOf(IntSize.Zero) }
     var isMovingCard by remember { mutableStateOf(false) }
 
-    // Independent minimap zoom & pan state (Auto-Fit by default; 0.35x .. 14x custom zoom)
+    // Independent minimap zoom & pan state (defaults to 14x centered on viewport; 0.35x .. 28x custom zoom)
     var isCustomView by remember { mutableStateOf(false) }
-    var minimapZoom by remember { mutableFloatStateOf(1f) }
+    var hasInitializedDefaultZoom by remember { mutableStateOf(false) }
+    var minimapZoom by remember { mutableFloatStateOf(MINIMAP_DEFAULT_ZOOM) }
     var customCenterX by remember { mutableFloatStateOf(0f) }
     var customCenterY by remember { mutableFloatStateOf(0f) }
     var customBaseHalfW by remember { mutableFloatStateOf(1350f) }
@@ -367,6 +369,24 @@ fun WallMinimap(
         val latestOnNavigate by rememberUpdatedState(onNavigateToWorld)
         val latestOnGlide by rememberUpdatedState(onGlideToWorld ?: onNavigateToWorld)
 
+        fun initializeDefaultZoom(targetX: Float = latestCamera.centerX, targetY: Float = latestCamera.centerY) {
+            val fit = MinimapBounds.compute(strokes, latestCamera, latestViewportSize)
+            customBaseHalfW = fit.halfW.coerceAtLeast(300f)
+            customBaseHalfH = fit.halfH.coerceAtLeast(220f)
+            customCenterX = targetX.coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
+            customCenterY = targetY.coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
+            minimapZoom = MINIMAP_DEFAULT_ZOOM
+            isCustomView = true
+            hasInitializedDefaultZoom = true
+            frozenBounds = null
+        }
+
+        LaunchedEffect(visible) {
+            if (visible && !hasInitializedDefaultZoom) {
+                initializeDefaultZoom(latestCamera.centerX, latestCamera.centerY)
+            }
+        }
+
         fun ensureCustomFrom(bounds: MinimapBounds) {
             if (!isCustomView) {
                 customCenterX = bounds.centerX
@@ -375,6 +395,7 @@ fun WallMinimap(
                 customBaseHalfH = bounds.halfH.coerceAtLeast(220f)
                 minimapZoom = 1f
                 isCustomView = true
+                hasInitializedDefaultZoom = true
             }
         }
 
@@ -436,9 +457,13 @@ fun WallMinimap(
         }
 
         fun resetMinimapView() {
-            isCustomView = false
-            minimapZoom = 1f
-            frozenBounds = null
+            if (isCustomView) {
+                isCustomView = false
+                minimapZoom = 1f
+                frozenBounds = null
+            } else {
+                initializeDefaultZoom(latestCamera.centerX, latestCamera.centerY)
+            }
         }
 
         fun navigateFromMiniPointer(pos: Offset, bounds: MinimapBounds) {
@@ -1054,7 +1079,7 @@ fun WallMinimap(
                         contentDescription = stringResource(R.string.explorer_jump_origin),
                         testTag = "minimap_origin_button",
                         onClick = {
-                            resetMinimapView()
+                            initializeDefaultZoom(0f, 0f)
                             onJumpOrigin()
                         },
                         modifier = Modifier.weight(1f)
@@ -1065,8 +1090,9 @@ fun WallMinimap(
                         contentDescription = stringResource(R.string.minimap_center_desc),
                         testTag = "minimap_center_button",
                         onClick = {
-                            resetMinimapView()
                             onCenterArtwork()
+                            hasInitializedDefaultZoom = false
+                            isCustomView = false
                         },
                         modifier = Modifier.weight(1f)
                     )
@@ -1076,8 +1102,9 @@ fun WallMinimap(
                         contentDescription = stringResource(R.string.minimap_random_desc),
                         testTag = "minimap_random_button",
                         onClick = {
-                            resetMinimapView()
                             onRandomArtwork()
+                            hasInitializedDefaultZoom = false
+                            isCustomView = false
                         },
                         modifier = Modifier.weight(1f)
                     )

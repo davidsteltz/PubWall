@@ -120,6 +120,8 @@ import com.example.data.WallAdmire
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
+import com.example.data.WallStrokeCacheStore
+import com.example.data.WallStrokeDeltaBatch
 import com.example.data.WallStrokeMerger
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
@@ -351,10 +353,17 @@ fun GuestWallScreen(
     val isQuotaExhausted = strokesRemaining <= 0
 
     val publicWallRepository = remember(context) { WallRepository(context) }
+    val strokeCacheStore = remember(context) { WallStrokeCacheStore(context) }
     var publicWallStrokes by remember { mutableStateOf<List<WallStroke>>(emptyList()) }
     var sectorStrokeCache by remember { mutableStateOf<Map<String, List<WallStroke>>>(emptyMap()) }
     var activeSectorStrokes by remember { mutableStateOf<List<WallStroke>>(emptyList()) }
     var publicAdmires by remember { mutableStateOf<List<WallAdmire>>(emptyList()) }
+    var admiresLoadedAtMs by remember { mutableLongStateOf(0L) }
+    var wallWatermarkMs by remember { mutableLongStateOf(0L) }
+    var wallSeedGeneratedAt by remember { mutableStateOf("") }
+    var wallSeedCheckedAtMs by remember { mutableLongStateOf(0L) }
+    var wallCacheHydrated by remember { mutableStateOf(false) }
+    var isPublicWallCapped by remember { mutableStateOf(false) }
     var hasInitializedPublicIds by remember { mutableStateOf(false) }
     var knownPublicIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var freshInkPulses by remember { mutableStateOf<List<FreshInkPulse>>(emptyList()) }
@@ -364,7 +373,6 @@ fun GuestWallScreen(
     val animationsOn = performanceSettings.animationsEnabled
     val liveWallOn = performanceSettings.liveWallStream
     val liveAdmiresOn = performanceSettings.liveAdmiresStream
-    val currentCenterChunkId = WallSectorMath.chunkIdFor(camera.centerX, camera.centerY)
 
     LaunchedEffect(animationsOn, liveWallOn) {
         if (!animationsOn || !liveWallOn) {
@@ -374,58 +382,113 @@ fun GuestWallScreen(
     }
 
     val latestAnimationsOn by rememberUpdatedState(animationsOn)
-    val isPublicWallCapped = publicWallStrokes.size >= (if (liveWallOn) 600 else 350)
     var serverQuotaExceeded by remember { mutableStateOf(false) }
     var serverQuotaDismissed by remember { mutableStateOf(false) }
 
-    LaunchedEffect(publicWallRepository, liveWallOn, allowLiveCloudStreams) {
-        if (liveWallOn && allowLiveCloudStreams) {
-            publicWallRepository.observePublicWallStrokesReadOnly(
-                onError = { err ->
-                    if (err.isServerQuotaExceededError()) {
-                        serverQuotaExceeded = true
-                        serverQuotaDismissed = false
-                    }
-                }
-            ).collect { strokes ->
-                if (strokes.isNotEmpty() && serverQuotaExceeded) {
-                    serverQuotaExceeded = false
-                    serverQuotaDismissed = false
-                }
-                publicWallStrokes = strokes
-                val currentIds = strokes.map { it.id }.toSet()
-                if (!hasInitializedPublicIds || !latestAnimationsOn) {
-                    knownPublicIds = currentIds
-                    hasInitializedPublicIds = true
-                } else {
-                    val now = System.currentTimeMillis()
-                    val newlyArrived = strokes.filter {
-                        it.id !in knownPublicIds && WallStrokeMerger.isFreshLiveStroke(it, now)
-                    }
-                    knownPublicIds = currentIds
-                    if (newlyArrived.isNotEmpty()) {
-                        val added = newlyArrived.map { s ->
-                            FreshInkPulse(
-                                id = s.id,
-                                worldX = ((s.minX + s.maxX) * 0.5).toFloat(),
-                                worldY = ((s.minY + s.maxY) * 0.5).toFloat(),
-                                authorName = s.authorName.ifBlank { "Artist" },
-                                createdAtMs = now
-                            )
-                        }
-                        freshInkPulses = (freshInkPulses.filter { now - it.createdAtMs < 12_000L } + added).takeLast(12)
-                        latestFreshInk = added.last()
-                    }
-                }
+    fun applyGuestDeltaBatch(batch: WallStrokeDeltaBatch, emitPulses: Boolean) {
+        if (serverQuotaExceeded && (batch.addedOrModified.isNotEmpty() || batch.isBootstrap)) {
+            serverQuotaExceeded = false
+            serverQuotaDismissed = false
+        }
+        val prevKnown = knownPublicIds
+        val nextList = if (batch.isBootstrap) {
+            isPublicWallCapped = batch.addedOrModified.size >= WallRepository.WALL_GLOBAL_BOOTSTRAP_LIMIT.toInt()
+            batch.addedOrModified
+        } else {
+            WallStrokeCacheStore.mergeDelta(
+                existing = publicWallStrokes,
+                addedOrModified = batch.addedOrModified,
+                removedIds = batch.removedIds
+            )
+        }
+        publicWallStrokes = nextList
+        wallWatermarkMs = WallStrokeCacheStore.computeWatermarkMs(nextList, wallWatermarkMs)
+        val currentIds = nextList.map { it.id }.toSet()
+        if (!hasInitializedPublicIds || batch.isBootstrap || !emitPulses || !latestAnimationsOn) {
+            knownPublicIds = currentIds
+            hasInitializedPublicIds = true
+        } else {
+            val now = System.currentTimeMillis()
+            val newlyArrived = batch.addedOrModified.filter {
+                it.id !in prevKnown && WallStrokeMerger.isFreshLiveStroke(it, now)
             }
-        } else if (!liveWallOn && publicWallStrokes.isEmpty()) {
-            val fetched = publicWallRepository.fetchPublicWallStrokesOnce()
-            fetched.onSuccess { strokes ->
-                serverQuotaExceeded = false
-                serverQuotaDismissed = false
-                publicWallStrokes = strokes
-                knownPublicIds = strokes.map { it.id }.toSet()
+            knownPublicIds = currentIds
+            if (newlyArrived.isNotEmpty()) {
+                val added = newlyArrived.map { s ->
+                    FreshInkPulse(
+                        id = s.id,
+                        worldX = ((s.minX + s.maxX) * 0.5).toFloat(),
+                        worldY = ((s.minY + s.maxY) * 0.5).toFloat(),
+                        authorName = s.authorName.ifBlank { "Artist" },
+                        createdAtMs = now
+                    )
+                }
+                freshInkPulses = (freshInkPulses.filter { now - it.createdAtMs < 12_000L } + added).takeLast(12)
+                latestFreshInk = added.last()
+            }
+        }
+        if (batch.addedOrModified.isNotEmpty() || batch.removedIds.isNotEmpty() || batch.isBootstrap) {
+            val snapshot = nextList
+            val wm = wallWatermarkMs
+            val gen = wallSeedGeneratedAt
+            val chk = wallSeedCheckedAtMs
+            scope.launch {
+                strokeCacheStore.saveCache(
+                    seedGeneratedAt = gen,
+                    seedCheckedAtMs = chk,
+                    watermarkMs = wm,
+                    strokes = snapshot
+                )
+            }
+        }
+    }
+
+    // Step 1 + 2: Hydrate from on-device cache & zero-read CDN wall-seed.json before opening Firestore
+    LaunchedEffect(strokeCacheStore, publicWallRepository) {
+        strokeCacheStore.loadCache()?.let { cached ->
+            if (cached.strokes.isNotEmpty()) {
+                wallSeedGeneratedAt = cached.seedGeneratedAt
+                wallSeedCheckedAtMs = cached.seedCheckedAtMs
+                wallWatermarkMs = cached.watermarkMs
+                publicWallStrokes = cached.strokes
+                knownPublicIds = cached.strokes.map { it.id }.toSet()
                 hasInitializedPublicIds = true
+                isPublicWallCapped = false
+            }
+        }
+
+        strokeCacheStore.fetchCdnSeedIfNeeded(
+            currentSeedGeneratedAt = wallSeedGeneratedAt,
+            currentSeedCheckedAtMs = wallSeedCheckedAtMs,
+            hasExistingStrokes = publicWallStrokes.isNotEmpty(),
+            force = false
+        )?.let { seed ->
+            wallSeedGeneratedAt = seed.seedGeneratedAt
+            wallSeedCheckedAtMs = seed.seedCheckedAtMs
+            if (seed.strokes.isNotEmpty()) {
+                val merged = WallStrokeCacheStore.mergeSeedBaseline(
+                    seedStrokes = seed.strokes,
+                    seedWatermarkMs = seed.watermarkMs,
+                    existingStrokes = publicWallStrokes
+                )
+                publicWallStrokes = merged
+                wallWatermarkMs = WallStrokeCacheStore.computeWatermarkMs(merged, seed.watermarkMs)
+                knownPublicIds = merged.map { it.id }.toSet()
+                hasInitializedPublicIds = true
+                isPublicWallCapped = false
+                strokeCacheStore.saveCache(
+                    seedGeneratedAt = wallSeedGeneratedAt,
+                    seedCheckedAtMs = wallSeedCheckedAtMs,
+                    watermarkMs = wallWatermarkMs,
+                    strokes = merged
+                )
+            }
+        }
+
+        if (publicWallStrokes.isEmpty()) {
+            val fetched = publicWallRepository.fetchPublicWallStrokesDeltaOnce(sinceMs = 0L)
+            fetched.onSuccess { batch ->
+                applyGuestDeltaBatch(batch, emitPulses = false)
             }.onFailure { err ->
                 if (err.isServerQuotaExceededError()) {
                     serverQuotaExceeded = true
@@ -433,31 +496,37 @@ fun GuestWallScreen(
                 }
             }
         }
+        wallCacheHydrated = true
     }
 
-    // Live stream for the focused center sector only once the global wall stream reaches its cap
-    LaunchedEffect(publicWallRepository, currentCenterChunkId, liveWallOn, isPublicWallCapped, allowLiveCloudStreams) {
-        if (!liveWallOn || !isPublicWallCapped) {
-            activeSectorStrokes = emptyList()
-            return@LaunchedEffect
-        }
-        if (!allowLiveCloudStreams) return@LaunchedEffect
-        publicWallRepository.observeSectorStrokes(chunkId = currentCenterChunkId).collect { strokes ->
-            activeSectorStrokes = strokes
+    // Step 3: Stream ONLY live deltas (`createdAt > wallWatermarkMs - 5s`) when liveWallOn & foreground
+    LaunchedEffect(publicWallRepository, wallCacheHydrated, liveWallOn, allowLiveCloudStreams) {
+        if (!wallCacheHydrated || !liveWallOn || !allowLiveCloudStreams) return@LaunchedEffect
+        val sinceMs = wallWatermarkMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        publicWallRepository.observePublicWallStrokesDelta(
+            sinceMs = sinceMs,
+            onError = { err ->
+                if (err.isServerQuotaExceededError()) {
+                    serverQuotaExceeded = true
+                    serverQuotaDismissed = false
+                }
+            }
+        ).collect { batch ->
+            applyGuestDeltaBatch(batch, emitPulses = true)
         }
     }
 
-    // Debounced on-demand sector-chunked loader (only active once global stream reaches its cap)
+    // Debounced on-demand sector-chunked loader (only active if cold bootstrap hit 1,200 cap)
     LaunchedEffect(publicWallRepository, camera, viewportSize, isPublicWallCapped, allowLiveCloudStreams) {
         if (!isPublicWallCapped || !allowLiveCloudStreams) return@LaunchedEffect
-        delay(450L)
+        delay(550L)
         val visibleIds = WallSectorMath.visibleSectorIds(
             centerX = camera.centerX,
             centerY = camera.centerY,
             zoom = camera.zoom,
             viewportWidthPx = if (viewportSize.width > 0) viewportSize.width.toFloat() else 1080f,
             viewportHeightPx = if (viewportSize.height > 0) viewportSize.height.toFloat() else 2200f,
-            maxSectors = 4
+            maxSectors = 3
         )
         val missing = visibleIds.filter { it !in sectorStrokeCache }
         if (missing.isEmpty()) return@LaunchedEffect
@@ -496,12 +565,25 @@ fun GuestWallScreen(
         notice = "Landed on the frontier · Sector ($sx, $sy)"
     }
 
-    LaunchedEffect(publicWallRepository, liveAdmiresOn, allowLiveCloudStreams) {
+    // Lazy admires loader (0 Firestore reads on startup; loads only when inspecting or opening Studio)
+    LaunchedEffect(publicWallRepository, liveAdmiresOn, showStudioSheet, inspectedStroke != null) {
         if (!liveAdmiresOn) {
             publicAdmires = emptyList()
-        } else if (allowLiveCloudStreams) {
-            publicWallRepository.observePublicAdmiresReadOnly().collect { list ->
-                publicAdmires = list
+            admiresLoadedAtMs = 0L
+        } else if (showStudioSheet || inspectedStroke != null) {
+            val now = System.currentTimeMillis()
+            if (admiresLoadedAtMs == 0L || (now - admiresLoadedAtMs) >= 300_000L) {
+                publicWallRepository.fetchPublicAdmiresOnce(limitCount = 250L)
+                    .onSuccess { list ->
+                        publicAdmires = list
+                        admiresLoadedAtMs = System.currentTimeMillis()
+                    }
+                    .onFailure { err ->
+                        if (err.isServerQuotaExceededError()) {
+                            serverQuotaExceeded = true
+                            serverQuotaDismissed = false
+                        }
+                    }
             }
         }
     }
@@ -663,38 +745,29 @@ fun GuestWallScreen(
         if (isRefreshingWall) return
         isRefreshingWall = true
         scope.launch {
-            val visibleIds = WallSectorMath.visibleSectorIds(
-                centerX = camera.centerX,
-                centerY = camera.centerY,
-                zoom = camera.zoom,
-                viewportWidthPx = if (viewportSize.width > 0) viewportSize.width.toFloat() else 1080f,
-                viewportHeightPx = if (viewportSize.height > 0) viewportSize.height.toFloat() else 2200f,
-                maxSectors = 4
-            )
-            val result = publicWallRepository.fetchPublicWallStrokesOnce()
-            val fetchedStrokes = result.getOrNull().orEmpty()
-            if (fetchedStrokes.size >= 350) {
-                val refreshedSectors = coroutineScope {
-                    visibleIds.map { chunkId ->
-                        async {
-                            publicWallRepository.fetchSectorStrokes(chunkId = chunkId)
-                                .getOrNull()
-                                ?.let { chunkId to it }
-                        }
-                    }.awaitAll().filterNotNull().toMap()
-                }
-                if (refreshedSectors.isNotEmpty()) {
-                    sectorStrokeCache = WallStrokeMerger.putLru(sectorStrokeCache, refreshedSectors)
+            if (publicWallStrokes.isEmpty()) {
+                strokeCacheStore.fetchCdnSeedIfNeeded(
+                    currentSeedGeneratedAt = wallSeedGeneratedAt,
+                    currentSeedCheckedAtMs = wallSeedCheckedAtMs,
+                    hasExistingStrokes = false,
+                    force = true
+                )?.let { seed ->
+                    wallSeedGeneratedAt = seed.seedGeneratedAt
+                    wallSeedCheckedAtMs = seed.seedCheckedAtMs
+                    if (seed.strokes.isNotEmpty()) {
+                        publicWallStrokes = seed.strokes
+                        wallWatermarkMs = seed.watermarkMs
+                        knownPublicIds = seed.strokes.map { it.id }.toSet()
+                        hasInitializedPublicIds = true
+                        isPublicWallCapped = false
+                    }
                 }
             }
-            result.onSuccess { strokes ->
-                serverQuotaExceeded = false
-                serverQuotaDismissed = false
-                publicWallStrokes = strokes
-                knownPublicIds = strokes.map { it.id }.toSet()
-                hasInitializedPublicIds = true
-                val mergedCount = WallStrokeMerger.merge(strokes, sectorStrokeCache, activeSectorStrokes).size
-                notice = "Wall refreshed · $mergedCount strokes"
+            val result = publicWallRepository.fetchPublicWallStrokesDeltaOnce(sinceMs = wallWatermarkMs)
+            result.onSuccess { batch ->
+                applyGuestDeltaBatch(batch, emitPulses = false)
+                val mergedCount = WallStrokeMerger.merge(publicWallStrokes, sectorStrokeCache, activeSectorStrokes).size
+                notice = "Wall up to date · $mergedCount strokes"
             }.onFailure { err ->
                 if (err.isServerQuotaExceededError()) {
                     serverQuotaExceeded = true
