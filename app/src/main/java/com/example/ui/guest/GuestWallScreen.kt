@@ -196,10 +196,28 @@ fun GuestWallScreen(
         soundEngine.setEnabled(performanceSettings.studioSoundEnabled)
     }
 
+    var isAppInForeground by remember { mutableStateOf(true) }
+    var allowLiveCloudStreams by remember { mutableStateOf(true) }
+
+    LaunchedEffect(isAppInForeground) {
+        if (isAppInForeground) {
+            allowLiveCloudStreams = true
+        } else {
+            delay(60_000L)
+            allowLiveCloudStreams = false
+        }
+    }
+
     DisposableEffect(lifecycleOwner, soundEngine) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                soundEngine.endStroke()
+            when (event) {
+                Lifecycle.Event.ON_START -> isAppInForeground = true
+                Lifecycle.Event.ON_PAUSE -> soundEngine.endStroke()
+                Lifecycle.Event.ON_STOP -> {
+                    soundEngine.endStroke()
+                    isAppInForeground = false
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -346,12 +364,12 @@ fun GuestWallScreen(
     }
 
     val latestAnimationsOn by rememberUpdatedState(animationsOn)
-    val isPublicWallCapped = publicWallStrokes.size >= (if (liveWallOn) 1200 else 450)
+    val isPublicWallCapped = publicWallStrokes.size >= (if (liveWallOn) 600 else 350)
     var serverQuotaExceeded by remember { mutableStateOf(false) }
     var serverQuotaDismissed by remember { mutableStateOf(false) }
 
-    LaunchedEffect(publicWallRepository, liveWallOn) {
-        if (liveWallOn) {
+    LaunchedEffect(publicWallRepository, liveWallOn, allowLiveCloudStreams) {
+        if (liveWallOn && allowLiveCloudStreams) {
             publicWallRepository.observePublicWallStrokesReadOnly(
                 onError = { err ->
                     if (err.isServerQuotaExceededError()) {
@@ -390,7 +408,7 @@ fun GuestWallScreen(
                     }
                 }
             }
-        } else if (publicWallStrokes.isEmpty()) {
+        } else if (!liveWallOn && publicWallStrokes.isEmpty()) {
             val fetched = publicWallRepository.fetchPublicWallStrokesOnce()
             fetched.onSuccess { strokes ->
                 serverQuotaExceeded = false
@@ -408,27 +426,28 @@ fun GuestWallScreen(
     }
 
     // Live stream for the focused center sector only once the global wall stream reaches its cap
-    LaunchedEffect(publicWallRepository, currentCenterChunkId, liveWallOn, isPublicWallCapped) {
+    LaunchedEffect(publicWallRepository, currentCenterChunkId, liveWallOn, isPublicWallCapped, allowLiveCloudStreams) {
         if (!liveWallOn || !isPublicWallCapped) {
             activeSectorStrokes = emptyList()
             return@LaunchedEffect
         }
+        if (!allowLiveCloudStreams) return@LaunchedEffect
         publicWallRepository.observeSectorStrokes(chunkId = currentCenterChunkId).collect { strokes ->
             activeSectorStrokes = strokes
         }
     }
 
     // Debounced on-demand sector-chunked loader (only active once global stream reaches its cap)
-    LaunchedEffect(publicWallRepository, camera, viewportSize, isPublicWallCapped) {
-        if (!isPublicWallCapped) return@LaunchedEffect
-        delay(260L)
+    LaunchedEffect(publicWallRepository, camera, viewportSize, isPublicWallCapped, allowLiveCloudStreams) {
+        if (!isPublicWallCapped || !allowLiveCloudStreams) return@LaunchedEffect
+        delay(450L)
         val visibleIds = WallSectorMath.visibleSectorIds(
             centerX = camera.centerX,
             centerY = camera.centerY,
             zoom = camera.zoom,
             viewportWidthPx = if (viewportSize.width > 0) viewportSize.width.toFloat() else 1080f,
             viewportHeightPx = if (viewportSize.height > 0) viewportSize.height.toFloat() else 2200f,
-            maxSectors = 9
+            maxSectors = 4
         )
         val missing = visibleIds.filter { it !in sectorStrokeCache }
         if (missing.isEmpty()) return@LaunchedEffect
@@ -467,13 +486,13 @@ fun GuestWallScreen(
         notice = "Landed on the frontier · Sector ($sx, $sy)"
     }
 
-    LaunchedEffect(publicWallRepository, liveAdmiresOn) {
-        if (liveAdmiresOn) {
+    LaunchedEffect(publicWallRepository, liveAdmiresOn, allowLiveCloudStreams) {
+        if (!liveAdmiresOn) {
+            publicAdmires = emptyList()
+        } else if (allowLiveCloudStreams) {
             publicWallRepository.observePublicAdmiresReadOnly().collect { list ->
                 publicAdmires = list
             }
-        } else {
-            publicAdmires = emptyList()
         }
     }
 
@@ -631,11 +650,11 @@ fun GuestWallScreen(
                 zoom = camera.zoom,
                 viewportWidthPx = if (viewportSize.width > 0) viewportSize.width.toFloat() else 1080f,
                 viewportHeightPx = if (viewportSize.height > 0) viewportSize.height.toFloat() else 2200f,
-                maxSectors = 9
+                maxSectors = 4
             )
             val result = publicWallRepository.fetchPublicWallStrokesOnce()
             val fetchedStrokes = result.getOrNull().orEmpty()
-            if (fetchedStrokes.size >= 450) {
+            if (fetchedStrokes.size >= 350) {
                 val refreshedSectors = coroutineScope {
                     visibleIds.map { chunkId ->
                         async {

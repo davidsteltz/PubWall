@@ -80,7 +80,7 @@ class WallRepository(
         emitAll(
             db.collection("wall_strokes")
                 .whereEqualTo("visibility", "public")
-                .limit(1200L)
+                .limit(600L)
                 .snapshots()
                 .map { snapshot ->
                     val rawGoogleName = auth.currentUser?.displayName
@@ -119,7 +119,7 @@ class WallRepository(
     ): Flow<List<WallStroke>> =
         db.collection("wall_strokes")
             .whereEqualTo("visibility", "public")
-            .limit(1200L)
+            .limit(600L)
             .snapshots()
             .map { snapshot ->
                 snapshot.toObjects(
@@ -144,7 +144,7 @@ class WallRepository(
      */
     suspend fun fetchPublicWallStrokesOnce(
         forUserId: String? = null,
-        limitCount: Long = 450L
+        limitCount: Long = 350L
     ): Result<List<WallStroke>> {
         val path = "wall_strokes"
         return try {
@@ -176,13 +176,13 @@ class WallRepository(
 
     /**
      * One-shot sector-chunked fetch (`visibility == "public"` AND `chunkId == chunkId`) so older
-     * neighborhoods remain loadable on demand even after the global live horizon exceeds 1,200 strokes.
+     * neighborhoods remain loadable on demand even after the global live horizon exceeds 600 strokes.
      * Uses two single-field equality filters with client-side timestamp sort to avoid composite index errors.
      */
     suspend fun fetchSectorStrokes(
         chunkId: String,
         forUserId: String? = null,
-        limitCount: Long = 400L
+        limitCount: Long = 250L
     ): Result<List<WallStroke>> {
         val path = "wall_strokes"
         return try {
@@ -221,7 +221,7 @@ class WallRepository(
     fun observeSectorStrokes(
         chunkId: String,
         forUserId: String? = null,
-        limitCount: Long = 400L
+        limitCount: Long = 250L
     ): Flow<List<WallStroke>> =
         db.collection("wall_strokes")
             .whereEqualTo("visibility", "public")
@@ -343,7 +343,7 @@ class WallRepository(
         emitAll(
             db.collection("wall_admires")
                 .whereEqualTo("visibility", "public")
-                .limit(1000L)
+                .limit(300L)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -368,7 +368,7 @@ class WallRepository(
     fun observePublicAdmiresReadOnly(): Flow<List<WallAdmire>> =
         db.collection("wall_admires")
             .whereEqualTo("visibility", "public")
-            .limit(1000L)
+            .limit(300L)
             .snapshots()
             .map { snapshot ->
                 snapshot.toObjects(

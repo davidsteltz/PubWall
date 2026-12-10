@@ -1,4 +1,4 @@
-import { FIREBASE_WEB_CONFIG, isFirebaseWebConfigured } from "./firebase-web-config.js?v=35";
+import { FIREBASE_WEB_CONFIG, isFirebaseWebConfigured } from "./firebase-web-config.js?v=36";
 import {
   ATELIER_PIGMENTS,
   MAX_STROKES_PER_HOUR,
@@ -6,13 +6,13 @@ import {
   formatPublicArtistName,
   maskRawGoogleNameIfUnchanged,
   sanitizeCustomArtistName
-} from "./renderer.js?v=35";
+} from "./renderer.js?v=36";
 
 const FB_VERSION = "11.1.0";
 export const PUBLIC_CONTACT_EMAIL = "projects@steltzdesign.com";
 const BOOTSTRAP_ADMIN_EMAIL_SHA256 = "5092d6fecd27a15908a89884cc08254439f4dc127253a49e564d475e445f7364";
 export const MAX_EXTRA_HOURLY_QUOTA = 500;
-export const WALL_GLOBAL_LIMIT = 1200;
+export const WALL_GLOBAL_LIMIT = 600;
 
 async function matchesBootstrapAdminEmail(email) {
   if (!email || !globalThis.crypto?.subtle) return false;
@@ -299,7 +299,7 @@ export class CloudWallBridge {
     );
   }
 
-  async fetchPublicWallOnce(forUid = null, limitCount = 450) {
+  async fetchPublicWallOnce(forUid = null, limitCount = 350) {
     if (!this.configured || !this.initialized) return [];
     const rawGoogleName = forUid ? (this.auth?.currentUser?.displayName || "") : "";
     const wallQuery = this.sdk.query(
@@ -355,9 +355,9 @@ export class CloudWallBridge {
 
   /**
    * One-shot sector-chunked fetch (`visibility == "public"` AND `chunkId == chunkId`) so older
-   * neighborhoods load on demand even after the global live stream exceeds 1,200 strokes.
+   * neighborhoods load on demand even after the global live stream exceeds WALL_GLOBAL_LIMIT strokes.
    */
-  async fetchSectorStrokes(chunkId, forUid = null, limitCount = 400) {
+  async fetchSectorStrokes(chunkId, forUid = null, limitCount = 250) {
     if (!this.configured || !this.initialized || !chunkId) return [];
     const sectorQuery = this.sdk.query(
       this.sdk.collection(this.db, "wall_strokes"),
@@ -383,7 +383,7 @@ export class CloudWallBridge {
       this.sdk.collection(this.db, "wall_strokes"),
       this.sdk.where("visibility", "==", "public"),
       this.sdk.where("chunkId", "==", chunkId),
-      this.sdk.limit(400)
+      this.sdk.limit(250)
     );
     this.unsubSector = this.sdk.onSnapshot(
       sectorQuery,
@@ -403,7 +403,7 @@ export class CloudWallBridge {
     const admiresQuery = this.sdk.query(
       this.sdk.collection(this.db, "wall_admires"),
       this.sdk.where("visibility", "==", "public"),
-      this.sdk.limit(1000)
+      this.sdk.limit(300)
     );
     this.unsubAdmires = this.sdk.onSnapshot(
       admiresQuery,

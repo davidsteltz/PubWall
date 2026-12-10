@@ -1,6 +1,6 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=35";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=36";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
-import { StudioSoundEngine } from "./studio-audio.js?v=35";
+import { StudioSoundEngine } from "./studio-audio.js?v=36";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -37,7 +37,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=35";
+} from "./renderer.js?v=36";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -293,6 +293,11 @@ const state = {
   notice: null,
   noticeTimer: null,
   viewportSaveTimer: null,
+  cloudPrefSyncTimer: null,
+  pendingCloudPrefs: null,
+  lastSyncedCloudViewport: null,
+  bgSleepTimer: null,
+  listenersSleeping: false,
   cameraGlideRaf: null,
   minimapTransform: null,
   knownCloudIds: null,
@@ -539,7 +544,7 @@ async function fetchVisibleSectorsNow(forceRefresh = false) {
   // Skip redundant per-sector queries when the global wall stream already holds every public stroke
   if (!state.wallIsCapped && !forceRefresh) return;
   const uid = state.user ? state.user.uid : null;
-  const visibleIds = computeVisibleSectorIds(9);
+  const visibleIds = computeVisibleSectorIds(4);
   const targets = visibleIds.filter((id) => {
     if (state.pendingSectorFetches.has(id)) return false;
     return forceRefresh || !state.sectorCache.has(id);
@@ -576,13 +581,14 @@ async function fetchVisibleSectorsNow(forceRefresh = false) {
 }
 
 function scheduleViewportSectorLoad() {
-  if (!cloud.configured || !cloud.initialized) return;
+  if (!cloud.configured || !cloud.initialized || state.listenersSleeping) return;
   if (state.sectorLoadTimer) clearTimeout(state.sectorLoadTimer);
   state.sectorLoadTimer = setTimeout(() => {
     state.sectorLoadTimer = null;
+    if (state.listenersSleeping) return;
     syncActiveSectorSubscription();
     fetchVisibleSectorsNow(false);
-  }, 260);
+  }, 450);
 }
 
 function activeStrokes() {
@@ -1016,23 +1022,65 @@ function renderCanvas() {
   }
 }
 
+const CLOUD_PREF_SYNC_DEBOUNCE_MS = 8000;
+const BG_TAB_LISTENER_SLEEP_MS = 300000; // 5 minutes hidden before detaching live listeners
+
+function flushPendingCloudPrefs() {
+  if (state.cloudPrefSyncTimer) {
+    clearTimeout(state.cloudPrefSyncTimer);
+    state.cloudPrefSyncTimer = null;
+  }
+  const patch = state.pendingCloudPrefs;
+  state.pendingCloudPrefs = null;
+  if (!patch || !state.user || !state.cloudProfile) return;
+
+  const out = { ...patch };
+  if ("lastViewportX" in out && "lastViewportY" in out && "lastViewportZoom" in out) {
+    const prev = state.lastSyncedCloudViewport;
+    const movedEnough =
+      !prev ||
+      Math.hypot(out.lastViewportX - prev.x, out.lastViewportY - prev.y) >= 24 ||
+      Math.abs(out.lastViewportZoom - prev.zoom) >= 0.04;
+    if (!movedEnough) {
+      delete out.lastViewportX;
+      delete out.lastViewportY;
+      delete out.lastViewportZoom;
+    } else {
+      state.lastSyncedCloudViewport = {
+        x: out.lastViewportX,
+        y: out.lastViewportY,
+        zoom: out.lastViewportZoom
+      };
+    }
+  }
+  if (Object.keys(out).length === 0) return;
+  cloud.syncPreferences(state.user.uid, out).catch(() => {});
+}
+
+function scheduleCloudPreferencePatch(patch) {
+  if (!state.user || !state.cloudProfile) return;
+  state.pendingCloudPrefs = { ...(state.pendingCloudPrefs || {}), ...patch };
+  if (state.cloudPrefSyncTimer) clearTimeout(state.cloudPrefSyncTimer);
+  state.cloudPrefSyncTimer = setTimeout(flushPendingCloudPrefs, CLOUD_PREF_SYNC_DEBOUNCE_MS);
+}
+
 function scheduleViewportSave() {
   scheduleViewportSectorLoad();
+  if (state.user && state.cloudProfile) {
+    scheduleCloudPreferencePatch({
+      lastViewportX: state.camera.centerX,
+      lastViewportY: state.camera.centerY,
+      lastViewportZoom: state.camera.zoom
+    });
+    return;
+  }
   if (state.viewportSaveTimer) clearTimeout(state.viewportSaveTimer);
   state.viewportSaveTimer = setTimeout(() => {
-    if (state.user && state.cloudProfile) {
-      cloud.syncPreferences(state.user.uid, {
-        lastViewportX: state.camera.centerX,
-        lastViewportY: state.camera.centerY,
-        lastViewportZoom: state.camera.zoom
-      }).catch(() => {});
-    } else {
-      localStore.hasSavedViewport = true;
-      localStore.profile.lastViewportX = state.camera.centerX;
-      localStore.profile.lastViewportY = state.camera.centerY;
-      localStore.profile.lastViewportZoom = state.camera.zoom;
-      saveLocalStore(localStore);
-    }
+    localStore.hasSavedViewport = true;
+    localStore.profile.lastViewportX = state.camera.centerX;
+    localStore.profile.lastViewportY = state.camera.centerY;
+    localStore.profile.lastViewportZoom = state.camera.zoom;
+    saveLocalStore(localStore);
   }, 650);
 }
 
@@ -2932,7 +2980,7 @@ function selectTool(tool) {
   state.strokeOpacity = tool.defaultOpacity;
   state.mode = "draw";
   if (state.user && state.cloudProfile) {
-    cloud.syncPreferences(state.user.uid, { selectedTool: tool.id }).catch(() => {});
+    scheduleCloudPreferencePatch({ selectedTool: tool.id });
   } else {
     localStore.profile.selectedTool = tool.id;
     saveLocalStore(localStore);
@@ -2949,7 +2997,7 @@ function selectColor(argb) {
   state.selectedColor = argb;
   state.mode = "draw";
   if (state.user && state.cloudProfile) {
-    cloud.syncPreferences(state.user.uid, { selectedColor: argb }).catch(() => {});
+    scheduleCloudPreferencePatch({ selectedColor: argb });
   } else {
     localStore.profile.selectedColor = argb;
     saveLocalStore(localStore);
@@ -3044,8 +3092,11 @@ async function manualRefreshWall() {
   try {
     const strokes = await cloud.fetchPublicWallOnce(state.user ? state.user.uid : null);
     state.cloudStrokes = strokes;
+    state.wallIsCapped = strokes.length >= 350;
     state.knownCloudIds = new Set(strokes.map((s) => s.id));
-    await fetchVisibleSectorsNow(true);
+    if (state.wallIsCapped) {
+      await fetchVisibleSectorsNow(true);
+    }
     rebuildMergedCloudStrokes();
     showNotice(`Wall refreshed · ${state.mergedCloudStrokes.length} strokes`);
   } catch (err) {
@@ -5078,7 +5129,7 @@ function syncWallSubscription() {
             state.serverQuotaDismissed = false;
           }
           state.cloudStrokes = strokes;
-          state.wallIsCapped = strokes.length >= 450;
+          state.wallIsCapped = strokes.length >= 350;
           state.knownCloudIds = new Set(strokes.map((s) => s.id));
           rebuildMergedCloudStrokes();
           tryApplyPendingFrontierSpawn(strokes);
@@ -5114,12 +5165,44 @@ function syncAdmiresSubscription() {
   }
 }
 
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    flushPendingCloudPrefs();
+    if (!state.bgSleepTimer && cloud.configured && cloud.initialized) {
+      state.bgSleepTimer = setTimeout(() => {
+        state.bgSleepTimer = null;
+        if (!document.hidden) return;
+        state.listenersSleeping = true;
+        cloud.detachWallListener();
+        cloud.detachAdmiresListener();
+      }, BG_TAB_LISTENER_SLEEP_MS);
+    }
+  } else {
+    if (state.bgSleepTimer) {
+      clearTimeout(state.bgSleepTimer);
+      state.bgSleepTimer = null;
+    }
+    if (state.listenersSleeping) {
+      state.listenersSleeping = false;
+      syncWallSubscription();
+      syncAdmiresSubscription();
+    }
+  }
+});
+window.addEventListener("pagehide", flushPendingCloudPrefs);
+
 async function initOptionalFirebase() {
   if (!cloud.configured) return;
   try {
     await cloud.init(async (user) => {
       state.user = user;
       if (!user) {
+        if (state.cloudPrefSyncTimer) {
+          clearTimeout(state.cloudPrefSyncTimer);
+          state.cloudPrefSyncTimer = null;
+        }
+        state.pendingCloudPrefs = null;
+        state.lastSyncedCloudViewport = null;
         cloud.detachUserListeners();
         state.cloudProfile = null;
         state.cloudBookmarks = [];
@@ -5176,6 +5259,11 @@ async function initOptionalFirebase() {
                 centerX: Number(profile.lastViewportX || 0),
                 centerY: Number(profile.lastViewportY || 0),
                 zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(profile.lastViewportZoom || 1)))
+              };
+              state.lastSyncedCloudViewport = {
+                x: state.camera.centerX,
+                y: state.camera.centerY,
+                zoom: state.camera.zoom
               };
               if (state.wallIsCapped) scheduleViewportSectorLoad();
             }

@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -50,6 +51,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.random.Random
 
 enum class InteractionMode {
@@ -151,6 +154,7 @@ class WallViewModel(
     private val viewportSizeFlow = MutableStateFlow(1080f to 2200f)
     private val isGlobalWallCappedFlow = MutableStateFlow(false)
     private val adminConsoleOpenFlow = MutableStateFlow(false)
+    private val appInForegroundFlow = MutableStateFlow(true)
 
     private val blockedIdsFlow = _uiState
         .map { it.profile.blockedUserIds.toSet() }
@@ -199,7 +203,7 @@ class WallViewModel(
         deletedStrokeIdsFlow,
         blockedIdsFlow
     ) { globalStrokes, sectorCache, focusedSectorStrokes, deletedIds, blockedIds ->
-        val capThreshold = if (_uiState.value.performanceSettings.liveWallStream) 1200 else 450
+        val capThreshold = if (_uiState.value.performanceSettings.liveWallStream) 600 else 350
         val cappedNow = globalStrokes.size >= capThreshold
         if (isGlobalWallCappedFlow.value != cappedNow) {
             isGlobalWallCappedFlow.value = cappedNow
@@ -245,6 +249,13 @@ class WallViewModel(
     private var hasAppliedFrontierSpawn = false
     private var pendingFrontierSpawn = initialPerformanceSettings.frontierSpawnEveryVisit
     private var viewportSyncJob: Job? = null
+    private var hasPendingViewportSync = false
+    private var lastSyncedViewportX: Float? = null
+    private var lastSyncedViewportY: Float? = null
+    private var lastSyncedViewportZoom: Float? = null
+    private var lastSyncedTool: DrawingTool? = null
+    private var lastSyncedColorArgb: Long? = null
+    private var backgroundGraceJob: Job? = null
     private var noticeClearJob: Job? = null
     private var cameraGlideJob: Job? = null
     private var staffCollectionsJob: Job? = null
@@ -267,16 +278,46 @@ class WallViewModel(
         adminConsoleOpenFlow.value = isOpen
     }
 
+    /**
+     * Pauses background Firestore listeners after a 60-second grace period when the app leaves the
+     * foreground (while immediately flushing any pending viewport/tool preference change), preventing
+     * idle backgrounded sessions from consuming daily Firestore reads.
+     */
+    fun setAppInForeground(inForeground: Boolean) {
+        if (inForeground) {
+            backgroundGraceJob?.cancel()
+            backgroundGraceJob = null
+            if (!appInForegroundFlow.value) {
+                appInForegroundFlow.value = true
+            }
+        } else {
+            flushPendingViewportAndPreferenceSync()
+            if (backgroundGraceJob == null && appInForegroundFlow.value) {
+                backgroundGraceJob = viewModelScope.launch {
+                    delay(STOP_TIMEOUT_MILLIS)
+                    appInForegroundFlow.value = false
+                    backgroundGraceJob = null
+                }
+            }
+        }
+    }
+
     private fun observeStaffRoleAndConsole() {
         viewModelScope.launch {
-            combine(
-                repository.observeMyStaffRole(currentUserId).distinctUntilChanged(),
-                adminConsoleOpenFlow
-            ) { role, isOpen ->
-                role to isOpen
-            }
-                .distinctUntilChanged()
-                .collect { (role, isOpen) ->
+            appInForegroundFlow.flatMapLatest { inForeground ->
+                if (!inForeground) {
+                    staffCollectionsJob?.cancel()
+                    staffCollectionsJob = null
+                    emptyFlow()
+                } else {
+                    combine(
+                        repository.observeMyStaffRole(currentUserId).distinctUntilChanged(),
+                        adminConsoleOpenFlow
+                    ) { role, isOpen ->
+                        role to isOpen
+                    }.distinctUntilChanged()
+                }
+            }.collect { (role, isOpen) ->
                     _uiState.update { it.copy(staffRole = role) }
                     staffCollectionsJob?.cancel()
                     staffCollectionsJob = null
@@ -337,14 +378,14 @@ class WallViewModel(
                         zoom = cam.zoom,
                         viewportWidthPx = size.first,
                         viewportHeightPx = size.second,
-                        maxSectors = 9
+                        maxSectors = 4
                     )
                 }
             }
                 .distinctUntilChanged()
                 .collectLatest { sectorIds ->
                     if (sectorIds.isEmpty()) return@collectLatest
-                    delay(260L)
+                    delay(450L)
                     val cachedKeys = sectorCacheFlow.value.keys
                     val missing = sectorIds.filter { it !in cachedKeys }
                     if (missing.isEmpty()) return@collectLatest
@@ -421,16 +462,21 @@ class WallViewModel(
 
     private fun observeArtistProfile() {
         viewModelScope.launch {
-            repository.observeUserProfile(currentUserId)
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    Log.w(TAG, "Error observing artist profile", firestoreError ?: error)
-                    reportCloudError(firestoreError ?: error, "Profile sync interrupted.")
+            appInForegroundFlow.flatMapLatest { inForeground ->
+                if (inForeground) {
+                    repository.observeUserProfile(currentUserId)
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            Log.w(TAG, "Error observing artist profile", firestoreError ?: error)
+                            reportCloudError(firestoreError ?: error, "Profile sync interrupted.")
+                        }
+                } else {
+                    emptyFlow()
                 }
-                .collect { profile ->
+            }.collect { profile ->
                     if (profile == null) return@collect
                     if (_uiState.value.isServerQuotaExceeded) {
                         _uiState.update { it.copy(isServerQuotaExceeded = false, isServerQuotaDismissed = false) }
@@ -457,6 +503,20 @@ class WallViewModel(
                                 pendingFrontierSpawn = true
                                 triggerSpawnFromHydration = true
                             }
+                            val hydratedCamera = if (hasExternalDeepLinkCamera || hasAppliedFrontierSpawn || wantsFrontier) {
+                                state.camera
+                            } else {
+                                CameraState(
+                                    centerX = profile.lastViewportX.toFloat(),
+                                    centerY = profile.lastViewportY.toFloat(),
+                                    zoom = profile.lastViewportZoom.toFloat().coerceIn(MIN_ZOOM, MAX_ZOOM)
+                                )
+                            }
+                            lastSyncedViewportX = hydratedCamera.centerX
+                            lastSyncedViewportY = hydratedCamera.centerY
+                            lastSyncedViewportZoom = hydratedCamera.zoom
+                            lastSyncedTool = safeTool
+                            lastSyncedColorArgb = profile.selectedColor
                             state.copy(
                                 profile = profile,
                                 profileLoaded = true,
@@ -464,15 +524,7 @@ class WallViewModel(
                                 strokeWidth = safeTool.defaultWidth,
                                 strokeOpacity = safeTool.defaultOpacity,
                                 selectedColorArgb = profile.selectedColor,
-                                camera = if (hasExternalDeepLinkCamera || hasAppliedFrontierSpawn || wantsFrontier) {
-                                    state.camera
-                                } else {
-                                    CameraState(
-                                        centerX = profile.lastViewportX.toFloat(),
-                                        centerY = profile.lastViewportY.toFloat(),
-                                        zoom = profile.lastViewportZoom.toFloat().coerceIn(MIN_ZOOM, MAX_ZOOM)
-                                    )
-                                }
+                                camera = hydratedCamera
                             )
                         } else {
                             state.copy(
@@ -493,8 +545,13 @@ class WallViewModel(
 
     private fun observeSavedCorners() {
         viewModelScope.launch {
-            repository.observeSavedCorners(currentUserId)
-                .collect { corners ->
+            appInForegroundFlow.flatMapLatest { inForeground ->
+                if (inForeground) {
+                    repository.observeSavedCorners(currentUserId)
+                } else {
+                    emptyFlow()
+                }
+            }.collect { corners ->
                     _uiState.update { it.copy(savedCorners = corners) }
                 }
         }
@@ -502,11 +559,13 @@ class WallViewModel(
 
     private fun observeWallAdmires() {
         viewModelScope.launch {
-            liveAdmiresStreamFlow.flatMapLatest { enabled ->
-                if (enabled) {
-                    repository.observePublicAdmires()
-                } else {
-                    flowOf(emptyList())
+            combine(liveAdmiresStreamFlow, appInForegroundFlow) { enabled, inForeground ->
+                enabled to inForeground
+            }.distinctUntilChanged().flatMapLatest { (enabled, inForeground) ->
+                when {
+                    !enabled -> flowOf(emptyList())
+                    !inForeground -> emptyFlow()
+                    else -> repository.observePublicAdmires()
                 }
             }.collect { admires: List<WallAdmire> ->
                 val counts = HashMap<String, Int>()
@@ -563,11 +622,11 @@ class WallViewModel(
                 zoom = cam.zoom,
                 viewportWidthPx = vp.first,
                 viewportHeightPx = vp.second,
-                maxSectors = 9
+                maxSectors = 4
             )
             val res = repository.fetchPublicWallStrokesOnce(forUserId = currentUserId)
             val fetchedList = res.getOrNull().orEmpty()
-            if (fetchedList.size >= 450) {
+            if (fetchedList.size >= 350) {
                 fetchAndCacheSectors(visibleSectors)
             }
             _uiState.update { it.copy(isRefreshingWall = false) }
@@ -1591,24 +1650,55 @@ class WallViewModel(
 
     private fun scheduleViewportAndPreferenceSync() {
         if (!_uiState.value.profileLoaded) return
+        hasPendingViewportSync = true
         viewportSyncJob?.cancel()
         viewportSyncJob = viewModelScope.launch {
-            delay(900L)
-            val state = _uiState.value
-            repository.syncPreferencesAndViewport(
-                userId = currentUserId,
-                selectedTool = state.selectedTool,
-                selectedColor = state.selectedColorArgb,
-                viewportX = state.camera.centerX,
-                viewportY = state.camera.centerY,
-                viewportZoom = state.camera.zoom
-            )
+            delay(PREF_SYNC_DEBOUNCE_MILLIS)
+            commitViewportAndPreferenceSyncIfNeeded()
         }
+    }
+
+    private fun flushPendingViewportAndPreferenceSync() {
+        if (!hasPendingViewportSync || !_uiState.value.profileLoaded) return
+        viewportSyncJob?.cancel()
+        viewportSyncJob = viewModelScope.launch {
+            commitViewportAndPreferenceSyncIfNeeded()
+        }
+    }
+
+    private suspend fun commitViewportAndPreferenceSyncIfNeeded() {
+        hasPendingViewportSync = false
+        val state = _uiState.value
+        if (!state.profileLoaded) return
+        val prevX = lastSyncedViewportX
+        val prevY = lastSyncedViewportY
+        val prevZoom = lastSyncedViewportZoom
+        val movedEnough = prevX == null || prevY == null || prevZoom == null ||
+            hypot(state.camera.centerX - prevX, state.camera.centerY - prevY) >= 24f ||
+            abs(state.camera.zoom - prevZoom) >= 0.04f
+        val toolOrColorChanged =
+            lastSyncedTool != state.selectedTool || lastSyncedColorArgb != state.selectedColorArgb
+        if (!movedEnough && !toolOrColorChanged) return
+
+        lastSyncedViewportX = state.camera.centerX
+        lastSyncedViewportY = state.camera.centerY
+        lastSyncedViewportZoom = state.camera.zoom
+        lastSyncedTool = state.selectedTool
+        lastSyncedColorArgb = state.selectedColorArgb
+        repository.syncPreferencesAndViewport(
+            userId = currentUserId,
+            selectedTool = state.selectedTool,
+            selectedColor = state.selectedColorArgb,
+            viewportX = state.camera.centerX,
+            viewportY = state.camera.centerY,
+            viewportZoom = state.camera.zoom
+        )
     }
 
     companion object {
         private const val TAG = "WallViewModel"
-        private const val STOP_TIMEOUT_MILLIS = 5000L
+        private const val STOP_TIMEOUT_MILLIS = 60_000L
+        private const val PREF_SYNC_DEBOUNCE_MILLIS = 8_000L
         const val MIN_ZOOM = 0.2f
         const val MAX_ZOOM = 6.0f
         private const val WORLD_LIMIT = 950_000f

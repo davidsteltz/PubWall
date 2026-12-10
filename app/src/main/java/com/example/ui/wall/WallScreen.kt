@@ -214,10 +214,16 @@ fun WallScreen(
         soundEngine.setEnabled(uiState.performanceSettings.studioSoundEnabled)
     }
 
-    DisposableEffect(lifecycleOwner, soundEngine) {
+    DisposableEffect(lifecycleOwner, soundEngine, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                soundEngine.endStroke()
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.setAppInForeground(true)
+                Lifecycle.Event.ON_PAUSE -> soundEngine.endStroke()
+                Lifecycle.Event.ON_STOP -> {
+                    soundEngine.endStroke()
+                    viewModel.setAppInForeground(false)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
