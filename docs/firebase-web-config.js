@@ -9,10 +9,11 @@
  *   1. Open Firebase Console -> Project "gen-lang-client-0384334142" -> Project Settings
  *      -> Your apps -> Add Web App (</>) -> copy apiKey and appId below.
  *   2. In Firebase Console -> Authentication -> Settings -> Authorized domains, add your
- *      web host (e.g., "<your-username>.github.io").
+ *      web host (e.g., "pubwall.art" and "www.pubwall.art").
  */
 export const FIREBASE_WEB_CONFIG = {
   apiKey: "AIzaSyDtDS-1MupoUpxqOKQJQ2tSLSAZBuHWRyY",
+  // Switch to "auth.pubwall.art" once https://auth.pubwall.art/__/auth/handler returns 200 OK
   authDomain: "gen-lang-client-0384334142.firebaseapp.com",
   projectId: "gen-lang-client-0384334142",
   storageBucket: "gen-lang-client-0384334142.firebasestorage.app",

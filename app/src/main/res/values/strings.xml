@@ -152,7 +152,7 @@
     <string name="privacy_policy_effective_date">Effective December 1, 2026 · com.aistudio.etchwall.krmzvp</string>
     <string name="privacy_policy_open_web">View Online Privacy Policy</string>
     <!-- Set this to your publicly hosted https:// URL (e.g., GitHub Pages docs/privacy-policy.html) -->
-    <string name="privacy_policy_url" translatable="false"></string>
+    <string name="privacy_policy_url" translatable="false">https://pubwall.art/privacy-policy.html</string>
 
     <!-- Navigation Tip & Artist Signature Hints -->
     <string name="nav_tip_title">Toolbox &amp; Navigation</string>
@@ -171,8 +171,8 @@
     <string name="archive_error_body">Unable to reach the 4K snapshot archive right now. Check your connection and try refreshing.</string>
     <string name="archive_refresh">Refresh</string>
     <string name="archive_open_4k">Open 4K (3840×2160)</string>
-    <string name="archive_manifest_url" translatable="false">https://davidsteltz.github.io/PubWall/archive/index.json</string>
-    <string name="archive_base_url" translatable="false">https://davidsteltz.github.io/PubWall/</string>
+    <string name="archive_manifest_url" translatable="false">https://pubwall.art/archive/index.json</string>
+    <string name="archive_base_url" translatable="false">https://pubwall.art/</string>
     <string name="archive_timelapse_title">Wall Time-Lapse</string>
     <string name="archive_timelapse_play">Play time-lapse</string>
     <string name="archive_timelapse_pause">Pause time-lapse</string>
@@ -255,6 +255,13 @@
     <string name="selected_area_confirm_delete_cloud">This permanently removes %1$s from the live public wall for everyone.</string>
     <string name="selected_area_confirm_delete_local">This permanently removes %1$s from this device.</string>
     <string name="selected_area_confirm_delete_action">Delete (%1$d)</string>
+
+    <!-- Studio Sound (Stereo ASMR) -->
+    <string name="action_toggle_studio_sound_on">Mute Studio Sound</string>
+    <string name="action_toggle_studio_sound_off">Enable Stereo ASMR Studio Sound</string>
+    <string name="perf_studio_sound_title">Studio Sound (Stereo ASMR)</string>
+    <string name="perf_studio_sound_desc">Velocity-sensitive binaural brush, charcoal, stone &amp; spray textures with headphones panning.</string>
+    <string name="perf_studio_sound_volume">Sound Volume · %1$d%%</string>
 </resources>
 
 

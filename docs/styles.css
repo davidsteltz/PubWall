@@ -477,8 +477,35 @@ html, body {
   color: var(--limestone-paper);
 }
 
-.zoom-pill button.grid-off {
-  opacity: 0.52;
+.zoom-pill button.grid-off,
+.zoom-pill button.sound-off {
+  opacity: 0.56;
+}
+
+.zoom-pill button.sound-active {
+  background: var(--ochre);
+  color: var(--espresso);
+  opacity: 1;
+}
+
+.sound-volume-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0 6px;
+}
+
+.sound-volume-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--ochre);
+}
+
+.sound-volume-val {
+  min-width: 38px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--espresso);
 }
 
 /* Bottom Dock Area */

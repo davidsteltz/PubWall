@@ -26,7 +26,7 @@
  *
  * Optional:
  *   ALERT_EMAIL_TO                 - Recipient email (default: davidsteltz@gmail.com)
- *   PUBWALL_WEB_URL                - Public web viewer URL (default: https://davidsteltz.github.io/PubWall/)
+ *   PUBWALL_WEB_URL                - Public web viewer URL (default: https://pubwall.art/)
  *   SEND_TEST_EMAIL                - "true" to send a test alert even if no new artists joined
  */
 
@@ -37,7 +37,7 @@ import { createRequire } from "node:module";
 import { FIREBASE_WEB_CONFIG } from "../docs/firebase-web-config.js";
 
 const DEFAULT_RECIPIENT = "davidsteltz@gmail.com";
-const DEFAULT_WEB_URL = "https://davidsteltz.github.io/PubWall/";
+const DEFAULT_WEB_URL = "https://pubwall.art/";
 const CHUNK_SIZE_WORLD = 2000;
 const HEARTBEAT_WRITE_INTERVAL_MS = 6 * 60 * 60 * 1000; // Refresh lastCheckedAt at most every 6h on quiet runs
 const SEND_TEST_EMAIL = String(process.env.SEND_TEST_EMAIL || "false").toLowerCase() === "true";

@@ -34,7 +34,7 @@ import kotlin.math.sin
 
 object PostcardExporter {
 
-    private const val WEB_WALL_BASE_URL = "https://davidsteltz.github.io/PubWall/"
+    private const val WEB_WALL_BASE_URL = "https://pubwall.art/"
 
     fun buildSpotLink(camera: CameraState): String {
         val x = camera.centerX.toInt()
@@ -251,6 +251,13 @@ object PostcardExporter {
         val baselineY = artTop + artH + 68f
         canvas.drawCircle(artLeft + 10f, baselineY - 11f, 7f, accentPaint)
         canvas.drawText("PubWall", artLeft + 30f, baselineY, titlePaint)
+        val titleW = titlePaint.measureText("PubWall")
+        val domainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#8C7F72")
+            textSize = 22f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
+        canvas.drawText("·  pubwall.art", artLeft + 30f + titleW + 14f, baselineY - 2f, domainPaint)
 
         val dateLabel = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date())
         val rightText = "Sector ($sx, $sy)  ·  X ${camera.centerX.toInt()}, Y ${camera.centerY.toInt()}  ·  $dateLabel"

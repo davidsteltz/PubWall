@@ -11,6 +11,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -22,6 +24,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.example.R
 import com.example.data.PerformanceSettings
 import com.example.ui.theme.EspressoInk
@@ -151,6 +154,49 @@ fun PerformanceSettingsCard(
                 onCheckedChange = { onUpdateSettings(settings.copy(frontierSpawnEveryVisit = it)) },
                 testTag = "toggle_frontier_spawn"
             )
+
+            HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.8f))
+
+            PerformanceToggleRow(
+                title = stringResource(R.string.perf_studio_sound_title),
+                subtitle = stringResource(R.string.perf_studio_sound_desc),
+                checked = settings.studioSoundEnabled,
+                onCheckedChange = { onUpdateSettings(settings.copy(studioSoundEnabled = it)) },
+                testTag = "toggle_studio_sound"
+            )
+
+            if (settings.studioSoundEnabled) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.perf_studio_sound_volume,
+                            (settings.studioSoundVolume * 100f).roundToInt()
+                        ),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = EspressoInk
+                    )
+                    Slider(
+                        value = settings.studioSoundVolume,
+                        onValueChange = { v ->
+                            onUpdateSettings(settings.copy(studioSoundVolume = v.coerceIn(0f, 1f)))
+                        },
+                        valueRange = 0.1f..1.0f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = TerracottaPrimary,
+                            activeTrackColor = TerracottaPrimary,
+                            inactiveTrackColor = LimestoneBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("slider_studio_sound_volume")
+                    )
+                }
+            }
         }
     }
 }

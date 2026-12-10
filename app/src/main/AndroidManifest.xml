@@ -34,6 +34,20 @@
 
                 <data
                     android:scheme="https"
+                    android:host="pubwall.art" />
+                <data
+                    android:scheme="https"
+                    android:host="www.pubwall.art" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data
+                    android:scheme="https"
                     android:host="davidsteltz.github.io"
                     android:pathPrefix="/PubWall" />
             </intent-filter>

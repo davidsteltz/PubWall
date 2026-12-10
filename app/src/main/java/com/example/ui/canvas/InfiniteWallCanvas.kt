@@ -83,7 +83,10 @@ fun InfiniteWallCanvas(
     richSurfaceGrain: Boolean = true,
     gridStyle: WallGridStyle = WallGridStyle.SQUARE,
     activeStencil: StencilMask? = null,
-    onUpdateStencil: ((StencilMask) -> Unit)? = null
+    onUpdateStencil: ((StencilMask) -> Unit)? = null,
+    onStrokeSoundBegin: ((screenX: Float, screenY: Float, viewportWidth: Float) -> Unit)? = null,
+    onStrokeSoundMove: ((screenX: Float, screenY: Float, viewportWidth: Float) -> Unit)? = null,
+    onStrokeSoundEnd: (() -> Unit)? = null
 ) {
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var zoomBoxStart by remember { mutableStateOf<Offset?>(null) }
@@ -103,6 +106,9 @@ fun InfiniteWallCanvas(
     val latestActiveStencil by rememberUpdatedState(activeStencil)
     val latestOnUpdateStencil by rememberUpdatedState(onUpdateStencil)
     val latestOnExtendStroke by rememberUpdatedState(onExtendStroke)
+    val latestOnStrokeSoundBegin by rememberUpdatedState(onStrokeSoundBegin)
+    val latestOnStrokeSoundMove by rememberUpdatedState(onStrokeSoundMove)
+    val latestOnStrokeSoundEnd by rememberUpdatedState(onStrokeSoundEnd)
 
     // Hold-and-spray dwell accumulation: holding a spray can steadily builds up aerosol paint density
     LaunchedEffect(sprayHoldWorldPos != null && selectedTool.isSprayTool) {
@@ -205,6 +211,11 @@ fun InfiniteWallCanvas(
                             InteractionMode.DRAW -> {
                                 val worldStart = screenToWorld(firstDown.position)
                                 onBeginStroke(worldStart)
+                                latestOnStrokeSoundBegin?.invoke(
+                                    firstDown.position.x,
+                                    firstDown.position.y,
+                                    latestSize.width.toFloat()
+                                )
                                 strokeStarted = true
                                 if (latestTool.isSprayTool) {
                                     sprayHoldWorldPos = worldStart
@@ -231,7 +242,10 @@ fun InfiniteWallCanvas(
                             // Gesture finished
                             if (!inMultiTouch && activeStencilHandle == 0) {
                                 when (modeAtStart) {
-                                    InteractionMode.DRAW -> if (strokeStarted) onFinishStroke()
+                                    InteractionMode.DRAW -> if (strokeStarted) {
+                                        latestOnStrokeSoundEnd?.invoke()
+                                        onFinishStroke()
+                                    }
                                     InteractionMode.ZOOM_REGION -> {
                                         val start = zoomBoxStart
                                         val end = zoomBoxCurrent
@@ -290,6 +304,7 @@ fun InfiniteWallCanvas(
                             if (!inMultiTouch) {
                                 inMultiTouch = true
                                 if (strokeStarted) {
+                                    latestOnStrokeSoundEnd?.invoke()
                                     onCancelDraft()
                                     strokeStarted = false
                                 }
@@ -350,6 +365,11 @@ fun InfiniteWallCanvas(
                                         if (strokeStarted && active.positionChanged()) {
                                             val worldPos = screenToWorld(pos)
                                             onExtendStroke(worldPos)
+                                            latestOnStrokeSoundMove?.invoke(
+                                                pos.x,
+                                                pos.y,
+                                                latestSize.width.toFloat()
+                                            )
                                             if (latestTool.isSprayTool) {
                                                 sprayHoldWorldPos = worldPos
                                             }

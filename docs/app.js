@@ -1,5 +1,6 @@
-import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=31";
+import { BOOTSTRAP_ADMIN_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=33";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
+import { StudioSoundEngine } from "./studio-audio.js?v=33";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -36,7 +37,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=31";
+} from "./renderer.js?v=33";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -144,7 +145,11 @@ function loadLocalStore() {
     liveAdmiresStream: rawPerf.liveAdmiresStream !== false,
     animationsEnabled: rawPerf.animationsEnabled !== false,
     richSurfaceGrain: rawPerf.richSurfaceGrain !== false,
-    frontierSpawnEveryVisit: Boolean(rawPerf.frontierSpawnEveryVisit)
+    frontierSpawnEveryVisit: Boolean(rawPerf.frontierSpawnEveryVisit),
+    studioSoundEnabled: Boolean(rawPerf.studioSoundEnabled),
+    studioSoundVolume: Number.isFinite(Number(rawPerf.studioSoundVolume))
+      ? Math.max(0.05, Math.min(1, Number(rawPerf.studioSoundVolume)))
+      : 0.65
   };
   const hasSavedViewport =
     Boolean(parsed?.hasSavedViewport) ||
@@ -373,15 +378,31 @@ function rebuildAdmireIndices(admiresList) {
   state.totalAdmiresReceived = received;
 }
 
+const studioAudio = new StudioSoundEngine();
+studioAudio.setVolume(localStore.perfSettings.studioSoundVolume);
+studioAudio.setEnabled(localStore.perfSettings.studioSoundEnabled);
+
 function applyPerformanceSettings(next) {
+  const prevSound = Boolean(localStore.perfSettings?.studioSoundEnabled);
+  const nextSound = Boolean(next.studioSoundEnabled);
+  const nextVolume = Number.isFinite(Number(next.studioSoundVolume))
+    ? Math.max(0.05, Math.min(1, Number(next.studioSoundVolume)))
+    : (localStore.perfSettings?.studioSoundVolume ?? 0.65);
   localStore.perfSettings = {
     liveWallStream: Boolean(next.liveWallStream),
     liveAdmiresStream: Boolean(next.liveAdmiresStream),
     animationsEnabled: Boolean(next.animationsEnabled),
     richSurfaceGrain: Boolean(next.richSurfaceGrain),
-    frontierSpawnEveryVisit: Boolean(next.frontierSpawnEveryVisit)
+    frontierSpawnEveryVisit: Boolean(next.frontierSpawnEveryVisit),
+    studioSoundEnabled: nextSound,
+    studioSoundVolume: nextVolume
   };
   saveLocalStore(localStore);
+  studioAudio.setVolume(nextVolume);
+  studioAudio.setEnabled(nextSound);
+  if (!prevSound && nextSound) {
+    studioAudio.playStudioTick();
+  }
   document.body.classList.toggle("no-animations", !localStore.perfSettings.animationsEnabled);
   if (!localStore.perfSettings.animationsEnabled || !localStore.perfSettings.liveWallStream) {
     state.freshPulses = [];
@@ -661,6 +682,7 @@ const elFreshInkPill = document.getElementById("fresh-ink-pill");
 const elZoomReadout = document.getElementById("zoom-readout");
 const elMinimapToggle = document.getElementById("btn-minimap-toggle");
 const elGridToggle = document.getElementById("btn-grid-toggle");
+const elSoundToggle = document.getElementById("btn-sound-toggle");
 const elNavTipCard = document.getElementById("nav-tip-card");
 const elInspector = document.getElementById("inspector-card");
 const elPigmentDrawer = document.getElementById("pigment-drawer");
@@ -1337,6 +1359,7 @@ function ingestCloudStrokes(strokes) {
 
 // --- Stroke Commit & Undo ---
 async function finishDraftStroke() {
+  studioAudio.endStroke();
   const raw = state.draftPoints;
   const seed = state.draftSeed;
   state.draftPoints = [];
@@ -1549,6 +1572,7 @@ function hitTestActiveStencilHandle(clientX, clientY) {
 
 function resetAllCanvasPointers() {
   stopSprayHoldDwell();
+  studioAudio.endStroke();
   activeStencilHandle = null;
   if (drawingActive && state.draftPoints.length > 0) {
     drawingActive = false;
@@ -1650,6 +1674,7 @@ if (window.PointerEvent) {
         drawingActive = false;
         activeStrokePointerId = null;
         state.draftPoints = [];
+        studioAudio.endStroke();
       }
       state.zoomBox = null;
       state.selectionBox = null;
@@ -1699,6 +1724,7 @@ if (window.PointerEvent) {
       const startWorld = screenToWorld(e.clientX, e.clientY);
       state.draftPoints = [startWorld];
       startSprayHoldDwell(startWorld);
+      studioAudio.beginStroke(state.selectedTool?.id, e.clientX, e.clientY, viewW, state.strokeWidth);
       renderCanvas();
       renderHUD();
     } else if (effectiveMode === "zoom") {
@@ -1780,6 +1806,7 @@ if (window.PointerEvent) {
         }
       }
       if (appendDraftSample(e.clientX, e.clientY)) added = true;
+      studioAudio.updateStroke(e.clientX, e.clientY, viewW);
       if (state.selectedTool?.isSprayTool) {
         sprayHoldAnchor = screenToWorld(e.clientX, e.clientY);
       }
@@ -1928,6 +1955,7 @@ if (window.PointerEvent) {
         drawingActive = true;
         state.draftSeed = Math.floor(1 + Math.random() * 99999999);
         state.draftPoints = [screenToWorld(t.clientX, t.clientY)];
+        studioAudio.beginStroke(state.selectedTool?.id, t.clientX, t.clientY, viewW, state.strokeWidth);
         renderCanvas();
         renderHUD();
       } else if (effectiveMode === "zoom") {
@@ -1964,6 +1992,7 @@ if (window.PointerEvent) {
       singleDragTotal += Math.hypot(dx, dy);
       const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
       if (effectiveMode === "draw" && drawingActive) {
+        studioAudio.updateStroke(t.clientX, t.clientY, viewW);
         if (appendDraftSample(t.clientX, t.clientY)) renderCanvas();
       } else if (effectiveMode === "pan") {
         panBy(dx, dy);
@@ -2391,6 +2420,23 @@ function renderHUD() {
     if (elGridToggle.dataset.gridIcon !== gridMeta.id) {
       elGridToggle.dataset.gridIcon = gridMeta.id;
       elGridToggle.innerHTML = gridStyleSvg(gridMeta.id);
+    }
+  }
+
+  // Tactile Stereo ASMR Studio Sound toggle
+  if (elSoundToggle) {
+    const soundOn = Boolean(perfSettings().studioSoundEnabled);
+    elSoundToggle.title = soundOn ? "Studio Sound (Stereo ASMR): On" : "Studio Sound (Stereo ASMR): Off";
+    elSoundToggle.setAttribute("aria-label", soundOn ? "Mute Studio Sound" : "Enable Studio Sound (Stereo ASMR)");
+    elSoundToggle.setAttribute("aria-pressed", soundOn ? "true" : "false");
+    elSoundToggle.classList.toggle("sound-active", soundOn);
+    elSoundToggle.classList.toggle("sound-off", !soundOn);
+    const iconState = soundOn ? "on" : "off";
+    if (elSoundToggle.dataset.soundIcon !== iconState) {
+      elSoundToggle.dataset.soundIcon = iconState;
+      elSoundToggle.innerHTML = soundOn
+        ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`
+        : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`;
     }
   }
 
@@ -2858,6 +2904,9 @@ function selectStencilShape(shapeId) {
         }
   );
   state.mode = "draw";
+  if (shapeId) {
+    studioAudio.playStencilTap();
+  }
   renderCanvas();
   renderHUD();
 }
@@ -2871,9 +2920,13 @@ function selectTool(tool) {
     showNotice(`Unlock ${tool.displayName} with ${reqText}.`);
     return;
   }
+  const changed = state.selectedTool?.id !== tool.id;
   state.selectedTool = tool;
   if (tool.isSecretKit) {
     state.activeKitTab = "street";
+    if (changed) studioAudio.playCanRattle();
+  } else if (changed) {
+    studioAudio.playStudioTick();
   }
   state.strokeWidth = tool.defaultWidth;
   state.strokeOpacity = tool.defaultOpacity;
@@ -3398,6 +3451,10 @@ function exportViewportPostcard() {
     octx.fillStyle = "#231D19";
     octx.font = "700 34px Georgia, serif";
     octx.fillText("PubWall", pad + 30, baselineY);
+    const titleW = octx.measureText("PubWall").width;
+    octx.fillStyle = "#8C7F72";
+    octx.font = "500 22px system-ui, -apple-system, sans-serif";
+    octx.fillText("·  pubwall.art", pad + 30 + titleW + 14, baselineY - 2);
 
     const dateLabel = new Date().toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
     const rightText = `Sector (${sx}, ${sy})  ·  X ${Math.round(state.camera.centerX)}, Y ${Math.round(state.camera.centerY)}  ·  ${dateLabel}`;
@@ -3747,6 +3804,23 @@ function renderModal(options = {}) {
             <span class="toggle-slider"></span>
           </label>
         </div>
+        <div class="perf-row">
+          <div class="perf-row-text">
+            <div class="perf-row-label">Studio Sound (Stereo ASMR)</div>
+            <div class="perf-row-sub">Subtle stereo-panned paper, stone, charcoal, brush &amp; spray textures as you draw (best with headphones).</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-studio-sound" aria-label="Studio Sound (Stereo ASMR)" ${perf.studioSoundEnabled ? "checked" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        ${perf.studioSoundEnabled ? `
+          <div class="sound-volume-row">
+            <span style="font-size:12px;color:var(--muted);font-weight:600;">Sound Volume</span>
+            <input type="range" id="slider-studio-sound-vol" min="0.1" max="1" step="0.05" value="${perf.studioSoundVolume}" aria-label="Studio Sound Volume" />
+            <span class="sound-volume-val" id="label-studio-sound-vol">${Math.round(perf.studioSoundVolume * 100)}%</span>
+          </div>
+        ` : ""}
       </div>
 
       <div>
@@ -4436,6 +4510,27 @@ function renderModal(options = {}) {
     const frontierToggle = document.getElementById("toggle-frontier-spawn");
     if (frontierToggle) {
       frontierToggle.onchange = (e) => applyPerformanceSettings({ ...perfSettings(), frontierSpawnEveryVisit: Boolean(e.target.checked) });
+    }
+    const soundToggle = document.getElementById("toggle-studio-sound");
+    if (soundToggle) {
+      soundToggle.onchange = (e) => applyPerformanceSettings({ ...perfSettings(), studioSoundEnabled: Boolean(e.target.checked) });
+    }
+    const soundVolSlider = document.getElementById("slider-studio-sound-vol");
+    const soundVolLabel = document.getElementById("label-studio-sound-vol");
+    if (soundVolSlider) {
+      soundVolSlider.oninput = (e) => {
+        const v = Math.max(0.1, Math.min(1, Number(e.target.value) || 0.65));
+        localStore.perfSettings.studioSoundVolume = v;
+        studioAudio.setVolume(v);
+        if (soundVolLabel) soundVolLabel.textContent = `${Math.round(v * 100)}%`;
+      };
+      soundVolSlider.onchange = (e) => {
+        const v = Math.max(0.1, Math.min(1, Number(e.target.value) || 0.65));
+        localStore.perfSettings.studioSoundVolume = v;
+        saveLocalStore(localStore);
+        studioAudio.setVolume(v);
+        studioAudio.playStudioTick();
+      };
     }
 
     modalRoot.querySelectorAll("[data-studio-tool]").forEach((card) => {
@@ -5223,6 +5318,14 @@ if (elGridToggle) {
     renderCanvas();
     showNotice(`Grid: ${next.label}`, 1800);
     renderHUD();
+  };
+}
+if (elSoundToggle) {
+  elSoundToggle.onclick = () => {
+    const cur = perfSettings();
+    const nextOn = !cur.studioSoundEnabled;
+    applyPerformanceSettings({ ...cur, studioSoundEnabled: nextOn });
+    showNotice(nextOn ? "Studio Sound (Stereo ASMR) on — headphones recommended" : "Studio Sound muted", 2200);
   };
 }
 document.getElementById("minimap-close").onclick = () => {

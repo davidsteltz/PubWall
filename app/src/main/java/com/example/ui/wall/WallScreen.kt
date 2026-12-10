@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +68,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -77,6 +79,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -86,13 +89,17 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.DeepLinkSpot
 import com.example.R
+import com.example.audio.StudioSoundEngine
 import com.example.data.PerformanceSettings
 import com.example.data.WallStroke
 import com.example.auth.deleteCurrentAuthAccount
@@ -191,9 +198,33 @@ fun WallScreen(
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val feedState by viewModel.wallFeedState.collectAsStateWithLifecycle()
+    val haptic = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val soundEngine = remember { StudioSoundEngine() }
 
     LaunchedEffect(performanceSettings) {
         viewModel.updatePerformanceSettings(performanceSettings)
+    }
+
+    LaunchedEffect(
+        uiState.performanceSettings.studioSoundEnabled,
+        uiState.performanceSettings.studioSoundVolume
+    ) {
+        soundEngine.setVolume(uiState.performanceSettings.studioSoundVolume)
+        soundEngine.setEnabled(uiState.performanceSettings.studioSoundEnabled)
+    }
+
+    DisposableEffect(lifecycleOwner, soundEngine) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                soundEngine.endStroke()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            soundEngine.release()
+        }
     }
 
     LaunchedEffect(deepLinkSpot) {
@@ -553,6 +584,20 @@ fun WallScreen(
             onExtendStroke = { viewModel.extendStroke(it) },
             onFinishStroke = { viewModel.finishStroke() },
             onCancelDraft = { viewModel.cancelDraftStroke() },
+            onStrokeSoundBegin = { sx, sy, vw ->
+                if (!uiState.wallGazerMode && !uiState.isQuotaExhausted) {
+                    soundEngine.beginStroke(uiState.selectedTool, sx, sy, vw)
+                    if (uiState.selectedTool == DrawingTool.STONE_SCRATCH) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                }
+            },
+            onStrokeSoundMove = { sx, sy, vw ->
+                if (!uiState.wallGazerMode && !uiState.isQuotaExhausted) {
+                    soundEngine.updateStroke(uiState.selectedTool, sx, sy, vw)
+                }
+            },
+            onStrokeSoundEnd = { soundEngine.endStroke() },
             onPanDelta = { dx, dy -> viewModel.panCameraByScreenDelta(dx, dy) },
             onZoomGesture = { factor, fx, fy -> viewModel.zoomCameraAroundPoint(factor, fx, fy) },
             onZoomToWorldRect = { minX, minY, maxX, maxY, vw, vh ->
@@ -1022,6 +1067,40 @@ fun WallScreen(
                                 imageVector = gridIcon,
                                 contentDescription = stringResource(R.string.action_cycle_grid, gridStyle.displayName),
                                 tint = if (gridStyle == WallGridStyle.NONE) EspressoInk.copy(alpha = 0.45f) else EspressoInk,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    val soundOn = uiState.performanceSettings.studioSoundEnabled
+                    IconButton(
+                        onClick = {
+                            val nextEnabled = !soundOn
+                            val nextPerf = uiState.performanceSettings.copy(studioSoundEnabled = nextEnabled)
+                            onUpdatePerformanceSettings(nextPerf)
+                            viewModel.updatePerformanceSettings(nextPerf)
+                            soundEngine.setVolume(nextPerf.studioSoundVolume)
+                            soundEngine.setEnabled(nextEnabled)
+                            if (nextEnabled) {
+                                soundEngine.playStudioTick()
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            gridNotice = if (nextEnabled) "Studio Sound: On (Stereo ASMR)" else "Studio Sound: Muted"
+                        },
+                        modifier = Modifier.testTag("studio_sound_toggle_button")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (soundOn) OchreGold.copy(alpha = 0.92f) else Color.Transparent)
+                        ) {
+                            Icon(
+                                imageVector = if (soundOn) PubWallIcons.VolumeUp else PubWallIcons.VolumeOff,
+                                contentDescription = stringResource(
+                                    if (soundOn) R.string.action_toggle_studio_sound_on else R.string.action_toggle_studio_sound_off
+                                ),
+                                tint = if (soundOn) EspressoInk else EspressoInk.copy(alpha = 0.45f),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -1560,7 +1639,14 @@ fun WallScreen(
                             uiState.profile.activeDays
                         )
                         viewModel.selectTool(tool)
-                        if (!unlocked) {
+                        if (unlocked) {
+                            if (tool.isSprayTool) {
+                                soundEngine.playCanRattle()
+                            } else {
+                                soundEngine.playStudioTick()
+                            }
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        } else {
                             showStudioSheet = true
                         }
                     },
@@ -1573,7 +1659,13 @@ fun WallScreen(
                     onStrokeOpacityChange = { viewModel.setStrokeOpacity(it) },
                     onSelectBlendMode = { viewModel.selectBlendMode(it) },
                     activeStencil = uiState.activeStencil,
-                    onSelectStencilShape = { viewModel.selectStencilShape(it) }
+                    onSelectStencilShape = { shape ->
+                        viewModel.selectStencilShape(shape)
+                        if (shape != null) {
+                            soundEngine.playStencilTap()
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    }
                 )
             }
 
@@ -1776,11 +1868,24 @@ fun WallScreen(
         ArtistStudioSheet(
             uiState = uiState,
             onDismiss = { showStudioSheet = false },
-            onSelectTool = { viewModel.selectTool(it) },
+            onSelectTool = { tool ->
+                viewModel.selectTool(tool)
+                if (tool.isUnlocked(uiState.profile.totalStrokes, uiState.profile.activeDays)) {
+                    if (tool.isSprayTool) soundEngine.playCanRattle() else soundEngine.playStudioTick()
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+            },
             onSaveArtistName = { viewModel.updateArtistName(it) },
             onUpdatePerformanceSettings = { next ->
+                val turnedSoundOn = !uiState.performanceSettings.studioSoundEnabled && next.studioSoundEnabled
                 onUpdatePerformanceSettings(next)
                 viewModel.updatePerformanceSettings(next)
+                soundEngine.setVolume(next.studioSoundVolume)
+                soundEngine.setEnabled(next.studioSoundEnabled)
+                if (turnedSoundOn) {
+                    soundEngine.playStudioTick()
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
             },
             onOpenSafety = { showSafetySheet = true },
             onOpenArchive = { showArchiveSheet = true },
