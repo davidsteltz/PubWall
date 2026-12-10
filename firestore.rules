@@ -120,7 +120,8 @@ service cloud.firestore {
               data.lastViewportZoom is number &&
               data.lastViewportZoom >= 0.15 && data.lastViewportZoom <= 8.0 &&
               (!('blockedUserIds' in data) || (data.blockedUserIds is list && data.blockedUserIds.size() <= 200)) &&
-              (!('guidelinesAccepted' in data) || data.guidelinesAccepted is bool);
+              (!('guidelinesAccepted' in data) || data.guidelinesAccepted is bool) &&
+              (!('studioLeaseSlots' in data) || (data.studioLeaseSlots is int && data.studioLeaseSlots >= 0 && data.studioLeaseSlots <= 20));
     }
 
     function isValidStaffRole(data) {
@@ -210,6 +211,101 @@ service cloud.firestore {
              data.minY is number && data.minY >= -1000000 && data.minY <= 1000000 &&
              data.maxX is number && data.maxX >= data.minX && data.maxX <= 1000000 &&
              data.maxY is number && data.maxY >= data.minY && data.maxY <= 1000000;
+    }
+
+    function isValidSurfaceTone(tone) {
+      return tone in ['limestone', 'paper', 'slate', 'blueprint'];
+    }
+
+    function isValidInviteCode(code) {
+      return code is string &&
+             (code == '' || (code.size() >= 6 && code.size() <= 16 && code.matches('^[A-Z0-9]+$')));
+    }
+
+    function isValidPrivateStudio(data) {
+      return data.ownerId is string &&
+             isValidId(data.ownerId) &&
+             data.ownerName is string &&
+             data.ownerName.size() >= 1 && data.ownerName.size() <= 40 &&
+             data.name is string &&
+             data.name.size() >= 1 && data.name.size() <= 40 &&
+             isValidSurfaceTone(data.surfaceTone) &&
+             data.leaseStatus in ['active', 'grace'] &&
+             (!('graceEndsAt' in data) || data.graceEndsAt == null || data.graceEndsAt is timestamp) &&
+             data.memberIds is list &&
+             data.memberIds.size() >= 1 && data.memberIds.size() <= 50 &&
+             data.ownerId in data.memberIds &&
+             data.memberRoles is map &&
+             data.memberRoles.get(data.ownerId, '') == 'owner' &&
+             data.memberNames is map &&
+             data.inviteEnabled is bool &&
+             isValidInviteCode(data.inviteCode) &&
+             data.inviteDefaultRole in ['collaborator', 'visitor'];
+    }
+
+    function isValidPrivateStroke(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.authorName is string &&
+             data.authorName.size() >= 1 && data.authorName.size() <= 40 &&
+             data.visibility == 'private' &&
+             isValidToolId(data.toolId) &&
+             data.colorArgb is int &&
+             data.strokeWidth is number &&
+             data.strokeWidth >= 1.0 && data.strokeWidth <= 60.0 &&
+             data.opacity is number &&
+             data.opacity >= 0.1 && data.opacity <= 1.0 &&
+             (!('blendMode' in data) || isValidBlendMode(data.blendMode)) &&
+             (!('stencil' in data) || data.stencil == null || isValidStencil(data.stencil)) &&
+             data.seed is int &&
+             data.chunkId is string &&
+             data.chunkId.size() >= 3 && data.chunkId.size() <= 32 &&
+             data.chunkId.matches('^c_-?[0-9]+_-?[0-9]+$') &&
+             data.pointsX is list &&
+             data.pointsX.size() >= 2 && data.pointsX.size() <= 250 &&
+             data.pointsX[0] is number &&
+             data.pointsY is list &&
+             data.pointsY.size() == data.pointsX.size() &&
+             data.pointsY[0] is number &&
+             data.minX is number && data.minX >= -1000000 && data.minX <= 1000000 &&
+             data.minY is number && data.minY >= -1000000 && data.minY <= 1000000 &&
+             data.maxX is number && data.maxX >= data.minX && data.maxX <= 1000000 &&
+             data.maxY is number && data.maxY >= data.minY && data.maxY <= 1000000;
+    }
+
+    function isValidStudioInvite(data) {
+      return data.studioId is string && isValidId(data.studioId) &&
+             data.studioName is string && data.studioName.size() >= 1 && data.studioName.size() <= 40 &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 40 &&
+             data.defaultRole in ['collaborator', 'visitor'] &&
+             data.active is bool;
+    }
+
+    function hasActiveStudioLeaseAllowance() {
+      return isAdmin() || (
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('studioLeaseSlots', 0) >= 1
+      );
+    }
+
+    function isStudioMember(studioId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/private_studios/$(studioId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/private_studios/$(studioId)).data.memberIds;
+    }
+
+    function canDrawInStudio(studioId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/private_studios/$(studioId)) &&
+        get(/databases/$(database)/documents/private_studios/$(studioId)).data.leaseStatus == 'active' &&
+        get(/databases/$(database)/documents/private_studios/$(studioId)).data.memberRoles.get(request.auth.uid, '') in ['owner', 'collaborator'];
+    }
+
+    function isStudioOwner(studioId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/private_studios/$(studioId)) &&
+        get(/databases/$(database)/documents/private_studios/$(studioId)).data.ownerId == request.auth.uid;
     }
 
     // --- COLLECTION: /users/{userId} ---
@@ -302,11 +398,11 @@ service cloud.firestore {
               )
             )
           ) ||
-          // Action 5: Admin-only stroke quota boost or hourly quota refill (for any artist including self)
+          // Action 5: Admin-only stroke quota boost, hourly refill, or Private Studio lease slots
           (
             isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'extraHourlyQuota', 'strokesThisHour', 'hourBucket', 'updatedAt'
+              'extraHourlyQuota', 'strokesThisHour', 'hourBucket', 'studioLeaseSlots', 'updatedAt'
             ])
           )
         );
@@ -471,6 +567,210 @@ service cloud.firestore {
       allow get: if isAdmin() && isValidId(docId);
       allow list: if false;
       allow create, update, delete: if isAdmin() && isValidId(docId);
+    }
+
+    // --- COLLECTION: /private_studios/{studioId} ---
+    // Leased private infinite studio walls: member-isolated, all mediums unlocked,
+    // owner-managed invite codes & roles, and 90-day read-only grace period support.
+    match /private_studios/{studioId} {
+      allow get: if isSignedIn() && isValidId(studioId) &&
+        (request.auth.uid in existing().memberIds || isAdmin());
+
+      allow list: if isSignedIn() &&
+        (request.auth.uid in existing().memberIds || isAdmin());
+
+      allow create: if isSignedIn() &&
+        isValidId(studioId) &&
+        hasActiveStudioLeaseAllowance() &&
+        incoming().keys().hasAll([
+          'ownerId', 'ownerName', 'name', 'surfaceTone', 'leaseStatus',
+          'memberIds', 'memberRoles', 'memberNames',
+          'inviteEnabled', 'inviteCode', 'inviteDefaultRole',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerId', 'ownerName', 'name', 'surfaceTone', 'leaseStatus', 'graceEndsAt',
+          'memberIds', 'memberRoles', 'memberNames',
+          'inviteEnabled', 'inviteCode', 'inviteDefaultRole',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().leaseStatus == 'active' &&
+        incoming().memberIds == [request.auth.uid] &&
+        incoming().memberRoles.keys().hasOnly([request.auth.uid]) &&
+        incoming().memberRoles[request.auth.uid] == 'owner' &&
+        incoming().memberNames.keys().hasOnly([request.auth.uid]) &&
+        incoming().createdAt is timestamp &&
+        incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp &&
+        incoming().updatedAt <= request.time &&
+        isValidPrivateStudio(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(studioId) &&
+        isValidPrivateStudio(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp &&
+        incoming().updatedAt <= request.time &&
+        (
+          // Action 1: Owner updates studio settings, surface tone, invites, or member list
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'ownerName', 'surfaceTone',
+              'inviteEnabled', 'inviteCode', 'inviteDefaultRole',
+              'memberIds', 'memberRoles', 'memberNames', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Invited signed-in artist joins an active studio with invites enabled
+          (
+            !(request.auth.uid in existing().memberIds) &&
+            existing().leaseStatus == 'active' &&
+            existing().inviteEnabled == true &&
+            existing().inviteCode != '' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberIds', 'memberRoles', 'memberNames', 'updatedAt'
+            ]) &&
+            incoming().memberIds.size() == existing().memberIds.size() + 1 &&
+            incoming().memberIds.hasAll(existing().memberIds) &&
+            request.auth.uid in incoming().memberIds &&
+            incoming().memberRoles.diff(existing().memberRoles).affectedKeys().hasOnly([request.auth.uid]) &&
+            incoming().memberRoles.diff(existing().memberRoles).addedKeys().hasOnly([request.auth.uid]) &&
+            incoming().memberRoles[request.auth.uid] == existing().inviteDefaultRole &&
+            incoming().memberNames.diff(existing().memberNames).affectedKeys().hasOnly([request.auth.uid]) &&
+            incoming().memberNames[request.auth.uid] is string &&
+            incoming().memberNames[request.auth.uid].size() >= 1 &&
+            incoming().memberNames[request.auth.uid].size() <= 40
+          ) ||
+          // Action 3: Non-owner member voluntarily leaves the studio
+          (
+            request.auth.uid in existing().memberIds &&
+            existing().ownerId != request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberIds', 'memberRoles', 'memberNames', 'updatedAt'
+            ]) &&
+            incoming().memberIds.size() == existing().memberIds.size() - 1 &&
+            existing().memberIds.hasAll(incoming().memberIds) &&
+            !(request.auth.uid in incoming().memberIds) &&
+            incoming().memberRoles.diff(existing().memberRoles).affectedKeys().hasOnly([request.auth.uid]) &&
+            incoming().memberRoles.diff(existing().memberRoles).removedKeys().hasOnly([request.auth.uid]) &&
+            incoming().memberNames.diff(existing().memberNames).affectedKeys().hasOnly([request.auth.uid])
+          ) ||
+          // Action 4: Admin manages lease status / 90-day grace window
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'leaseStatus', 'graceEndsAt', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(studioId) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+
+      // --- SUBCOLLECTION: /private_studios/{studioId}/strokes/{strokeId} ---
+      match /strokes/{strokeId} {
+        allow get: if isValidId(studioId) && isValidId(strokeId) &&
+          (isStudioMember(studioId) || isAdmin());
+
+        allow list: if isValidId(studioId) &&
+          (isStudioMember(studioId) || isAdmin());
+
+        allow create: if isValidId(studioId) &&
+          isValidId(strokeId) &&
+          canDrawInStudio(studioId) &&
+          incoming().keys().hasAll([
+            'userId', 'authorName', 'visibility', 'toolId', 'colorArgb',
+            'strokeWidth', 'opacity', 'seed', 'chunkId',
+            'pointsX', 'pointsY', 'minX', 'minY', 'maxX', 'maxY', 'createdAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'authorName', 'visibility', 'toolId', 'colorArgb',
+            'strokeWidth', 'opacity', 'blendMode', 'stencil', 'seed', 'chunkId',
+            'pointsX', 'pointsY', 'minX', 'minY', 'maxX', 'maxY', 'createdAt'
+          ]) &&
+          incoming().userId == request.auth.uid &&
+          incoming().createdAt is timestamp &&
+          incoming().createdAt <= request.time &&
+          isValidPrivateStroke(incoming());
+
+        allow update: if false;
+
+        allow delete: if isValidId(studioId) && isValidId(strokeId) &&
+          isSignedIn() &&
+          (
+            isAdmin() ||
+            (
+              exists(/databases/$(database)/documents/private_studios/$(studioId)) &&
+              get(/databases/$(database)/documents/private_studios/$(studioId)).data.leaseStatus == 'active' &&
+              (
+                existing().userId == request.auth.uid ||
+                get(/databases/$(database)/documents/private_studios/$(studioId)).data.ownerId == request.auth.uid
+              )
+            )
+          );
+      }
+
+      // --- SUBCOLLECTION: /private_studios/{studioId}/bookmarks/{bookmarkId} ---
+      match /bookmarks/{bookmarkId} {
+        allow get: if isValidId(studioId) && isValidId(bookmarkId) &&
+          (isStudioMember(studioId) || isAdmin());
+
+        allow list: if isValidId(studioId) &&
+          (isStudioMember(studioId) || isAdmin());
+
+        allow create: if isValidId(studioId) &&
+          isValidId(bookmarkId) &&
+          canDrawInStudio(studioId) &&
+          incoming().keys().hasAll(['label', 'x', 'y', 'zoom', 'chunkId', 'createdAt']) &&
+          incoming().keys().hasOnly(['label', 'x', 'y', 'zoom', 'chunkId', 'createdAt']) &&
+          incoming().createdAt is timestamp &&
+          incoming().createdAt <= request.time &&
+          isValidSavedCorner(incoming());
+
+        allow update: if false;
+
+        allow delete: if isValidId(studioId) && isValidId(bookmarkId) &&
+          (canDrawInStudio(studioId) || isAdmin());
+      }
+    }
+
+    // --- COLLECTION: /studio_invites/{inviteCode} ---
+    // Direct get-by-secret-code lookup for joining a Private Studio; listing is strictly forbidden.
+    match /studio_invites/{inviteCode} {
+      allow get: if isSignedIn() && isValidInviteCode(inviteCode) && inviteCode != '';
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidInviteCode(inviteCode) && inviteCode != '' &&
+        incoming().keys().hasAll([
+          'studioId', 'studioName', 'ownerId', 'ownerName', 'defaultRole', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'studioId', 'studioName', 'ownerId', 'ownerName', 'defaultRole', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().ownerId == request.auth.uid &&
+        isStudioOwner(incoming().studioId) &&
+        incoming().createdAt is timestamp &&
+        incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp &&
+        incoming().updatedAt <= request.time &&
+        isValidStudioInvite(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidInviteCode(inviteCode) && inviteCode != '' &&
+        existing().ownerId == request.auth.uid &&
+        incoming().studioId == existing().studioId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp &&
+        incoming().updatedAt <= request.time &&
+        isValidStudioInvite(incoming());
+
+      allow delete: if isSignedIn() &&
+        isValidInviteCode(inviteCode) && inviteCode != '' &&
+        (existing().ownerId == request.auth.uid || isAdmin());
     }
   }
 }

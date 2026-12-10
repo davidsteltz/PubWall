@@ -925,6 +925,7 @@ fun WallScreen(
             viewportSizePx = viewportSize,
             isWideScreen = isWideScreen,
             onNavigateToWorld = { wx, wy -> viewModel.panCameraToWorldPoint(wx, wy) },
+            onGlideToWorld = { wx, wy -> viewModel.jumpToWorldPoint(wx, wy, uiState.camera.zoom) },
             onJumpOrigin = { viewModel.jumpToWorldPoint(0f, 0f, 1f) },
             onCenterArtwork = { viewModel.centerOnArtwork(strokes) },
             onRandomArtwork = { viewModel.jumpToRandomArtwork(strokes) },

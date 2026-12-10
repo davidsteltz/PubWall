@@ -1348,7 +1348,55 @@ export function findStrokesInRect(strokes, minX, minY, maxX, maxY, spatialIndex 
   return hits;
 }
 
-export function drawMinimap(canvas, strokes, camera, viewW, viewH, freshPulses = [], lockedBounds = null) {
+export function computeMinimapFitBounds(strokes, camera, viewW, viewH) {
+  const halfVw = (viewW * 0.5) / Math.max(0.05, camera.zoom);
+  const halfVh = (viewH * 0.5) / Math.max(0.05, camera.zoom);
+  let minX = Math.min(0, camera.centerX - halfVw);
+  let maxX = Math.max(0, camera.centerX + halfVw);
+  let minY = Math.min(0, camera.centerY - halfVh);
+  let maxY = Math.max(0, camera.centerY + halfVh);
+
+  for (const s of strokes) {
+    if (s.minX < minX) minX = s.minX;
+    if (s.maxX > maxX) maxX = s.maxX;
+    if (s.minY < minY) minY = s.minY;
+    if (s.maxY > maxY) maxY = s.maxY;
+  }
+
+  const padX = (maxX - minX) * 0.12 + 240;
+  const padY = (maxY - minY) * 0.12 + 240;
+  minX -= padX;
+  maxX += padX;
+  minY -= padY;
+  maxY += padY;
+
+  const centerX = (minX + maxX) * 0.5;
+  const centerY = (minY + maxY) * 0.5;
+  const halfW = Math.max((maxX - minX) * 0.5, 1300);
+  const halfH = Math.max((maxY - minY) * 0.5, 900);
+
+  return {
+    minX: centerX - halfW,
+    maxX: centerX + halfW,
+    minY: centerY - halfH,
+    maxY: centerY + halfH,
+    centerX,
+    centerY,
+    halfW,
+    halfH
+  };
+}
+
+export function drawMinimap(
+  canvas,
+  strokes,
+  camera,
+  viewW,
+  viewH,
+  freshPulses = [],
+  lockedBounds = null,
+  interactionState = null
+) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
   const dpr = window.devicePixelRatio || 1;
@@ -1363,8 +1411,8 @@ export function drawMinimap(canvas, strokes, camera, viewW, viewH, freshPulses =
   ctx.fillStyle = "#F6F1E7";
   ctx.fillRect(0, 0, w, h);
 
-  const halfVw = (viewW * 0.5) / camera.zoom;
-  const halfVh = (viewH * 0.5) / camera.zoom;
+  const halfVw = (viewW * 0.5) / Math.max(0.05, camera.zoom);
+  const halfVh = (viewH * 0.5) / Math.max(0.05, camera.zoom);
   let minX, maxX, minY, maxY;
   if (lockedBounds) {
     minX = lockedBounds.minX;
@@ -1372,39 +1420,84 @@ export function drawMinimap(canvas, strokes, camera, viewW, viewH, freshPulses =
     minY = lockedBounds.minY;
     maxY = lockedBounds.maxY;
   } else {
-    minX = Math.min(-600, camera.centerX - halfVw);
-    maxX = Math.max(600, camera.centerX + halfVw);
-    minY = Math.min(-600, camera.centerY - halfVh);
-    maxY = Math.max(600, camera.centerY + halfVh);
-
-    for (const s of strokes) {
-      if (s.minX < minX) minX = s.minX;
-      if (s.maxX > maxX) maxX = s.maxX;
-      if (s.minY < minY) minY = s.minY;
-      if (s.maxY > maxY) maxY = s.maxY;
-    }
-    const padX = (maxX - minX) * 0.12 + 120;
-    const padY = (maxY - minY) * 0.12 + 120;
-    minX -= padX; maxX += padX; minY -= padY; maxY += padY;
+    const fit = computeMinimapFitBounds(strokes, camera, viewW, viewH);
+    minX = fit.minX;
+    maxX = fit.maxX;
+    minY = fit.minY;
+    maxY = fit.maxY;
   }
 
-  const scale = Math.min(w / Math.max(1, maxX - minX), h / Math.max(1, maxY - minY));
-  const offX = (w - (maxX - minX) * scale) * 0.5;
-  const offY = (h - (maxY - minY) * scale) * 0.5;
+  const spanX = Math.max(1, maxX - minX);
+  const spanY = Math.max(1, maxY - minY);
+  const scale = Math.min(w / spanX, h / spanY);
+  const offX = (w - spanX * scale) * 0.5;
+  const offY = (h - spanY * scale) * 0.5;
   const toMx = (wx) => offX + (wx - minX) * scale;
   const toMy = (wy) => offY + (wy - minY) * scale;
 
+  // Visible world bounds covering the full canvas (including letterbox margins)
+  const visMinX = minX - offX / Math.max(1e-6, scale);
+  const visMaxX = minX + (w - offX) / Math.max(1e-6, scale);
+  const visMinY = minY - offY / Math.max(1e-6, scale);
+  const visMaxY = minY + (h - offY) / Math.max(1e-6, scale);
+
+  // Subtle dashed sector grid (auto-strides when zoomed far out so it stays clean)
+  const sectorPx = WALL_SECTOR_SIZE * scale;
+  const sectorStride = Math.max(1, Math.ceil(22 / Math.max(0.001, sectorPx)));
+  const gridStep = WALL_SECTOR_SIZE * sectorStride;
+  const startSx = Math.floor(visMinX / gridStep) * gridStep;
+  const startSy = Math.floor(visMinY / gridStep) * gridStep;
+
+  ctx.save();
+  ctx.strokeStyle = "rgba(155, 138, 118, 0.34)";
+  ctx.lineWidth = 0.85;
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath();
+  for (let wx = startSx; wx <= visMaxX; wx += gridStep) {
+    const sx = toMx(wx);
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(sx, h);
+  }
+  for (let wy = startSy; wy <= visMaxY; wy += gridStep) {
+    const sy = toMy(wy);
+    ctx.moveTo(0, sy);
+    ctx.lineTo(w, sy);
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Origin (0,0) brass/terracotta crosshair
+  const ox = toMx(0);
+  const oy = toMy(0);
+  if (ox >= -10 && ox <= w + 10 && oy >= -10 && oy <= h + 10) {
+    ctx.strokeStyle = "rgba(184, 74, 50, 0.45)";
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(ox - 5, oy);
+    ctx.lineTo(ox + 5, oy);
+    ctx.moveTo(ox, oy - 5);
+    ctx.lineTo(ox, oy + 5);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Miniature wall strokes (culled to visible minimap bounds for silky 60fps zoom/pan)
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   for (const s of strokes) {
     const count = Math.min(s.pointsX.length, s.pointsY.length);
     if (count < 2) continue;
-    ctx.strokeStyle = argbToRgba(s.colorArgb, 0.8);
-    ctx.lineWidth = Math.max(1.2, s.strokeWidth * scale * 1.4);
+    if (s.maxX < visMinX || s.minX > visMaxX || s.maxY < visMinY || s.minY > visMaxY) continue;
+    ctx.strokeStyle = argbToRgba(s.colorArgb, 0.84);
+    ctx.lineWidth = Math.max(1.15, Math.min(5.2, s.strokeWidth * scale * 1.35));
+    const step = count > 28 ? Math.max(1, Math.floor(count / 22)) : 1;
     ctx.beginPath();
     ctx.moveTo(toMx(s.pointsX[0]), toMy(s.pointsY[0]));
-    for (let i = 1; i < count; i += 2) {
+    for (let i = step; i < count; i += step) {
       ctx.lineTo(toMx(s.pointsX[i]), toMy(s.pointsY[i]));
+    }
+    if ((count - 1) % step !== 0) {
+      ctx.lineTo(toMx(s.pointsX[count - 1]), toMy(s.pointsY[count - 1]));
     }
     ctx.stroke();
   }
@@ -1419,6 +1512,7 @@ export function drawMinimap(canvas, strokes, camera, viewW, viewH, freshPulses =
       const cycle = (age % 1500) / 1500;
       const px = toMx(p.worldX);
       const py = toMy(p.worldY);
+      if (px < -24 || px > w + 24 || py < -24 || py > h + 24) continue;
       ctx.save();
       ctx.strokeStyle = `rgba(201, 142, 52, ${((1 - cycle) * 0.78 * life).toFixed(3)})`;
       ctx.lineWidth = 1.8;
@@ -1433,29 +1527,54 @@ export function drawMinimap(canvas, strokes, camera, viewW, viewH, freshPulses =
     }
   }
 
-  // Viewport rectangle + center reticle dot
+  // Viewport rectangle + center reticle dot (with tactile hover/grab highlight)
   const cx = toMx(camera.centerX);
   const cy = toMy(camera.centerY);
   const vw = Math.max(10, (halfVw * 2) * scale);
   const vh = Math.max(10, (halfVh * 2) * scale);
   const vx = cx - vw * 0.5;
   const vy = cy - vh * 0.5;
-  ctx.fillStyle = "rgba(184, 74, 50, 0.14)";
+  const isGrabbingVp = Boolean(interactionState?.draggingViewport);
+  const isHoveringVp = Boolean(interactionState?.hoveringViewport);
+
+  ctx.save();
+  if (isGrabbingVp) {
+    ctx.strokeStyle = "rgba(184, 74, 50, 0.28)";
+    ctx.lineWidth = 5;
+    ctx.strokeRect(vx, vy, vw, vh);
+  }
+  ctx.fillStyle = isGrabbingVp
+    ? "rgba(184, 74, 50, 0.24)"
+    : isHoveringVp
+      ? "rgba(184, 74, 50, 0.19)"
+      : "rgba(184, 74, 50, 0.13)";
   ctx.strokeStyle = "#B84A32";
-  ctx.lineWidth = 1.6;
+  ctx.lineWidth = isGrabbingVp ? 2.1 : isHoveringVp ? 1.9 : 1.6;
   ctx.fillRect(vx, vy, vw, vh);
   ctx.strokeRect(vx, vy, vw, vh);
 
   ctx.fillStyle = "#231D19";
   ctx.beginPath();
-  ctx.arc(cx, cy, 2.3, 0, Math.PI * 2);
+  ctx.arc(cx, cy, isGrabbingVp ? 2.7 : 2.3, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = "#FFFFFF";
   ctx.beginPath();
   ctx.arc(cx, cy, 1.0, 0, Math.PI * 2);
   ctx.fill();
+  ctx.restore();
 
-  return { minX, maxX, minY, maxY, scale, offX, offY };
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    scale,
+    offX,
+    offY,
+    width: w,
+    height: h,
+    vpRect: { x: vx, y: vy, w: vw, h: vh, cx, cy }
+  };
 }
 
 export function drawArtistThumbnail(canvas, strokes) {

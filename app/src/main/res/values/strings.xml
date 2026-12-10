@@ -61,6 +61,10 @@
     <string name="minimap_random">Random</string>
     <string name="minimap_center_desc">Center on wall artwork</string>
     <string name="minimap_random_desc">Jump to random artwork</string>
+    <string name="minimap_zoom_in">Zoom in minimap</string>
+    <string name="minimap_zoom_out">Zoom out minimap</string>
+    <string name="minimap_zoom_fit">Fit</string>
+    <string name="minimap_zoom_reset_desc">Reset minimap zoom to fit wall</string>
 
     <!-- Local Device Mode & Wall Gazer -->
     <string name="auth_try_now">Draw on Device · No Sign-In</string>

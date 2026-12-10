@@ -25,7 +25,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./favicon.png?v=2" />
   <link rel="shortcut icon" type="image/png" href="./favicon.png?v=2" />
   <link rel="apple-touch-icon" href="./icon-512.png" />
-  <link rel="stylesheet" href="./styles.css?v=37" />
+  <link rel="stylesheet" href="./styles.css?v=38" />
 </head>
 <body>
   <canvas id="wall-canvas" aria-label="PubWall infinite drawing canvas"></canvas>
@@ -78,11 +78,21 @@
           <circle cx="3" cy="7" r="1.2"/><circle cx="7" cy="7" r="1.2"/>
           <circle cx="3" cy="11" r="1.2"/><circle cx="7" cy="11" r="1.2"/>
         </svg>
-        <span>MINIMAP</span>
+        <span>MAP</span>
       </span>
-      <button id="minimap-close" class="minimap-close" aria-label="Hide minimap">✕</button>
+      <div class="minimap-header-actions">
+        <button id="minimap-expand" class="minimap-icon-btn" title="Expand minimap" aria-label="Expand minimap">⤢</button>
+        <button id="minimap-close" class="minimap-close" aria-label="Hide minimap">✕</button>
+      </div>
     </div>
-    <canvas id="minimap-canvas"></canvas>
+    <div class="minimap-canvas-wrap">
+      <canvas id="minimap-canvas" title="Scroll or pinch to zoom · Grab frame to pan · Click to glide · Right-drag to pan map"></canvas>
+      <div class="minimap-zoom-overlay" aria-label="Minimap zoom controls">
+        <button id="minimap-zoom-out" class="minimap-zoom-btn" title="Zoom out minimap" aria-label="Zoom out minimap">−</button>
+        <button id="minimap-zoom-reset" class="minimap-zoom-pill" title="Reset minimap to fit wall" aria-label="Reset minimap zoom">Fit</button>
+        <button id="minimap-zoom-in" class="minimap-zoom-btn" title="Zoom in minimap" aria-label="Zoom in minimap">+</button>
+      </div>
+    </div>
     <div class="minimap-actions">
       <button id="minimap-origin" title="Return to origin (0, 0)">Origin</button>
       <button id="minimap-center" title="Center on wall artwork">Center</button>
@@ -245,6 +255,6 @@
 
   <div id="modal-root"></div>
 
-  <script type="module" src="./app.js?v=37"></script>
+  <script type="module" src="./app.js?v=38"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=37";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=38";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
-import { StudioSoundEngine } from "./studio-audio.js?v=37";
+import { StudioSoundEngine } from "./studio-audio.js?v=38";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -16,6 +16,7 @@ import {
   WALL_SECTOR_SIZE,
   argbToRgba,
   chunkIdFor,
+  computeMinimapFitBounds,
   computeStencilScreenHandles,
   drawActiveStencilOverlay,
   drawArtistThumbnail,
@@ -37,7 +38,7 @@ import {
   sectorCoord,
   toolById,
   toolProgress
-} from "./renderer.js?v=37";
+} from "./renderer.js?v=38";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -342,11 +343,42 @@ const state = {
   })()
 };
 
+const MINIMAP_ZOOM_MIN = 0.35;
+const MINIMAP_ZOOM_MAX = 14;
+
+const minimapView = {
+  zoom: 1,
+  custom: false,
+  centerX: 0,
+  centerY: 0,
+  baseHalfW: 1300,
+  baseHalfH: 900,
+  expanded: false,
+  hoverViewport: false
+};
+
 const minimapDrag = {
   active: false,
+  mode: null, // "drag-viewport" | "pending-outside" | "scrub-viewport" | "pan-map" | "pinch"
   pointerId: null,
   bounds: null,
-  transform: null
+  transform: null,
+  grabOffsetWorldX: 0,
+  grabOffsetWorldY: 0,
+  startMx: 0,
+  startMy: 0,
+  startWx: 0,
+  startWy: 0,
+  lastMx: 0,
+  lastMy: 0,
+  panStartCenterX: 0,
+  panStartCenterY: 0,
+  edgePanRaf: null,
+  edgePanLastTs: 0,
+  pointers: new Map(),
+  pinchPrevMidX: 0,
+  pinchPrevMidY: 0,
+  pinchPrevDist: 0
 };
 
 function perfSettings() {
@@ -1173,8 +1205,14 @@ function renderCanvas() {
 
   if (state.showMinimap) {
     const pulses = perfSettings().animationsEnabled && perfSettings().liveWallStream ? state.freshPulses : [];
-    const lockedBounds = minimapDrag.active ? minimapDrag.bounds : null;
-    state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, pulses, lockedBounds);
+    const bounds = getActiveMinimapBounds();
+    const interaction = {
+      hoveringViewport: minimapView.hoverViewport,
+      draggingViewport: minimapDrag.active && (minimapDrag.mode === "drag-viewport" || minimapDrag.mode === "scrub-viewport"),
+      panningMap: minimapDrag.active && (minimapDrag.mode === "pan-map" || minimapDrag.mode === "pinch")
+    };
+    state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, pulses, bounds, interaction);
+    updateMinimapZoomBadge();
   }
 }
 
@@ -1436,8 +1474,13 @@ function ensureFreshPulseLoop() {
     const now = Date.now();
     state.freshPulses = state.freshPulses.filter((p) => now - p.createdAtMs < 12000);
     if (state.showMinimap && state.freshPulses.length > 0) {
-      const lockedBounds = minimapDrag.active ? minimapDrag.bounds : null;
-      state.minimapTransform = drawMinimap(minimapCanvas, activeStrokes(), state.camera, viewW, viewH, state.freshPulses, lockedBounds);
+      const bounds = getActiveMinimapBounds();
+      const interaction = {
+        hoveringViewport: minimapView.hoverViewport,
+        draggingViewport: minimapDrag.active && (minimapDrag.mode === "drag-viewport" || minimapDrag.mode === "scrub-viewport"),
+        panningMap: minimapDrag.active && (minimapDrag.mode === "pan-map" || minimapDrag.mode === "pinch")
+      };
+      state.minimapTransform = drawMinimap(minimapCanvas, activeStrokes(), state.camera, viewW, viewH, state.freshPulses, bounds, interaction);
     }
     if (state.freshPulses.length > 0) {
       state.freshPulseRaf = requestAnimationFrame(tick);
@@ -2385,58 +2428,464 @@ canvas.addEventListener(
   { passive: false }
 );
 
-// Minimap click-and-drag panning (freezes minimap bounds during drag to prevent jitter)
-function scrubMinimapToPointer(e) {
+// --- Interactive Zoomable & Pannable Minimap Navigation ---
+const elMinimapZoomOut = document.getElementById("minimap-zoom-out");
+const elMinimapZoomIn = document.getElementById("minimap-zoom-in");
+const elMinimapZoomReset = document.getElementById("minimap-zoom-reset");
+const elMinimapExpand = document.getElementById("minimap-expand");
+
+function getCustomMinimapBounds() {
+  const hw = minimapView.baseHalfW / Math.max(MINIMAP_ZOOM_MIN, minimapView.zoom);
+  const hh = minimapView.baseHalfH / Math.max(MINIMAP_ZOOM_MIN, minimapView.zoom);
+  return {
+    minX: minimapView.centerX - hw,
+    maxX: minimapView.centerX + hw,
+    minY: minimapView.centerY - hh,
+    maxY: minimapView.centerY + hh
+  };
+}
+
+function getActiveMinimapBounds() {
+  if (minimapDrag.active && minimapDrag.bounds) {
+    return minimapDrag.bounds;
+  }
+  if (minimapView.custom) {
+    return getCustomMinimapBounds();
+  }
+  return null;
+}
+
+function updateMinimapZoomBadge() {
+  if (!elMinimapZoomReset) return;
+  const isCustom = minimapView.custom;
+  const z = minimapView.zoom;
+  if (!isCustom) {
+    elMinimapZoomReset.textContent = "Fit";
+    elMinimapZoomReset.classList.remove("is-zoomed");
+    elMinimapZoomReset.title = "Auto-fit entire wall (scroll or pinch to zoom)";
+  } else {
+    const label = Math.abs(z - 1) < 0.04 ? "1×" : z >= 10 ? `${Math.round(z)}×` : `${z.toFixed(1)}×`;
+    elMinimapZoomReset.textContent = label;
+    elMinimapZoomReset.classList.add("is-zoomed");
+    elMinimapZoomReset.title = "Click to reset minimap to Fit";
+  }
+}
+
+function ensureCustomMinimapView() {
+  if (minimapView.custom) return;
+  const tf = state.minimapTransform;
+  if (tf && Number.isFinite(tf.minX) && Number.isFinite(tf.maxX)) {
+    minimapView.centerX = (tf.minX + tf.maxX) * 0.5;
+    minimapView.centerY = (tf.minY + tf.maxY) * 0.5;
+    minimapView.baseHalfW = Math.max(300, (tf.maxX - tf.minX) * 0.5);
+    minimapView.baseHalfH = Math.max(200, (tf.maxY - tf.minY) * 0.5);
+  } else {
+    const fit = computeMinimapFitBounds(activeStrokes(), state.camera, viewW, viewH);
+    minimapView.centerX = fit.centerX;
+    minimapView.centerY = fit.centerY;
+    minimapView.baseHalfW = fit.halfW;
+    minimapView.baseHalfH = fit.halfH;
+  }
+  minimapView.zoom = 1;
+  minimapView.custom = true;
+}
+
+function resetMinimapView() {
+  minimapView.custom = false;
+  minimapView.zoom = 1;
+  updateMinimapZoomBadge();
+  renderCanvas();
+}
+
+function minimapLocalToWorld(mx, my, tf = state.minimapTransform) {
+  if (!tf || !tf.scale) return { wx: state.camera.centerX, wy: state.camera.centerY };
+  return {
+    wx: tf.minX + (mx - tf.offX) / tf.scale,
+    wy: tf.minY + (my - tf.offY) / tf.scale
+  };
+}
+
+function zoomMinimapAround(factor, localX, localY) {
+  if (!state.showMinimap) return;
+  const rect = minimapCanvas.getBoundingClientRect();
+  const w = Math.max(120, rect.width || 200);
+  const h = Math.max(90, rect.height || 128);
+  const fx = Number.isFinite(localX) ? Math.max(0, Math.min(w, localX)) : w * 0.5;
+  const fy = Number.isFinite(localY) ? Math.max(0, Math.min(h, localY)) : h * 0.5;
+
+  const beforeTf = state.minimapTransform;
+  const focusWorld = beforeTf ? minimapLocalToWorld(fx, fy, beforeTf) : { wx: state.camera.centerX, wy: state.camera.centerY };
+
+  ensureCustomMinimapView();
+  const oldZoom = minimapView.zoom;
+  const nextZoom = Math.max(MINIMAP_ZOOM_MIN, Math.min(MINIMAP_ZOOM_MAX, oldZoom * factor));
+  if (Math.abs(nextZoom - oldZoom) < 0.0005) return;
+
+  minimapView.zoom = nextZoom;
+
+  // Keep the exact world point under (fx, fy) anchored during zoom
+  const newHalfW = minimapView.baseHalfW / nextZoom;
+  const newHalfH = minimapView.baseHalfH / nextZoom;
+  const spanX = newHalfW * 2;
+  const spanY = newHalfH * 2;
+  const newScale = Math.min(w / Math.max(1, spanX), h / Math.max(1, spanY));
+  const newOffX = (w - spanX * newScale) * 0.5;
+  const newOffY = (h - spanY * newScale) * 0.5;
+
+  // Solve centerX/Y so newOffX + (focusWorld.wx - (centerX - newHalfW)) * newScale === fx
+  minimapView.centerX = Math.max(
+    -WORLD_LIMIT,
+    Math.min(WORLD_LIMIT, focusWorld.wx + newHalfW - (fx - newOffX) / Math.max(1e-6, newScale))
+  );
+  minimapView.centerY = Math.max(
+    -WORLD_LIMIT,
+    Math.min(WORLD_LIMIT, focusWorld.wy + newHalfH - (fy - newOffY) / Math.max(1e-6, newScale))
+  );
+
+  if (minimapDrag.active && minimapDrag.bounds) {
+    minimapDrag.bounds = getCustomMinimapBounds();
+  }
+  updateMinimapZoomBadge();
+  renderCanvas();
+}
+
+function hitTestMinimapViewport(mx, my, tf = state.minimapTransform) {
+  if (!tf || !tf.vpRect) return false;
+  const vp = tf.vpRect;
+  const hitW = Math.max(vp.w + 10, 32);
+  const hitH = Math.max(vp.h + 10, 32);
+  return Math.abs(mx - vp.cx) <= hitW * 0.5 && Math.abs(my - vp.cy) <= hitH * 0.5;
+}
+
+function updateCameraFromMinimapPointer(mx, my) {
   const tf = minimapDrag.transform || state.minimapTransform;
   if (!tf || !tf.scale) return;
-  const rect = minimapCanvas.getBoundingClientRect();
-  const mx = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
-  const my = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
-  const { minX, minY, scale, offX, offY } = tf;
-  state.camera.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minX + (mx - offX) / scale));
-  state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minY + (my - offY) / scale));
+  const clampedX = Math.max(0, Math.min(tf.width || minimapCanvas.clientWidth || 200, mx));
+  const clampedY = Math.max(0, Math.min(tf.height || minimapCanvas.clientHeight || 128, my));
+  const { wx, wy } = minimapLocalToWorld(clampedX, clampedY, tf);
+  state.camera.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, wx + minimapDrag.grabOffsetWorldX));
+  state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, wy + minimapDrag.grabOffsetWorldY));
   renderCanvas();
   renderHUD();
+}
+
+function stopMinimapEdgePanLoop() {
+  if (minimapDrag.edgePanRaf !== null) {
+    cancelAnimationFrame(minimapDrag.edgePanRaf);
+    minimapDrag.edgePanRaf = null;
+  }
+  minimapDrag.edgePanLastTs = 0;
+}
+
+function startMinimapEdgePanLoop() {
+  if (minimapDrag.edgePanRaf !== null) return;
+  minimapDrag.edgePanLastTs = performance.now();
+  const step = (now) => {
+    if (!minimapDrag.active || (minimapDrag.mode !== "drag-viewport" && minimapDrag.mode !== "scrub-viewport")) {
+      stopMinimapEdgePanLoop();
+      return;
+    }
+    const dt = Math.min(0.05, Math.max(0.008, (now - minimapDrag.edgePanLastTs) / 1000));
+    minimapDrag.edgePanLastTs = now;
+
+    const rect = minimapCanvas.getBoundingClientRect();
+    const w = Math.max(120, rect.width || 200);
+    const h = Math.max(90, rect.height || 128);
+    const edgeMargin = 16;
+    const mx = minimapDrag.lastMx;
+    const my = minimapDrag.lastMy;
+
+    let edgeX = 0;
+    let edgeY = 0;
+    if (mx < edgeMargin) edgeX = -Math.min(1.8, (edgeMargin - mx) / edgeMargin);
+    else if (mx > w - edgeMargin) edgeX = Math.min(1.8, (mx - (w - edgeMargin)) / edgeMargin);
+    if (my < edgeMargin) edgeY = -Math.min(1.8, (edgeMargin - my) / edgeMargin);
+    else if (my > h - edgeMargin) edgeY = Math.min(1.8, (my - (h - edgeMargin)) / edgeMargin);
+
+    if (edgeX !== 0 || edgeY !== 0) {
+      ensureCustomMinimapView();
+      const tf = state.minimapTransform || minimapDrag.transform;
+      const scale = tf?.scale || 0.05;
+      const pxPerSec = 125;
+      const dWorldX = (edgeX * pxPerSec * dt) / Math.max(1e-5, scale);
+      const dWorldY = (edgeY * pxPerSec * dt) / Math.max(1e-5, scale);
+
+      minimapView.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minimapView.centerX + dWorldX));
+      minimapView.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minimapView.centerY + dWorldY));
+      minimapDrag.bounds = getCustomMinimapBounds();
+
+      // Re-draw minimap first to obtain fresh transform, then sync camera to pointer
+      renderCanvas();
+      minimapDrag.transform = state.minimapTransform;
+      updateCameraFromMinimapPointer(mx, my);
+    }
+
+    minimapDrag.edgePanRaf = requestAnimationFrame(step);
+  };
+  minimapDrag.edgePanRaf = requestAnimationFrame(step);
 }
 
 function endMinimapDrag(e) {
+  if (e && minimapDrag.pointers.has(e.pointerId)) {
+    minimapDrag.pointers.delete(e.pointerId);
+  }
   if (!minimapDrag.active) return;
+
+  // If finishing a 2-finger pinch with 1 finger left, cleanly finish the pinch without snapping camera
+  if (minimapDrag.mode === "pinch") {
+    if (minimapDrag.pointers.size >= 2) return;
+    minimapDrag.active = false;
+    minimapDrag.mode = null;
+    minimapDrag.pointerId = null;
+    minimapDrag.bounds = null;
+    minimapDrag.transform = null;
+    stopMinimapEdgePanLoop();
+    minimapCanvas.classList.remove("dragging", "panning-map");
+    renderCanvas();
+    return;
+  }
+
   if (e && minimapDrag.pointerId !== null && e.pointerId !== minimapDrag.pointerId) return;
+
+  const finishedMode = minimapDrag.mode;
+  const tapWx = minimapDrag.startWx;
+  const tapWy = minimapDrag.startWy;
   const capturedId = minimapDrag.pointerId;
+
   minimapDrag.active = false;
+  minimapDrag.mode = null;
   minimapDrag.pointerId = null;
   minimapDrag.bounds = null;
   minimapDrag.transform = null;
-  minimapCanvas.classList.remove("dragging");
+  minimapDrag.grabOffsetWorldX = 0;
+  minimapDrag.grabOffsetWorldY = 0;
+  stopMinimapEdgePanLoop();
+  minimapCanvas.classList.remove("dragging", "panning-map");
+
   if (capturedId !== null && minimapCanvas.hasPointerCapture?.(capturedId)) {
     try { minimapCanvas.releasePointerCapture(capturedId); } catch {}
   }
-  scheduleViewportSave();
+
+  if (finishedMode === "pending-outside" && e && e.type !== "pointercancel") {
+    // Crisp click/tap outside viewport -> smooth camera glide!
+    glideCameraTo(
+      Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, tapWx)),
+      Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, tapWy)),
+      state.camera.zoom,
+      280
+    );
+    return;
+  }
+
+  if (finishedMode === "drag-viewport" || finishedMode === "scrub-viewport") {
+    scheduleViewportSave();
+  }
   renderCanvas();
   renderHUD();
 }
 
+minimapCanvas.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+});
+
+minimapCanvas.addEventListener(
+  "wheel",
+  (e) => {
+    if (!state.showMinimap) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = minimapCanvas.getBoundingClientRect();
+    const localX = e.clientX - rect.left;
+    const localY = e.clientY - rect.top;
+    const clamped = Math.max(-180, Math.min(180, e.deltaY));
+    // Trackpad pinch sets ctrlKey=true with smaller deltaY; mouse wheel uses standard notches
+    const sensitivity = e.ctrlKey ? 0.0095 : 0.0028;
+    const factor = Math.exp(-clamped * sensitivity);
+    zoomMinimapAround(factor, localX, localY);
+  },
+  { passive: false }
+);
+
 minimapCanvas.addEventListener("pointerdown", (e) => {
-  if (e.pointerType === "mouse" && e.button !== 0) return;
   if (!state.minimapTransform) return;
+  const rect = minimapCanvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+
+  minimapDrag.pointers.set(e.pointerId, { x: mx, y: my });
   e.preventDefault();
   e.stopPropagation();
-  cancelCameraGlide();
+
+  // Transition cleanly into two-finger pinch-zoom + pan when a 2nd touch pointer lands
+  if (minimapDrag.pointers.size >= 2) {
+    stopMinimapEdgePanLoop();
+    const pts = [...minimapDrag.pointers.values()];
+    const midX = (pts[0].x + pts[1].x) * 0.5;
+    const midY = (pts[0].y + pts[1].y) * 0.5;
+    const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+    ensureCustomMinimapView();
+    minimapDrag.active = true;
+    minimapDrag.mode = "pinch";
+    minimapDrag.pointerId = null;
+    minimapDrag.bounds = getCustomMinimapBounds();
+    minimapDrag.pinchPrevMidX = midX;
+    minimapDrag.pinchPrevMidY = midY;
+    minimapDrag.pinchPrevDist = dist;
+    minimapCanvas.classList.remove("dragging");
+    minimapCanvas.classList.add("panning-map");
+    try { minimapCanvas.setPointerCapture(e.pointerId); } catch {}
+    renderCanvas();
+    return;
+  }
+
   const tf = state.minimapTransform;
+  const { wx, wy } = minimapLocalToWorld(mx, my, tf);
+
+  // Right-click, middle-click, or Shift/Alt+drag pans the minimap view independently
+  const isMapPanTrigger =
+    (e.pointerType === "mouse" && (e.button === 1 || e.button === 2)) ||
+    (e.pointerType === "mouse" && e.button === 0 && (e.shiftKey || e.altKey));
+
+  if (isMapPanTrigger) {
+    ensureCustomMinimapView();
+    minimapDrag.active = true;
+    minimapDrag.mode = "pan-map";
+    minimapDrag.pointerId = e.pointerId;
+    minimapDrag.startMx = mx;
+    minimapDrag.startMy = my;
+    minimapDrag.lastMx = mx;
+    minimapDrag.lastMy = my;
+    minimapDrag.panStartCenterX = minimapView.centerX;
+    minimapDrag.panStartCenterY = minimapView.centerY;
+    minimapDrag.bounds = getCustomMinimapBounds();
+    minimapDrag.transform = tf;
+    minimapCanvas.classList.add("panning-map");
+    try { minimapCanvas.setPointerCapture(e.pointerId); } catch {}
+    renderCanvas();
+    return;
+  }
+
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+
+  cancelCameraGlide();
   minimapDrag.active = true;
   minimapDrag.pointerId = e.pointerId;
   minimapDrag.bounds = { minX: tf.minX, maxX: tf.maxX, minY: tf.minY, maxY: tf.maxY };
   minimapDrag.transform = tf;
-  minimapCanvas.classList.add("dragging");
+  minimapDrag.startMx = mx;
+  minimapDrag.startMy = my;
+  minimapDrag.lastMx = mx;
+  minimapDrag.lastMy = my;
+  minimapDrag.startWx = wx;
+  minimapDrag.startWy = wy;
+
+  if (hitTestMinimapViewport(mx, my, tf)) {
+    // Zero-jump grab on the viewport frame!
+    minimapDrag.mode = "drag-viewport";
+    minimapDrag.grabOffsetWorldX = state.camera.centerX - wx;
+    minimapDrag.grabOffsetWorldY = state.camera.centerY - wy;
+    minimapCanvas.classList.add("dragging");
+    startMinimapEdgePanLoop();
+  } else {
+    // Wait briefly for click vs drag (and allow seamless 2-finger pinch handoff)
+    minimapDrag.mode = "pending-outside";
+    minimapDrag.grabOffsetWorldX = 0;
+    minimapDrag.grabOffsetWorldY = 0;
+  }
+
   try { minimapCanvas.setPointerCapture(e.pointerId); } catch {}
-  scrubMinimapToPointer(e);
+  renderCanvas();
 });
 
 minimapCanvas.addEventListener("pointermove", (e) => {
-  if (!minimapDrag.active || e.pointerId !== minimapDrag.pointerId) return;
+  const rect = minimapCanvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+
+  if (minimapDrag.pointers.has(e.pointerId)) {
+    minimapDrag.pointers.set(e.pointerId, { x: mx, y: my });
+  }
+
+  // Hover cursor feedback when idle over minimap
+  if (!minimapDrag.active) {
+    if (e.pointerType === "mouse" && state.minimapTransform) {
+      const overVp = hitTestMinimapViewport(mx, my, state.minimapTransform);
+      if (overVp !== minimapView.hoverViewport) {
+        minimapView.hoverViewport = overVp;
+        minimapCanvas.classList.toggle("hover-viewport", overVp);
+        renderCanvas();
+      }
+    }
+    return;
+  }
+
+  if (minimapDrag.mode === "pinch" && minimapDrag.pointers.size >= 2) {
+    e.preventDefault();
+    e.stopPropagation();
+    const pts = [...minimapDrag.pointers.values()];
+    const midX = (pts[0].x + pts[1].x) * 0.5;
+    const midY = (pts[0].y + pts[1].y) * 0.5;
+    const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+
+    const tf = state.minimapTransform;
+    if (tf && tf.scale) {
+      const dx = midX - minimapDrag.pinchPrevMidX;
+      const dy = midY - minimapDrag.pinchPrevMidY;
+      if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1) {
+        minimapView.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minimapView.centerX - dx / tf.scale));
+        minimapView.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minimapView.centerY - dy / tf.scale));
+        minimapDrag.bounds = getCustomMinimapBounds();
+      }
+    }
+    const ratio = dist / Math.max(10, minimapDrag.pinchPrevDist);
+    minimapDrag.pinchPrevMidX = midX;
+    minimapDrag.pinchPrevMidY = midY;
+    minimapDrag.pinchPrevDist = dist;
+    if (Math.abs(ratio - 1) > 0.002) {
+      zoomMinimapAround(ratio, midX, midY);
+    } else {
+      renderCanvas();
+    }
+    return;
+  }
+
+  if (e.pointerId !== minimapDrag.pointerId) return;
   e.preventDefault();
   e.stopPropagation();
-  scrubMinimapToPointer(e);
+  minimapDrag.lastMx = mx;
+  minimapDrag.lastMy = my;
+
+  if (minimapDrag.mode === "pan-map") {
+    const tf = minimapDrag.transform || state.minimapTransform;
+    if (!tf || !tf.scale) return;
+    const dx = mx - minimapDrag.startMx;
+    const dy = my - minimapDrag.startMy;
+    minimapView.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minimapDrag.panStartCenterX - dx / tf.scale));
+    minimapView.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minimapDrag.panStartCenterY - dy / tf.scale));
+    minimapDrag.bounds = getCustomMinimapBounds();
+    renderCanvas();
+    return;
+  }
+
+  if (minimapDrag.mode === "pending-outside") {
+    const dist = Math.hypot(mx - minimapDrag.startMx, my - minimapDrag.startMy);
+    if (dist < 5) return;
+    minimapDrag.mode = "scrub-viewport";
+    minimapCanvas.classList.add("dragging");
+    startMinimapEdgePanLoop();
+  }
+
+  if (minimapDrag.mode === "drag-viewport" || minimapDrag.mode === "scrub-viewport") {
+    updateCameraFromMinimapPointer(mx, my);
+  }
+});
+
+minimapCanvas.addEventListener("pointerleave", () => {
+  if (minimapView.hoverViewport && !minimapDrag.active) {
+    minimapView.hoverViewport = false;
+    minimapCanvas.classList.remove("hover-viewport");
+    renderCanvas();
+  }
 });
 
 minimapCanvas.addEventListener("pointerup", endMinimapDrag);
@@ -2444,6 +2893,42 @@ minimapCanvas.addEventListener("pointercancel", endMinimapDrag);
 minimapCanvas.addEventListener("lostpointercapture", endMinimapDrag);
 window.addEventListener("pointerup", endMinimapDrag);
 window.addEventListener("pointercancel", endMinimapDrag);
+
+if (elMinimapZoomIn) {
+  elMinimapZoomIn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const rect = minimapCanvas.getBoundingClientRect();
+    zoomMinimapAround(1.5, rect.width * 0.5, rect.height * 0.5);
+  });
+}
+if (elMinimapZoomOut) {
+  elMinimapZoomOut.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const rect = minimapCanvas.getBoundingClientRect();
+    zoomMinimapAround(1 / 1.5, rect.width * 0.5, rect.height * 0.5);
+  });
+}
+if (elMinimapZoomReset) {
+  elMinimapZoomReset.addEventListener("click", (e) => {
+    e.stopPropagation();
+    resetMinimapView();
+  });
+}
+if (elMinimapExpand) {
+  elMinimapExpand.addEventListener("click", (e) => {
+    e.stopPropagation();
+    minimapView.expanded = !minimapView.expanded;
+    minimapCard.classList.toggle("expanded", minimapView.expanded);
+    elMinimapExpand.textContent = minimapView.expanded ? "⤡" : "⤢";
+    elMinimapExpand.title = minimapView.expanded ? "Shrink minimap" : "Expand minimap";
+    elMinimapExpand.setAttribute("aria-label", elMinimapExpand.title);
+    setTimeout(() => {
+      ensureMinimapCardInViewport();
+      renderCanvas();
+    }, 200);
+    renderCanvas();
+  });
+}
 
 // --- Draggable Minimap Card Repositioning (via header bar) ---
 const minimapCardMove = {
@@ -2528,7 +3013,7 @@ function endMinimapCardMove(e) {
 
 if (minimapHeader) {
   minimapHeader.addEventListener("pointerdown", (e) => {
-    if (e.target && e.target.closest("#minimap-close")) return;
+    if (e.target && e.target.closest(".minimap-header-actions, button")) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
@@ -2539,7 +3024,7 @@ if (minimapHeader) {
     minimapCardMove.startClientY = e.clientY;
     minimapCardMove.startLeft = rect.left;
     minimapCardMove.startTop = rect.top;
-    minimapCardMove.cardWidth = rect.width || 214;
+    minimapCardMove.cardWidth = rect.width || 224;
     minimapCardMove.cardHeight = rect.height || 196;
     minimapCard.classList.add("card-dragging");
     try { minimapHeader.setPointerCapture(e.pointerId); } catch {}
@@ -2566,7 +3051,7 @@ if (minimapHeader) {
   minimapHeader.addEventListener("pointercancel", endMinimapCardMove);
   minimapHeader.addEventListener("lostpointercapture", endMinimapCardMove);
   minimapHeader.addEventListener("dblclick", (e) => {
-    if (e.target && e.target.closest("#minimap-close")) return;
+    if (e.target && e.target.closest(".minimap-header-actions, button")) return;
     resetMinimapCardPosition();
     showNotice("Minimap reset to top-right corner");
   });
@@ -5586,10 +6071,20 @@ document.getElementById("minimap-close").onclick = () => {
   renderHUD();
 };
 document.getElementById("minimap-origin").onclick = () => {
+  minimapView.custom = false;
+  minimapView.zoom = 1;
   glideCameraTo(0, 0, 1);
 };
-document.getElementById("minimap-center").onclick = centerOnArtwork;
-document.getElementById("minimap-random").onclick = jumpToRandomArtwork;
+document.getElementById("minimap-center").onclick = () => {
+  minimapView.custom = false;
+  minimapView.zoom = 1;
+  centerOnArtwork();
+};
+document.getElementById("minimap-random").onclick = () => {
+  minimapView.custom = false;
+  minimapView.zoom = 1;
+  jumpToRandomArtwork();
+};
 elPigmentToggle.onclick = () => {
   state.showPigments = !state.showPigments;
   renderHUD();

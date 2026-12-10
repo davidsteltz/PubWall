@@ -303,7 +303,7 @@ html, body {
   position: fixed;
   top: calc(12px + env(safe-area-inset-top, 0px));
   right: 12px;
-  width: 214px;
+  width: 224px;
   background: rgba(251, 248, 242, 0.95);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -315,6 +315,11 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  transition: width 180ms ease;
+}
+
+.minimap-card.expanded {
+  width: min(312px, calc(100vw - 24px));
 }
 
 .minimap-card.below-signin {
@@ -358,32 +363,127 @@ html, body {
   flex-shrink: 0;
 }
 
+.minimap-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.minimap-icon-btn,
 .minimap-close {
   border: none;
   background: transparent;
   color: var(--espresso);
   cursor: pointer;
-  font-size: 16px;
+  font-size: 15px;
   line-height: 1;
-  padding: 2px 4px;
+  width: 26px;
+  height: 24px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.minimap-icon-btn:hover,
+.minimap-close:hover {
+  background: rgba(35, 31, 28, 0.08);
+}
+
+.minimap-canvas-wrap {
+  position: relative;
+  width: 100%;
 }
 
 #minimap-canvas {
   width: 100%;
-  height: 120px;
+  height: 128px;
   border-radius: 12px;
   border: 1px solid var(--limestone-border);
   background: var(--limestone-canvas);
-  cursor: grab;
+  cursor: crosshair;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   display: block;
+  transition: height 180ms ease, border-color 140ms ease;
+}
+
+.minimap-card.expanded #minimap-canvas {
+  height: 194px;
+}
+
+#minimap-canvas.hover-viewport {
+  cursor: grab;
 }
 
 #minimap-canvas.dragging {
   cursor: grabbing;
   border-color: var(--terracotta);
+}
+
+#minimap-canvas.panning-map {
+  cursor: move;
+  border-color: var(--ochre);
+}
+
+.minimap-zoom-overlay {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  background: rgba(35, 29, 25, 0.78);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border: 1px solid rgba(251, 248, 242, 0.16);
+  border-radius: 999px;
+  padding: 2px;
+  box-shadow: 0 3px 10px rgba(29, 24, 21, 0.18);
+  z-index: 2;
+}
+
+.minimap-zoom-btn,
+.minimap-zoom-pill {
+  border: none;
+  background: transparent;
+  color: #FBF8F2;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.minimap-zoom-btn {
+  width: 22px;
+  font-size: 13px;
+}
+
+.minimap-zoom-pill {
+  padding: 0 6px;
+  min-width: 30px;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  opacity: 0.9;
+}
+
+.minimap-zoom-pill.is-zoomed {
+  background: rgba(201, 142, 52, 0.32);
+  color: #FDE7BC;
+  opacity: 1;
+}
+
+.minimap-zoom-btn:hover,
+.minimap-zoom-pill:hover {
+  background: rgba(251, 248, 242, 0.18);
 }
 
 .minimap-actions {

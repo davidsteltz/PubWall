@@ -1245,6 +1245,7 @@ fun GuestWallScreen(
                     centerY = wy.coerceIn(-950_000f, 950_000f)
                 )
             },
+            onGlideToWorld = { wx, wy -> glideCameraTo(wx, wy, camera.zoom) },
             onJumpOrigin = { glideCameraTo(0f, 0f, 1f) },
             onCenterArtwork = {
                 val (cx, cy) = WallViewModel.computeArtworkCenter(displayedWallStrokes)

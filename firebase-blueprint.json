@@ -77,6 +77,10 @@
           "type": "boolean",
           "description": "Whether the user has accepted PubWall's community guidelines."
         },
+        "studioLeaseSlots": {
+          "type": "integer",
+          "description": "Admin-managed number of Private Studio leases available to this artist (0..20)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -175,7 +179,10 @@
             "vine_charcoal",
             "felt_marker",
             "sumi_brush",
-            "gouache_paint"
+            "gouache_paint",
+            "spray_fine",
+            "spray_mist",
+            "spray_fat"
           ],
           "description": "Physical drawing medium used for the stroke."
         },
@@ -185,7 +192,7 @@
         },
         "strokeWidth": {
           "type": "number",
-          "description": "Base world-space stroke width (1.0..28.0)."
+          "description": "Base world-space stroke width (1.0..60.0)."
         },
         "opacity": {
           "type": "number",
@@ -351,6 +358,49 @@
         "details",
         "createdAt"
       ]
+    },
+    "PrivateStudio": {
+      "title": "PrivateStudio",
+      "description": "A leased private infinite studio wall with full unlocked mediums, custom surface tone, optional collaborator/visitor invites, and 90-day read-only grace support.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "name": { "type": "string" },
+        "surfaceTone": { "type": "string", "enum": ["limestone", "paper", "slate", "blueprint"] },
+        "leaseStatus": { "type": "string", "enum": ["active", "grace"] },
+        "graceEndsAt": { "type": "string", "format": "date-time" },
+        "memberIds": { "type": "array" },
+        "memberRoles": { "type": "object" },
+        "memberNames": { "type": "object" },
+        "inviteEnabled": { "type": "boolean" },
+        "inviteCode": { "type": "string" },
+        "inviteDefaultRole": { "type": "string", "enum": ["collaborator", "visitor"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "ownerName", "name", "surfaceTone", "leaseStatus",
+        "memberIds", "memberRoles", "memberNames",
+        "inviteEnabled", "inviteCode", "inviteDefaultRole",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "StudioInvite": {
+      "title": "StudioInvite",
+      "description": "Secret lookup record mapping an 8-character invite code to a PrivateStudio (get-only, list denied).",
+      "type": "object",
+      "properties": {
+        "studioId": { "type": "string" },
+        "studioName": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "defaultRole": { "type": "string", "enum": ["collaborator", "visitor"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studioId", "studioName", "ownerId", "ownerName", "defaultRole", "active", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -358,7 +408,7 @@
       "schema": {
         "$ref": "#/entities/UserProfile"
       },
-      "description": "Private per-user artist progression, hourly quota counter, safety preferences, and cross-device studio state."
+      "description": "Private per-user artist progression, hourly quota counter, safety preferences, lease slots, and cross-device studio state."
     },
     "/users/{userId}/bookmarks/{bookmarkId}": {
       "schema": {
@@ -383,6 +433,30 @@
         "$ref": "#/entities/WallReport"
       },
       "description": "Owner-isolated moderation reports submitted by authenticated users for Play Store UGC safety."
+    },
+    "/private_studios/{studioId}": {
+      "schema": {
+        "$ref": "#/entities/PrivateStudio"
+      },
+      "description": "Member-isolated private studio spaces synced across Android and Web."
+    },
+    "/private_studios/{studioId}/strokes/{strokeId}": {
+      "schema": {
+        "$ref": "#/entities/WallStroke"
+      },
+      "description": "Private studio strokes (visibility == private) with all tools unlocked and unlimited ink."
+    },
+    "/private_studios/{studioId}/bookmarks/{bookmarkId}": {
+      "schema": {
+        "$ref": "#/entities/SavedCorner"
+      },
+      "description": "Studio-scoped saved corners shared with studio members."
+    },
+    "/studio_invites/{inviteCode}": {
+      "schema": {
+        "$ref": "#/entities/StudioInvite"
+      },
+      "description": "Lookup map from secret invite code to PrivateStudio ID (direct get only; enumeration disabled)."
     }
   }
 }
