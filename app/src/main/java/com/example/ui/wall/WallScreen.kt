@@ -123,10 +123,13 @@ import com.example.data.WallRepository
 import com.example.data.WallSectorMath
 import com.example.data.WallStrokeCacheStore
 import com.example.data.WallStrokeMerger
+import com.example.ui.canvas.CameraBoundPresenceOverlay
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.ActiveStencilControlBar
 import com.example.ui.canvas.ConfirmDeleteSelectedStrokesDialog
+import com.example.ui.canvas.PresenceNib
+import com.example.ui.canvas.PresenceNibBatcher
 import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
 import com.example.ui.canvas.SelectedAreaInspectorCard
@@ -347,16 +350,26 @@ fun WallScreen(
     val animationsOn = uiState.performanceSettings.animationsEnabled
     val liveWallOn = uiState.performanceSettings.liveWallStream
 
-    // Live "Fresh Ink" detection for new strokes arriving from other artists
+    // Live "Fresh Ink" & zero-cost floating nib presence for new strokes arriving from other artists
     var hasInitializedStrokeIds by remember { mutableStateOf(false) }
     var knownStrokeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var freshInkPulses by remember { mutableStateOf<List<FreshInkPulse>>(emptyList()) }
     var latestFreshInk by remember { mutableStateOf<FreshInkPulse?>(null) }
+    var presenceNibs by remember { mutableStateOf<List<PresenceNib>>(emptyList()) }
+
+    LaunchedEffect(uiState.activeSpace) {
+        hasInitializedStrokeIds = false
+        knownStrokeIds = emptySet()
+        freshInkPulses = emptyList()
+        latestFreshInk = null
+        presenceNibs = emptyList()
+    }
 
     LaunchedEffect(animationsOn, liveWallOn) {
         if (!animationsOn || !liveWallOn) {
             freshInkPulses = emptyList()
             latestFreshInk = null
+            presenceNibs = emptyList()
         }
     }
 
@@ -387,6 +400,7 @@ fun WallScreen(
             }
             freshInkPulses = (freshInkPulses.filter { now - it.createdAtMs < 12_000L } + added).takeLast(12)
             latestFreshInk = added.last()
+            presenceNibs = PresenceNibBatcher.ingest(presenceNibs, newlyArrived, now)
         }
     }
 
@@ -676,6 +690,16 @@ fun WallScreen(
             onZoomGesture = { factor, fx, fy -> viewModel.zoomCameraAroundPoint(factor, fx, fy) },
             onZoomToWorldRect = { minX, minY, maxX, maxY, vw, vh ->
                 viewModel.zoomToWorldRect(minX, minY, maxX, maxY, vw, vh)
+            }
+        )
+
+        // Zero-cost stroke-driven floating nibs & off-screen directional hints
+        CameraBoundPresenceOverlay(
+            cameraState = viewModel.cameraState,
+            nibs = if (animationsOn && liveWallOn) presenceNibs else emptyList(),
+            onNibsExpired = { presenceNibs = emptyList() },
+            onJumpToWorld = { wx, wy ->
+                viewModel.jumpToWorldPoint(wx, wy, maxOf(viewModel.cameraState.value.zoom, 1.05f))
             }
         )
 

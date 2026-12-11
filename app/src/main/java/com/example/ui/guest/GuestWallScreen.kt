@@ -125,10 +125,13 @@ import com.example.data.WallStroke
 import com.example.data.WallStrokeCacheStore
 import com.example.data.WallStrokeDeltaBatch
 import com.example.data.WallStrokeMerger
+import com.example.ui.canvas.CameraBoundPresenceOverlay
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.ActiveStencilControlBar
 import com.example.ui.canvas.ConfirmDeleteSelectedStrokesDialog
+import com.example.ui.canvas.PresenceNib
+import com.example.ui.canvas.PresenceNibBatcher
 import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
 import com.example.ui.canvas.SelectedAreaInspectorCard
@@ -381,6 +384,7 @@ fun GuestWallScreen(
     var knownPublicIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var freshInkPulses by remember { mutableStateOf<List<FreshInkPulse>>(emptyList()) }
     var latestFreshInk by remember { mutableStateOf<FreshInkPulse?>(null) }
+    var presenceNibs by remember { mutableStateOf<List<PresenceNib>>(emptyList()) }
     var cameraGlideJob by remember { mutableStateOf<Job?>(null) }
 
     val animationsOn = performanceSettings.animationsEnabled
@@ -391,6 +395,7 @@ fun GuestWallScreen(
         if (!animationsOn || !liveWallOn) {
             freshInkPulses = emptyList()
             latestFreshInk = null
+            presenceNibs = emptyList()
         }
     }
 
@@ -438,6 +443,7 @@ fun GuestWallScreen(
                 }
                 freshInkPulses = (freshInkPulses.filter { now - it.createdAtMs < 12_000L } + added).takeLast(12)
                 latestFreshInk = added.last()
+                presenceNibs = PresenceNibBatcher.ingest(presenceNibs, newlyArrived, now)
             }
         }
         if (batch.addedOrModified.isNotEmpty() || batch.removedIds.isNotEmpty() || batch.isBootstrap) {
@@ -1129,6 +1135,16 @@ fun GuestWallScreen(
             onZoomGesture = { f, fx, fy -> zoomAround(f, fx, fy) },
             onZoomToWorldRect = { minX, minY, maxX, maxY, vw, vh ->
                 zoomToRect(minX, minY, maxX, maxY, vw, vh)
+            }
+        )
+
+        // Zero-cost stroke-driven floating nibs & off-screen directional hints
+        CameraBoundPresenceOverlay(
+            cameraState = cameraState,
+            nibs = if (animationsOn && liveWallOn) presenceNibs else emptyList(),
+            onNibsExpired = { presenceNibs = emptyList() },
+            onJumpToWorld = { wx, wy ->
+                glideCameraTo(wx, wy, maxOf(cameraState.value.zoom, 1.05f))
             }
         )
 

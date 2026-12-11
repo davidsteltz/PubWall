@@ -1,6 +1,7 @@
 import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=40";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
 import { StudioSoundEngine } from "./studio-audio.js?v=40";
+import { PresenceNibOverlay } from "./presence.js?v=1";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -341,10 +342,13 @@ const state = {
   cameraGlideRaf: null,
   minimapTransform: null,
   knownCloudIds: null,
+  knownStudioIds: null,
   freshPulses: [],
   latestFreshInk: null,
   freshInkTimer: null,
   freshPulseRaf: null,
+  presenceRaf: null,
+  presenceLastTickMs: 0,
   activeModal: null, // "studio" | "atlas" | "archive" | "safety" | "admin" | "mod_delete_stroke" | "delete_selected_area" | "mod_purge_artist" | "guidelines" | "report" | "block" | "clear" | "delete"
   reportTarget: null,
   blockTarget: null,
@@ -554,10 +558,27 @@ function ingestStudioStrokeDelta(studioId, { addedOrModified = [], removedIds = 
     }
     nextList = Array.from(byId.values());
   }
+  const prevStudioKnown = state.knownStudioIds;
   nextList.sort((a, b) => strokeTimestampMs(a) - strokeTimestampMs(b));
   state.studioStrokes = nextList;
   state.studioWatermarkMs = computeWatermarkMs(nextList, state.studioWatermarkMs);
   saveStudioCache(studioId, nextList, state.studioWatermarkMs);
+  const studioIds = new Set(nextList.map((s) => s.id));
+  if (prevStudioKnown === null || isBootstrap || !perfSettings().animationsEnabled || !perfSettings().liveWallStream) {
+    state.knownStudioIds = studioIds;
+  } else {
+    const myId = state.user ? state.user.uid : localStore.deviceId;
+    const nowMs = Date.now();
+    const newlyArrived = addedOrModified.filter(
+      (s) => s && s.id && !prevStudioKnown.has(s.id) && s.userId !== myId && isFreshLiveStroke(s, nowMs)
+    );
+    state.knownStudioIds = studioIds;
+    if (newlyArrived.length > 0) {
+      if (presenceOverlay.ingestStrokes(newlyArrived, nowMs, sanitizeCustomArtistName)) {
+        ensurePresenceLoop();
+      }
+    }
+  }
   renderCanvas();
   renderHUD();
 }
@@ -623,6 +644,8 @@ function enterPublicWall(announce = true) {
     state.studioStrokes = [];
     state.studioBookmarks = [];
     state.studioWatermarkMs = 0;
+    state.knownStudioIds = null;
+    clearPresenceOverlay();
     clearCanvasSelection();
     state.draftPoints = [];
     clampPublicSelectionIfNeeded();
@@ -648,6 +671,8 @@ function enterPrivateStudio(studioId, announce = true) {
     cloud.detachStudioListeners();
   }
   state.activeSpace = studioId;
+  state.knownStudioIds = null;
+  clearPresenceOverlay();
   clearCanvasSelection();
   state.draftPoints = [];
   const cached = loadStudioCache(studioId);
@@ -730,6 +755,7 @@ function applyPerformanceSettings(next) {
     state.freshPulses = [];
     state.latestFreshInk = null;
     if (state.freshInkTimer) { clearTimeout(state.freshInkTimer); state.freshInkTimer = null; }
+    clearPresenceOverlay();
   }
   if (!localStore.perfSettings.animationsEnabled) {
     hudFade.wakeNow();
@@ -1193,6 +1219,10 @@ const ctx =
   canvas.getContext("2d", { alpha: false, desynchronized: true }) ||
   canvas.getContext("2d", { alpha: false }) ||
   canvas.getContext("2d");
+const presenceCanvas = document.getElementById("presence-canvas");
+const presenceCtx = presenceCanvas ? presenceCanvas.getContext("2d") : null;
+const presenceEdgeLayer = document.getElementById("presence-edge-layer");
+const presenceOverlay = new PresenceNibOverlay();
 const elHudTop = document.querySelector(".hud-top");
 const elHudRight = document.querySelector(".hud-right");
 const elHudBottom = document.querySelector(".hud-bottom");
@@ -1675,11 +1705,16 @@ function resizeCanvas() {
   const pxH = Math.max(1, Math.round(viewH * dpr));
   canvas.width = pxW;
   canvas.height = pxH;
+  if (presenceCanvas) {
+    presenceCanvas.width = pxW;
+    presenceCanvas.height = pxH;
+  }
   staticWallCanvas.width = pxW;
   staticWallCanvas.height = pxH;
   draftBufferCanvas.width = pxW;
   draftBufferCanvas.height = pxH;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (presenceCtx) presenceCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (staticWallCtx) staticWallCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (draftBufferCtx) draftBufferCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   invalidateStaticWallCache();
@@ -2121,6 +2156,10 @@ function renderCanvas(options = null) {
     }
   }
 
+  if (presenceOverlay.hasActiveNibs() || presenceOverlay.hasDrawnAnything) {
+    renderPresenceOverlay();
+  }
+
   if (draftCount === 0 && strokes.length >= 48) {
     scheduleIdleTilePrewarm();
   }
@@ -2516,6 +2555,57 @@ function ensureFreshPulseLoop() {
   state.freshPulseRaf = requestAnimationFrame(tick);
 }
 
+function clearPresenceOverlay() {
+  if (state.presenceRaf != null) {
+    cancelAnimationFrame(state.presenceRaf);
+    state.presenceRaf = null;
+  }
+  presenceOverlay.clear(presenceCtx, viewW, viewH, presenceEdgeLayer);
+}
+
+function renderPresenceOverlay(nowMs = Date.now()) {
+  if (!perfSettings().animationsEnabled || !perfSettings().liveWallStream) {
+    if (presenceOverlay.hasActiveNibs() || presenceOverlay.hasDrawnAnything) {
+      presenceOverlay.clear(presenceCtx, viewW, viewH, presenceEdgeLayer);
+    }
+    return false;
+  }
+  return presenceOverlay.render(
+    presenceCtx,
+    presenceEdgeLayer,
+    state.camera,
+    viewW,
+    viewH,
+    nowMs,
+    (tx, ty) => glideCameraTo(tx, ty, Math.max(state.camera.zoom, 1.05))
+  );
+}
+
+function ensurePresenceLoop() {
+  if (state.presenceRaf != null) return;
+  if (!perfSettings().animationsEnabled || !perfSettings().liveWallStream) return;
+  const tick = () => {
+    const now = Date.now();
+    const highFps = presenceOverlay.needsHighFps(now);
+    const minInterval = highFps ? 0 : 48; // ~20fps calm float, 60fps active trace/fadeout
+    if (now - state.presenceLastTickMs >= minInterval) {
+      state.presenceLastTickMs = now;
+      const alive = renderPresenceOverlay(now);
+      if (!alive) {
+        state.presenceRaf = null;
+        return;
+      }
+    }
+    if (presenceOverlay.hasActiveNibs()) {
+      state.presenceRaf = requestAnimationFrame(tick);
+    } else {
+      state.presenceRaf = null;
+    }
+  };
+  state.presenceLastTickMs = 0;
+  state.presenceRaf = requestAnimationFrame(tick);
+}
+
 function pickFrontierSpawnPoint(strokes) {
   if (!strokes || !strokes.length) return { x: 0, y: 0 };
   const groups = new Map();
@@ -2654,6 +2744,9 @@ function ingestCloudStrokeDelta({ addedOrModified = [], removedIds = [], isBoots
       renderHUD();
     }, 14000);
     ensureFreshPulseLoop();
+    if (presenceOverlay.ingestStrokes(newlyArrived, now, sanitizeCustomArtistName)) {
+      ensurePresenceLoop();
+    }
   }
 }
 
