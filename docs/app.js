@@ -361,6 +361,8 @@ const state = {
   admiresLoading: false,
   serverQuotaExceeded: false,
   serverQuotaDismissed: false,
+  sessionLocalStrokes: 0,
+  localBannerSnoozed: false,
   adminReports: [],
   adminArtists: [],
   staffMembers: [],
@@ -1158,6 +1160,15 @@ function strokesRemaining(p = activeProfile()) {
   return Math.max(0, maxStrokesPerHour(p) - effectiveStrokesThisHour(p));
 }
 
+function countUnpublishedLocalStrokes() {
+  const publishedSet = new Set(localStore.publishedIds || []);
+  let count = 0;
+  for (const s of localStore.strokes || []) {
+    if (!publishedSet.has(s.id)) count += 1;
+  }
+  return count;
+}
+
 function canModerate() {
   return state.staffRole === "admin" || state.staffRole === "moderator";
 }
@@ -1201,7 +1212,7 @@ const HUD_EDGE_EXIT_PAD = 72;
 
 const hudFade = (() => {
   const zones = [
-    { el: elHudTop, childSelector: ".hud-group, .server-quota-bar:not(.hidden), .banner:not(.hidden), .fresh-ink-pill:not(.hidden)", rects: [], hidden: false },
+    { el: elHudTop, childSelector: ".hud-group, .server-quota-bar:not(.hidden), .local-only-bar:not(.hidden), .banner:not(.hidden), .fresh-ink-pill:not(.hidden)", rects: [], hidden: false },
     { el: elHudRight, childSelector: null, rects: [], hidden: false },
     { el: elHudBottom, childSelector: ".nav-tip-card:not(.hidden), .inspector-card:not(.hidden), .pigment-drawer:not(.hidden), .atelier-dock:not(.hidden), .gazer-bar:not(.hidden)", rects: [], hidden: false },
     { el: minimapCard, childSelector: null, rects: [], hidden: false }
@@ -1362,6 +1373,10 @@ if (elUndoBtn) {
 }
 const elGazerBtn = document.getElementById("btn-gazer");
 const elSignInBtn = document.getElementById("btn-signin");
+const elLocalOnlyBar = document.getElementById("local-only-bar");
+const elLocalOnlyText = document.getElementById("local-only-text");
+const elLocalBarSignInBtn = document.getElementById("btn-local-bar-signin");
+const elLocalBarDismissBtn = document.getElementById("btn-local-bar-dismiss");
 const elServerQuotaBar = document.getElementById("server-quota-bar");
 const elDismissServerQuotaBtn = document.getElementById("btn-dismiss-server-quota");
 const elBanner = document.getElementById("status-banner");
@@ -2774,10 +2789,22 @@ async function finishDraftStroke() {
     }
     saveLocalStore(localStore);
 
+    state.sessionLocalStrokes += 1;
+    const shouldNudgeSignIn =
+      state.sessionLocalStrokes === 3 ||
+      (state.sessionLocalStrokes > 3 && (state.sessionLocalStrokes - 3) % 5 === 0);
+    if (state.sessionLocalStrokes === 1 || shouldNudgeSignIn) {
+      state.localBannerSnoozed = false;
+    }
+
     const unlockedNow = DRAWING_TOOLS.find(
       (t) => !prevUnlocked.has(t.id) && isToolUnlocked(t, localStore.profile.totalStrokes, localStore.profile.activeDays)
     );
     if (unlockedNow) state.newlyUnlockedTool = unlockedNow;
+
+    if (shouldNudgeSignIn && !state.wallGazer && !state.activeModal) {
+      openModal("local_signin_nudge");
+    }
   }
 
   renderCanvas();
@@ -4263,7 +4290,12 @@ function renderHUD() {
 
   elGazerBtn.classList.toggle("gazer-active", state.wallGazer);
   elGazerBtn.setAttribute("aria-pressed", state.wallGazer ? "true" : "false");
+  const unsyncedLocalCount = state.user ? 0 : countUnpublishedLocalStrokes();
   elSignInBtn.classList.toggle("hidden", Boolean(state.user));
+  elSignInBtn.classList.toggle("has-local-drafts", unsyncedLocalCount > 0);
+  if (!state.user) {
+    elSignInBtn.textContent = unsyncedLocalCount > 0 ? `Sign In · ${unsyncedLocalCount}` : "Sign In";
+  }
 
   // Cursor classes
   const effectiveMode = (state.wallGazer || readOnlySpace) && state.mode === "draw" ? "pan" : state.mode;
@@ -4339,6 +4371,15 @@ function renderHUD() {
   // Prominent top server quota bar
   if (elServerQuotaBar) {
     elServerQuotaBar.classList.toggle("hidden", !state.serverQuotaExceeded || state.serverQuotaDismissed);
+  }
+
+  // Persistent Local-Only Warning Bar while signed out with local drawings
+  if (elLocalOnlyBar && elLocalOnlyText) {
+    const showLocalBar = !state.user && !state.wallGazer && unsyncedLocalCount > 0 && !state.localBannerSnoozed;
+    elLocalOnlyBar.classList.toggle("hidden", !showLocalBar);
+    if (showLocalBar) {
+      elLocalOnlyText.textContent = `${unsyncedLocalCount} stroke${unsyncedLocalCount === 1 ? "" : "s"} saved only on this device — sign in to add ${unsyncedLocalCount === 1 ? "it" : "them"} to the live wall.`;
+    }
   }
 
   // Contextual status banner
@@ -5731,7 +5772,7 @@ function renderModal(options = {}) {
           <span class="metric-foot">${Number(profile.extraHourlyQuota || 0) > 0 ? `+${Math.floor(Number(profile.extraHourlyQuota))} boost · ` : "Resets "}${formatCountdown(secondsUntilNextHour())}</span>
         </div>
         <div class="metric-card">
-          <span class="metric-label">Logged Strokes</span>
+          <span class="metric-label">Saved Strokes</span>
           <span class="metric-value">${profile.totalStrokes}</span>
           <span class="metric-foot">${unlockedCount}/${visibleStudioTools.length} tools${streetUnlocked ? " · Street Kit" : ""}</span>
         </div>
@@ -6421,6 +6462,18 @@ function renderModal(options = {}) {
       <div class="btn-row">
         <button class="btn" id="btn-close-modal">Cancel</button>
         <button class="btn terracotta" id="btn-confirm-delete">Delete Permanently</button>
+      </div>
+    `;
+  } else if (state.activeModal === "local_signin_nudge") {
+    const unsynced = Math.max(1, countUnpublishedLocalStrokes());
+    inner = `
+      <div class="sheet-handle"></div>
+      <div class="local-nudge-badge">Not on the live wall</div>
+      <h2 class="sheet-title" id="modal-sheet-title">Only you can see these strokes</h2>
+      <p class="sheet-subtitle">You have <strong>${unsynced} stroke${unsynced === 1 ? "" : "s"}</strong> saved only in this browser. Nobody else on PubWall can see your art yet — sign in with Google to publish your drawings straight to the live shared wall.</p>
+      <div class="btn-row">
+        <button class="btn" id="btn-local-nudge-later">Keep Drawing Locally</button>
+        <button class="btn terracotta" id="btn-local-nudge-signin">Sign In &amp; Publish</button>
       </div>
     `;
   } else if (state.activeModal === "private_studios") {
@@ -7221,6 +7274,18 @@ function renderModal(options = {}) {
         showNotice(err?.message || "Please sign in again before deleting your account.");
       }
     };
+  } else if (state.activeModal === "local_signin_nudge") {
+    const signInNowBtn = document.getElementById("btn-local-nudge-signin");
+    if (signInNowBtn) {
+      signInNowBtn.onclick = () => {
+        closeModal();
+        triggerGoogleSignIn();
+      };
+    }
+    const laterBtn = document.getElementById("btn-local-nudge-later");
+    if (laterBtn) {
+      laterBtn.onclick = closeModal;
+    }
   } else if (state.activeModal === "private_studios") {
     const managedStudio = state.managingStudioId
       ? state.myStudios.find((s) => s.id === state.managingStudioId) || null
@@ -7844,6 +7909,11 @@ async function initOptionalFirebase() {
         resetSignedOutUserState();
         return;
       }
+      if (state.activeModal === "local_signin_nudge") {
+        closeModal();
+      }
+      state.sessionLocalStrokes = 0;
+      state.localBannerSnoozed = false;
       try {
         await cloud.ensureProfile(user);
       } catch (err) {
@@ -7989,6 +8059,13 @@ elAtlasBtn.onclick = () => { state.showPinComposer = false; openModal("atlas"); 
 if (elRefreshWallBtn) elRefreshWallBtn.onclick = manualRefreshWall;
 elUndoBtn.onclick = undoLastStroke;
 elSignInBtn.onclick = triggerGoogleSignIn;
+if (elLocalBarSignInBtn) elLocalBarSignInBtn.onclick = triggerGoogleSignIn;
+if (elLocalBarDismissBtn) {
+  elLocalBarDismissBtn.onclick = () => {
+    state.localBannerSnoozed = true;
+    renderHUD();
+  };
+}
 function dismissNavTip() {
   state.showNavTip = false;
   try { localStorage.setItem(NAV_TIP_KEY, "1"); } catch { /* ignore */ }

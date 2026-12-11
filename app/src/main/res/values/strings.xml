@@ -29,7 +29,7 @@
     <string name="studio_title">Artist Studio</string>
     <string name="studio_sync_active">Cloud Sync Active</string>
     <string name="studio_hourly_quota">Hourly Quota</string>
-    <string name="studio_total_strokes">Logged Strokes</string>
+    <string name="studio_total_strokes">Saved Strokes</string>
     <string name="studio_daily_streak">Daily Streak</string>
     <string name="studio_active_days">Active Days</string>
     <string name="studio_mediums_title">Medium Mastery</string>
@@ -86,6 +86,15 @@
     <string name="clear_device_data_title">Clear Local Device Data?</string>
     <string name="clear_device_data_message">This erases your local device cookie ID, saved on-device strokes, hourly quota counter, and local tool progression. This does not affect any signed-in cloud account.</string>
     <string name="clear_device_data_confirm">Clear Local Data</string>
+    <string name="local_only_badge">LOCAL ONLY</string>
+    <string name="local_only_banner_text">%1$d stroke(s) saved only on this device — sign in to publish to the live wall.</string>
+    <string name="local_only_banner_dismiss_desc">Temporarily hide local-only reminder</string>
+    <string name="local_nudge_badge">NOT ON THE LIVE WALL</string>
+    <string name="local_nudge_title">Only you can see these strokes</string>
+    <string name="local_nudge_body">You have %1$d stroke(s) saved only on this device. Nobody else on PubWall can see your art yet — sign in with Google to publish your drawings straight to the live shared wall.</string>
+    <string name="local_nudge_cta_sign_in">Sign In &amp; Publish</string>
+    <string name="local_nudge_cta_later">Keep Drawing Locally</string>
+    <string name="action_sign_in_with_count">Sign In · %1$d</string>
 
     <!-- Community Guidelines, Safety & Account Deletion -->
     <string name="guidelines_title">PubWall Community Guidelines</string>

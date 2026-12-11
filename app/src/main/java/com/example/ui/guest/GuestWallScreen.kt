@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import com.example.ui.theme.PubWallIcons
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -310,6 +311,9 @@ fun GuestWallScreen(
     var newlyUnlockedTool by remember { mutableStateOf<DrawingTool?>(null) }
     var activeStencil by remember { mutableStateOf<com.example.data.StencilMask?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var sessionLocalStrokes by remember { mutableIntStateOf(0) }
+    var showLocalNudgeDialog by remember { mutableStateOf(false) }
+    var localBannerSnoozed by remember { mutableStateOf(false) }
 
     val isGazer = guestMode == GuestWallMode.WALL_GAZER
 
@@ -882,7 +886,8 @@ fun GuestWallScreen(
     }
     var spaceReturnMode by remember { mutableStateOf<InteractionMode?>(null) }
     val anyOverlayOpen = showStudioSheet || showAtlasSheet || showArchiveSheet ||
-        showGuidelinesViewer || showPrivacyPolicySheet || showClearDataDialog || pendingDeleteArea != null
+        showGuidelinesViewer || showPrivacyPolicySheet || showClearDataDialog ||
+        showLocalNudgeDialog || pendingDeleteArea != null
 
     val rootFocusRequester = remember { FocusRequester() }
     LaunchedEffect(anyOverlayOpen) {
@@ -1084,6 +1089,15 @@ fun GuestWallScreen(
                     )
                     val (updated, unlocked) = localStore.recordStroke(created)
                     localState = updated
+                    sessionLocalStrokes += 1
+                    val shouldNudge = sessionLocalStrokes == 3 ||
+                        (sessionLocalStrokes > 3 && (sessionLocalStrokes - 3) % 5 == 0)
+                    if (sessionLocalStrokes == 1 || shouldNudge) {
+                        localBannerSnoozed = false
+                    }
+                    if (shouldNudge && !isSigningIn) {
+                        showLocalNudgeDialog = true
+                    }
                     if (unlocked != null) {
                         newlyUnlockedTool = unlocked
                     }
@@ -1202,13 +1216,14 @@ fun GuestWallScreen(
                 }
 
                 // Optional Sign In with Google CTA (Top-Right)
+                val unsyncedLocalCount = localState.strokes.size
                 Button(
                     onClick = { triggerGoogleSignIn() },
                     enabled = !isSigningIn,
                     shape = RoundedCornerShape(50),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = EspressoInk,
+                        containerColor = if (unsyncedLocalCount > 0) TerracottaPrimary else EspressoInk,
                         contentColor = LimestonePaperLight
                     ),
                     modifier = Modifier
@@ -1223,9 +1238,86 @@ fun GuestWallScreen(
                         )
                     } else {
                         Text(
-                            text = stringResource(R.string.action_sign_in_short),
+                            text = if (unsyncedLocalCount > 0) {
+                                stringResource(R.string.action_sign_in_with_count, unsyncedLocalCount)
+                            } else {
+                                stringResource(R.string.action_sign_in_short)
+                            },
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
+                    }
+                }
+            }
+
+            // Persistent Local-Only Warning Banner while signed out with local drawings
+            val localDraftCount = localState.strokes.size
+            AnimatedVisibility(
+                visible = !isGazer && localDraftCount > 0 && !localBannerSnoozed,
+                enter = slideInVertically { -it / 2 } + fadeIn(),
+                exit = slideOutVertically { -it / 2 } + fadeOut()
+            ) {
+                Surface(
+                    color = EspressoInk.copy(alpha = 0.96f),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.5.dp, TerracottaPrimary),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .testTag("guest_local_only_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            color = TerracottaPrimary,
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.local_only_badge),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                color = LimestonePaperLight,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.local_only_banner_text, localDraftCount),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LimestonePaperLight,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Button(
+                            onClick = { triggerGoogleSignIn() },
+                            enabled = !isSigningIn,
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OchreGold,
+                                contentColor = EspressoInk
+                            ),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("guest_local_banner_sign_in")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.action_sign_in_short),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                        IconButton(
+                            onClick = { localBannerSnoozed = true },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("guest_local_banner_dismiss")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.local_only_banner_dismiss_desc),
+                                tint = LimestonePaperLight.copy(alpha = 0.72f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -2319,6 +2411,20 @@ fun GuestWallScreen(
         )
     }
 
+    if (showLocalNudgeDialog && localState.strokes.isNotEmpty()) {
+        LocalOnlySignInDialog(
+            localStrokeCount = localState.strokes.size,
+            isSigningIn = isSigningIn,
+            onSignIn = {
+                showLocalNudgeDialog = false
+                triggerGoogleSignIn()
+            },
+            onKeepDrawingLocally = {
+                showLocalNudgeDialog = false
+            }
+        )
+    }
+
     pendingDeleteArea?.let { (strokesToDelete, description) ->
         ConfirmDeleteSelectedStrokesDialog(
             count = strokesToDelete.size,
@@ -2335,6 +2441,76 @@ fun GuestWallScreen(
             }
         )
     }
+}
+
+@Composable
+private fun LocalOnlySignInDialog(
+    localStrokeCount: Int,
+    isSigningIn: Boolean,
+    onSignIn: () -> Unit,
+    onKeepDrawingLocally: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onKeepDrawingLocally,
+        containerColor = LimestonePaperLight,
+        titleContentColor = EspressoInk,
+        textContentColor = EspressoInk,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    color = TerracottaPrimary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, TerracottaPrimary.copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = stringResource(R.string.local_nudge_badge),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = TerracottaPrimary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.local_nudge_title),
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                )
+            }
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.local_nudge_body, localStrokeCount),
+                style = MaterialTheme.typography.bodyMedium,
+                color = EspressoInk.copy(alpha = 0.86f)
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onSignIn,
+                enabled = !isSigningIn,
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TerracottaPrimary,
+                    contentColor = LimestonePaperLight
+                ),
+                modifier = Modifier.testTag("local_nudge_sign_in_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.local_nudge_cta_sign_in),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onKeepDrawingLocally,
+                modifier = Modifier.testTag("local_nudge_dismiss_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.local_nudge_cta_later),
+                    color = EspressoInk.copy(alpha = 0.68f)
+                )
+            }
+        }
+    )
 }
 
 @Composable

@@ -162,6 +162,13 @@ html, body {
   border-color: var(--espresso);
 }
 
+.pill-btn.dark.has-local-drafts {
+  background: var(--terracotta);
+  color: var(--limestone-paper);
+  border-color: var(--terracotta);
+  box-shadow: 0 4px 14px rgba(181, 83, 47, 0.34);
+}
+
 .pill-btn.quota-empty {
   background: var(--danger-soft);
   color: var(--danger);
@@ -215,6 +222,103 @@ html, body {
   cursor: pointer;
   padding: 4px 6px;
   font-size: 13px;
+}
+
+.local-only-bar {
+  pointer-events: auto;
+  width: 100%;
+  max-width: 600px;
+  background: rgba(35, 29, 25, 0.96);
+  color: var(--limestone-paper);
+  border: 1.5px solid var(--terracotta);
+  border-radius: 16px;
+  padding: 8px 10px 8px 12px;
+  font-size: 12.5px;
+  line-height: 1.38;
+  box-shadow: 0 8px 22px rgba(35, 29, 25, 0.24);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.local-only-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 240px;
+}
+
+.local-only-badge {
+  flex-shrink: 0;
+  background: var(--terracotta);
+  color: var(--limestone-paper);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.local-only-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.local-only-signin-btn {
+  border: none;
+  background: var(--ochre);
+  color: var(--espresso);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.local-only-signin-btn:hover {
+  filter: brightness(1.06);
+}
+
+.local-only-dismiss {
+  border: none;
+  background: transparent;
+  color: rgba(251, 248, 242, 0.72);
+  font-size: 18px;
+  line-height: 1;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.local-only-dismiss:hover {
+  background: rgba(251, 248, 242, 0.12);
+  color: var(--limestone-paper);
+}
+
+.local-nudge-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(181, 83, 47, 0.14);
+  border: 1px solid rgba(181, 83, 47, 0.45);
+  color: var(--terracotta);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin-bottom: 8px;
 }
 
 .server-quota-bar {
