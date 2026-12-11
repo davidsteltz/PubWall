@@ -90,7 +90,8 @@ fun LocalArtistStudioSheet(
     onOpenArchive: () -> Unit,
     onOpenGuidelines: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
-    onRequestClearDeviceData: () -> Unit
+    onRequestClearDeviceData: () -> Unit,
+    onOpenShortcuts: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val profile = localState.profile
@@ -586,6 +587,16 @@ fun LocalArtistStudioSheet(
                             color = MaterialTheme.colorScheme.error
                         )
                     }
+                }
+                if (onOpenShortcuts != null) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    KeyboardShortcutsTipBar(
+                        onClick = {
+                            onDismiss()
+                            onOpenShortcuts()
+                        },
+                        testTag = "local_studio_shortcuts_tip"
+                    )
                 }
                 Spacer(modifier = Modifier.height(14.dp))
                 StudioVersionFooter(

@@ -3036,6 +3036,414 @@ textarea:focus-visible,
   text-overflow: ellipsis;
 }
 
+/* Refined Wall Atlas & Keyboard Shortcuts */
+.atlas-hero {
+  background: var(--espresso);
+  color: var(--limestone-paper);
+  border-radius: 18px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.atlas-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.atlas-sector-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: var(--ochre-soft);
+  text-transform: uppercase;
+}
+
+.atlas-coords {
+  font-size: 12.5px;
+  color: rgba(250, 246, 240, 0.8);
+  margin-top: 2px;
+}
+
+.atlas-hero-stats {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.atlas-stat-pill {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--limestone-paper);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.atlas-stat-sub {
+  font-size: 10.5px;
+  color: var(--ochre-soft);
+  opacity: 0.9;
+}
+
+.atlas-jump-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.atlas-jump-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 7px 10px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--limestone-paper);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.atlas-jump-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(201, 142, 52, 0.55);
+}
+
+.atlas-jump-btn:focus-visible {
+  outline: 2px solid var(--ochre);
+  outline-offset: 2px;
+}
+
+.atlas-places-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.atlas-tabs {
+  display: inline-flex;
+  background: rgba(46, 36, 31, 0.07);
+  border: 1px solid var(--limestone-border);
+  border-radius: 12px;
+  padding: 3px;
+  gap: 3px;
+  flex: 1;
+}
+
+.atlas-tab {
+  flex: 1;
+  min-height: 34px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 6px 10px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.atlas-tab.active {
+  background: var(--limestone-paper);
+  color: var(--ink);
+  box-shadow: 0 1px 4px rgba(35, 29, 25, 0.12);
+}
+
+.atlas-tab:focus-visible {
+  outline: 2px solid var(--ochre);
+  outline-offset: 1px;
+}
+
+.atlas-pin-btn {
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 11px;
+  border: 1px solid rgba(184, 74, 50, 0.32);
+  background: rgba(184, 74, 50, 0.09);
+  color: var(--terracotta);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.atlas-pin-btn:hover {
+  background: rgba(184, 74, 50, 0.16);
+}
+
+.atlas-places-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.atlas-sector-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  border: 1px solid var(--limestone-border);
+  background: var(--limestone-canvas);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.atlas-sector-row:hover {
+  border-color: rgba(184, 74, 50, 0.45);
+  background: #FBF8F3;
+}
+
+.atlas-sector-row.is-current {
+  border-color: rgba(184, 74, 50, 0.55);
+  background: rgba(184, 74, 50, 0.06);
+}
+
+.atlas-sector-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.atlas-sector-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(46, 36, 31, 0.07);
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+.atlas-sector-row.is-current .atlas-sector-badge {
+  background: var(--terracotta);
+  color: #fff;
+}
+
+.atlas-eyebrow {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.13em;
+  color: var(--muted);
+  text-transform: uppercase;
+  margin-top: 2px;
+}
+
+.atlas-list-card {
+  background: var(--limestone-canvas);
+  border: 1px solid var(--limestone-border);
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.atlas-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border: none;
+  border-bottom: 1px solid rgba(212, 202, 187, 0.72);
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 130ms ease;
+}
+
+.atlas-list-row:last-child {
+  border-bottom: none;
+}
+
+.atlas-list-row:hover {
+  background: rgba(46, 36, 31, 0.045);
+}
+
+.atlas-list-row:focus-visible {
+  outline: 2px solid var(--ochre);
+  outline-offset: -2px;
+}
+
+.atlas-list-row-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.atlas-row-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--limestone-paper);
+  border: 1px solid var(--limestone-border);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.atlas-row-icon.accent {
+  color: var(--terracotta);
+  border-color: rgba(184, 74, 50, 0.3);
+  background: rgba(184, 74, 50, 0.08);
+}
+
+.atlas-row-icon.dark {
+  background: var(--espresso);
+  border-color: var(--espresso);
+  color: var(--ochre-soft);
+}
+
+.atlas-row-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.atlas-row-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 1px;
+}
+
+.atlas-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* Tactile keycaps & Keyboard Shortcuts guide */
+.kbd-inline {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid rgba(46, 36, 31, 0.24);
+  border-bottom-width: 2px;
+  background: var(--limestone-paper);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  vertical-align: baseline;
+}
+
+.kbd-cap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 25px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(46, 36, 31, 0.24);
+  border-bottom-width: 2.5px;
+  background: var(--limestone-paper);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  box-shadow: 0 1px 1px rgba(35, 29, 25, 0.06);
+}
+
+.shortcuts-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shortcuts-card {
+  background: var(--limestone-canvas);
+  border: 1px solid var(--limestone-border);
+  border-radius: 15px;
+  overflow: hidden;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(212, 202, 187, 0.65);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.shortcut-row:last-child {
+  border-bottom: none;
+}
+
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.shortcut-or {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.shortcut-tip-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 13px;
+  border-radius: 13px;
+  border: 1px dashed rgba(46, 36, 31, 0.22);
+  background: rgba(46, 36, 31, 0.03);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 130ms ease, border-color 130ms ease;
+}
+
+.shortcut-tip-bar:hover {
+  background: rgba(46, 36, 31, 0.06);
+  border-color: rgba(184, 74, 50, 0.4);
+  color: var(--ink);
+}
+
 .hidden {
   display: none !important;
 }

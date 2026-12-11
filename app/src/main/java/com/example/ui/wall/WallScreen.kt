@@ -148,6 +148,7 @@ import com.example.ui.sheets.CommunityGuidelinesDialog
 import com.example.ui.sheets.ConfirmBlockArtistDialog
 import com.example.ui.sheets.ConfirmModDeleteStrokeDialog
 import com.example.ui.sheets.DeleteAccountConfirmDialog
+import com.example.ui.sheets.KeyboardShortcutsSheet
 import com.example.ui.sheets.PrivacyPolicySheet
 import com.example.ui.sheets.PrivateStudiosSheet
 import com.example.ui.sheets.ReportArtworkDialog
@@ -305,6 +306,7 @@ fun WallScreen(
     }
     var showGuidelinesViewer by remember { mutableStateOf(false) }
     var showPrivacyPolicySheet by remember { mutableStateOf(false) }
+    var showShortcutsSheet by remember { mutableStateOf(false) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
     var showPigmentDrawer by remember { mutableStateOf(false) }
     var showMinimap by remember { mutableStateOf(false) }
@@ -434,7 +436,7 @@ fun WallScreen(
     }
     var spaceReturnMode by remember { mutableStateOf<InteractionMode?>(null) }
     val anyOverlayOpen = showStudioSheet || showPrivateStudiosSheet || showAtlasSheet || showSafetySheet || showArchiveSheet ||
-        showAdminSheet || showGuidelinesViewer || showPrivacyPolicySheet ||
+        showAdminSheet || showGuidelinesViewer || showPrivacyPolicySheet || showShortcutsSheet ||
         showDeleteAccountDialog || directReportTarget != null || directBlockTarget != null ||
         pendingDeleteArea != null || !uiState.profile.guidelinesAccepted
 
@@ -531,6 +533,11 @@ fun WallScreen(
                     Key.G -> if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
                         showPigmentDrawer = false
                         viewModel.toggleWallGazerMode()
+                        true
+                    } else false
+                    Key.Slash -> if (event.type == KeyEventType.KeyDown && event.isShiftPressed && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
+                        showPigmentDrawer = false
+                        showShortcutsSheet = true
                         true
                     } else false
                     else -> false
@@ -2105,6 +2112,7 @@ fun WallScreen(
             onOpenGuidelines = { showGuidelinesViewer = true },
             onOpenPrivacyPolicy = { showPrivacyPolicySheet = true },
             onRequestDeleteAccount = { showDeleteAccountDialog = true },
+            onOpenShortcuts = { showShortcutsSheet = true },
             onSignOut = {
                 showStudioSheet = false
                 signOutUser(
@@ -2163,6 +2171,7 @@ fun WallScreen(
                 )
             },
             onOpenArchive = { showArchiveSheet = true },
+            onOpenShortcuts = { showShortcutsSheet = true },
             onOpenSafety = { showSafetySheet = true },
             openReportCount = uiState.adminReports.size,
             onOpenAdminDashboard = if (uiState.staffRole.canModerate) {
@@ -2174,6 +2183,10 @@ fun WallScreen(
                 null
             }
         )
+    }
+
+    if (showShortcutsSheet) {
+        KeyboardShortcutsSheet(onDismiss = { showShortcutsSheet = false })
     }
 
     if (showAdminSheet && uiState.staffRole.canModerate) {

@@ -147,6 +147,7 @@ import com.example.ui.components.isServerQuotaExceededError
 import com.example.ui.components.rememberHudFlowFadeController
 import com.example.ui.sheets.ClearLocalDataConfirmDialog
 import com.example.ui.sheets.CommunityGuidelinesDialog
+import com.example.ui.sheets.KeyboardShortcutsSheet
 import com.example.ui.sheets.LocalArtistStudioSheet
 import com.example.ui.sheets.PrivacyPolicySheet
 import com.example.ui.sheets.WallArchiveSheet
@@ -298,6 +299,7 @@ fun GuestWallScreen(
     var showArchiveSheet by remember { mutableStateOf(false) }
     var showGuidelinesViewer by remember { mutableStateOf(false) }
     var showPrivacyPolicySheet by remember { mutableStateOf(false) }
+    var showShortcutsSheet by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showMinimap by remember { mutableStateOf(false) }
     var gridStyle by remember(localStore) {
@@ -655,8 +657,8 @@ fun GuestWallScreen(
             hudFade.clearZoneBounds(HudZone.MINIMAP)
         }
     }
-    LaunchedEffect(isGazer, showStudioSheet, showAtlasSheet, showArchiveSheet, showGuidelinesViewer, showPrivacyPolicySheet, showClearDataDialog) {
-        if (isGazer || showStudioSheet || showAtlasSheet || showArchiveSheet || showGuidelinesViewer || showPrivacyPolicySheet || showClearDataDialog) {
+    LaunchedEffect(isGazer, showStudioSheet, showAtlasSheet, showArchiveSheet, showGuidelinesViewer, showPrivacyPolicySheet, showShortcutsSheet, showClearDataDialog) {
+        if (isGazer || showStudioSheet || showAtlasSheet || showArchiveSheet || showGuidelinesViewer || showPrivacyPolicySheet || showShortcutsSheet || showClearDataDialog) {
             hudFade.wakeNow()
         }
     }
@@ -887,7 +889,7 @@ fun GuestWallScreen(
     }
     var spaceReturnMode by remember { mutableStateOf<InteractionMode?>(null) }
     val anyOverlayOpen = showStudioSheet || showAtlasSheet || showArchiveSheet ||
-        showGuidelinesViewer || showPrivacyPolicySheet || showClearDataDialog ||
+        showGuidelinesViewer || showPrivacyPolicySheet || showShortcutsSheet || showClearDataDialog ||
         showLocalNudgeDialog || pendingDeleteArea != null
 
     val rootFocusRequester = remember { FocusRequester() }
@@ -983,6 +985,11 @@ fun GuestWallScreen(
                             guestMode = GuestWallMode.WALL_GAZER
                             interactionMode = InteractionMode.PAN
                         }
+                        true
+                    } else false
+                    Key.Slash -> if (event.type == KeyEventType.KeyDown && event.isShiftPressed && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
+                        showPigmentDrawer = false
+                        showShortcutsSheet = true
                         true
                     } else false
                     else -> false
@@ -2270,7 +2277,8 @@ fun GuestWallScreen(
             onOpenArchive = { showArchiveSheet = true },
             onOpenGuidelines = { showGuidelinesViewer = true },
             onOpenPrivacyPolicy = { showPrivacyPolicySheet = true },
-            onRequestClearDeviceData = { showClearDataDialog = true }
+            onRequestClearDeviceData = { showClearDataDialog = true },
+            onOpenShortcuts = { showShortcutsSheet = true }
         )
     }
 
@@ -2338,8 +2346,13 @@ fun GuestWallScreen(
                 )
                 if (!ok) notice = "Unable to export postcard right now."
             },
-            onOpenArchive = { showArchiveSheet = true }
+            onOpenArchive = { showArchiveSheet = true },
+            onOpenShortcuts = { showShortcutsSheet = true }
         )
+    }
+
+    if (showShortcutsSheet) {
+        KeyboardShortcutsSheet(onDismiss = { showShortcutsSheet = false })
     }
 
     if (showArchiveSheet) {

@@ -169,7 +169,7 @@
 
     <!-- Navigation Tip & Artist Signature Hints -->
     <string name="nav_tip_title">Toolbox &amp; Navigation</string>
-    <string name="nav_tip_body">Use the bottom toolbox to Draw, Pan, or Select strokes—tap the brush pill for tools &amp; pigments. Wall Gazer (eye) and Zoom controls live on the right edge.</string>
+    <string name="nav_tip_body">Use the bottom toolbox to Draw, Pan, or Select strokes—tap the brush pill for tools &amp; pigments. On a keyboard, press ? anytime for shortcuts.</string>
     <string name="nav_tip_try_pan">Try Select</string>
     <string name="nav_tip_got_it">Got it</string>
     <string name="studio_handle_hint_cloud">Starts as First Name + Last Initial. Customize freely.</string>
@@ -300,6 +300,43 @@
     <string name="private_studios_visitor_banner">Visiting %1$s · Read-only access</string>
     <string name="private_studios_export_png">Export PNG</string>
     <string name="private_studios_unlimited_ink">∞ Ink</string>
+
+    <!-- Refined Wall Atlas & Keyboard Shortcuts -->
+    <string name="atlas_tab_pinned">Pinned</string>
+    <string name="atlas_tab_sectors">Sectors</string>
+    <string name="atlas_pin_spot_short">Pin Spot</string>
+    <string name="atlas_here_badge">HERE</string>
+    <string name="atlas_warp_action">WARP →</string>
+    <string name="atlas_tools_eyebrow">CAPTURE &amp; TOOLS</string>
+    <string name="atlas_share_spot_title">Copy Spot Link</string>
+    <string name="atlas_share_spot_sub">Share this exact camera position</string>
+    <string name="atlas_postcard_title">Viewport Postcard</string>
+    <string name="atlas_postcard_sub">Save a framed PNG of your view</string>
+    <string name="atlas_archive_title">4K Wall Archive</string>
+    <string name="atlas_archive_sub">Time-lapse &amp; 12h snapshots</string>
+    <string name="atlas_shortcuts_title">Keyboard Shortcuts</string>
+    <string name="atlas_shortcuts_sub">Keys for drawing, panning &amp; view</string>
+    <string name="atlas_safety_sub">Report strokes or hide artists</string>
+    <string name="atlas_admin_sub">Review reports &amp; moderate wall</string>
+
+    <string name="shortcuts_title">Keyboard Shortcuts</string>
+    <string name="shortcuts_subtitle">Press ? anytime to toggle this guide on a keyboard.</string>
+    <string name="shortcuts_group_modes">MODES &amp; NAVIGATION</string>
+    <string name="shortcuts_group_canvas">DRAWING &amp; CANVAS</string>
+    <string name="shortcuts_tip_bar">Press ? anytime for keyboard shortcuts</string>
+    <string name="shortcuts_draw_mode">Draw mode</string>
+    <string name="shortcuts_pan_mode">Pan / hand mode</string>
+    <string name="shortcuts_temp_pan">Temporary pan while held</string>
+    <string name="shortcuts_select_mode">Select &amp; inspect strokes</string>
+    <string name="shortcuts_zoom_box">Zoom-to-box region</string>
+    <string name="shortcuts_wall_gazer">Toggle Wall Gazer (read-only)</string>
+    <string name="shortcuts_pigment_drawer">Toggle brush &amp; pigment drawer</string>
+    <string name="shortcuts_undo_stroke">Undo last stroke</string>
+    <string name="shortcuts_close_dismiss">Close panel or clear selection</string>
+    <string name="shortcuts_toggle_guide">Show or hide this shortcuts guide</string>
+    <string name="shortcuts_key_hold_space">Hold Space</string>
+    <string name="shortcuts_key_undo">Ctrl / ⌘ + Z</string>
 </resources>
+
 
 

@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +43,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,7 +61,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.IconButton
@@ -239,7 +243,8 @@ fun ArtistStudioSheet(
     onOpenGuidelines: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     onRequestDeleteAccount: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onOpenShortcuts: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var handleDraft by remember(uiState.profile.artistName) {
@@ -787,6 +792,16 @@ fun ArtistStudioSheet(
                         )
                     }
                 }
+                if (onOpenShortcuts != null) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    KeyboardShortcutsTipBar(
+                        onClick = {
+                            onDismiss()
+                            onOpenShortcuts()
+                        },
+                        testTag = "studio_shortcuts_tip"
+                    )
+                }
                 Spacer(modifier = Modifier.height(14.dp))
                 StudioVersionFooter(
                     syncModeLabel = "Cloud",
@@ -913,6 +928,8 @@ private fun StudioMetricCard(
     }
 }
 
+private enum class AtlasPlaceTab { PINNED, SECTORS }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WallAtlasSheet(
@@ -935,6 +952,7 @@ fun WallAtlasSheet(
     onShareSpot: (() -> Unit)? = null,
     onExportPostcard: (() -> Unit)? = null,
     onOpenArchive: (() -> Unit)? = null,
+    onOpenShortcuts: (() -> Unit)? = null,
     onOpenSafety: (() -> Unit)? = null,
     openReportCount: Int = 0,
     onOpenAdminDashboard: (() -> Unit)? = null
@@ -943,6 +961,12 @@ fun WallAtlasSheet(
     var showPinComposer by remember { mutableStateOf(false) }
     var pinLabelDraft by remember(currentSector) {
         mutableStateOf("Sector (${currentSector.first}, ${currentSector.second})")
+    }
+    val canShowPinnedTab = onPinCurrentCorner != null || savedCorners.isNotEmpty()
+    var activeTab by remember {
+        mutableStateOf(
+            if (savedCorners.isNotEmpty()) AtlasPlaceTab.PINNED else AtlasPlaceTab.SECTORS
+        )
     }
 
     ModalBottomSheet(
@@ -953,449 +977,253 @@ fun WallAtlasSheet(
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .testTag("wall_atlas_sheet"),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Clean Header
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        ThinCompassEmblem(
-                            modifier = Modifier.size(28.dp),
-                            strokeColor = EspressoInk,
-                            accentColor = TerracottaPrimary
-                        )
-                        Text(
-                            text = stringResource(R.string.explorer_title),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = EspressoInk
-                        )
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ThinCompassEmblem(
+                        modifier = Modifier.size(26.dp),
+                        strokeColor = EspressoInk,
+                        accentColor = TerracottaPrimary
+                    )
                     Text(
-                        text = stringResource(R.string.explorer_subtitle),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = stringResource(R.string.explorer_title),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = EspressoInk
                     )
                 }
             }
 
-            // Live Coordinate Telemetry
+            // 1. Unified Dark Espresso Telemetry + Quick Jump Hero
             item {
                 Surface(
                     color = EspressoInk,
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "SECTOR (${currentSector.first}, ${currentSector.second})",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = OchreContainer
-                            )
-                            Text(
-                                text = "X ${cameraX.toInt()}  •  Y ${cameraY.toInt()}  •  $zoomPercent%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LimestonePaperLight.copy(alpha = 0.8f)
-                            )
-                        }
-                        Surface(
-                            color = Color.White.copy(alpha = 0.12f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.End,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "$totalWallStrokes strokes",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LimestonePaperLight
-                                )
-                                if (loadedSectorCount > 0) {
-                                    Text(
-                                        text = "$loadedSectorCount sectors loaded",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = OchreContainer.copy(alpha = 0.85f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Quick Navigation Actions (Origin, Center, Random)
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = {
-                            onJumpOrigin()
-                            onDismiss()
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("atlas_jump_origin")
-                    ) {
-                        Icon(PubWallIcons.FilterCenterFocus, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(stringResource(R.string.minimap_origin), maxLines = 1)
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            onCenterArtwork()
-                            onDismiss()
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("atlas_center_artwork")
-                    ) {
-                        Icon(PubWallIcons.MyLocation, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(stringResource(R.string.minimap_center), maxLines = 1)
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            onRandomArtwork()
-                            onDismiss()
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("atlas_random_artwork")
-                    ) {
-                        Icon(PubWallIcons.Shuffle, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(stringResource(R.string.minimap_random), maxLines = 1)
-                    }
-                }
-            }
-
-            if (onShareSpot != null || onExportPostcard != null) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (onShareSpot != null) {
-                            OutlinedButton(
-                                onClick = {
-                                    onDismiss()
-                                    onShareSpot()
-                                },
-                                border = BorderStroke(1.dp, LimestoneBorder),
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("atlas_share_spot_button")
-                            ) {
-                                Icon(
-                                    imageVector = PubWallIcons.Share,
-                                    contentDescription = null,
-                                    tint = EspressoInk,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.atlas_share_spot),
-                                    color = EspressoInk,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                        if (onExportPostcard != null) {
-                            OutlinedButton(
-                                onClick = {
-                                    onDismiss()
-                                    onExportPostcard()
-                                },
-                                border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f)),
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("atlas_postcard_button")
-                            ) {
-                                Icon(
-                                    imageVector = PubWallIcons.PhotoCamera,
-                                    contentDescription = null,
-                                    tint = EspressoInk,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.atlas_postcard),
-                                    color = EspressoInk,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (onOpenArchive != null) {
-                item {
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onOpenArchive()
-                        },
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("atlas_open_archive_button")
-                    ) {
-                        Icon(
-                            imageVector = PubWallIcons.PhotoLibrary,
-                            contentDescription = null,
-                            tint = EspressoInk,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.archive_action),
-                            color = EspressoInk
-                        )
-                    }
-                }
-            }
-
-            if (onOpenAdminDashboard != null) {
-                item {
-                    Button(
-                        onClick = {
-                            onDismiss()
-                            onOpenAdminDashboard()
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = EspressoInk,
-                            contentColor = LimestonePaperLight
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("atlas_open_admin_button")
-                    ) {
-                        Icon(
-                            imageVector = PubWallIcons.Gavel,
-                            contentDescription = null,
-                            tint = OchreContainer,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (openReportCount > 0) {
-                                "${stringResource(R.string.admin_console_action)} ($openReportCount)"
-                            } else {
-                                stringResource(R.string.admin_console_action)
-                            },
-                            color = LimestonePaperLight
-                        )
-                    }
-                }
-            }
-
-            if (onOpenSafety != null) {
-                item {
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onOpenSafety()
-                        },
-                        border = BorderStroke(1.dp, TerracottaPrimary.copy(alpha = 0.5f)),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("atlas_open_safety_button")
-                    ) {
-                        Icon(
-                            imageVector = PubWallIcons.Shield,
-                            contentDescription = null,
-                            tint = TerracottaPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.safety_open_action),
-                            color = TerracottaPrimary
-                        )
-                    }
-                }
-            }
-
-            if (onPinCurrentCorner != null || savedCorners.isNotEmpty()) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = PubWallIcons.Bookmark,
-                                    contentDescription = null,
-                                    tint = OchreGold,
-                                    modifier = Modifier.size(18.dp)
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = "SECTOR (${currentSector.first}, ${currentSector.second})",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.7.sp
+                                    ),
+                                    color = OchreContainer
                                 )
                                 Text(
-                                    text = stringResource(R.string.atlas_saved_corners_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = EspressoInk
+                                    text = "X ${cameraX.toInt()}  •  Y ${cameraY.toInt()}  •  $zoomPercent%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LimestonePaperLight.copy(alpha = 0.78f)
                                 )
                             }
-                            if (onPinCurrentCorner != null) {
-                                FilledTonalButton(
-                                    onClick = { showPinComposer = !showPinComposer },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    modifier = Modifier.testTag("atlas_pin_spot_toggle")
+                            Surface(
+                                color = Color.White.copy(alpha = 0.11f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "$totalWallStrokes strokes",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = LimestonePaperLight
+                                    )
+                                    if (loadedSectorCount > 0) {
+                                        Text(
+                                            text = "$loadedSectorCount sectors loaded",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = OchreContainer.copy(alpha = 0.85f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AtlasHeroJumpButton(
+                                icon = PubWallIcons.FilterCenterFocus,
+                                label = stringResource(R.string.minimap_origin),
+                                testTag = "atlas_jump_origin",
+                                onClick = {
+                                    onJumpOrigin()
+                                    onDismiss()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(22.dp)
+                                    .background(Color.White.copy(alpha = 0.12f))
+                            )
+                            AtlasHeroJumpButton(
+                                icon = PubWallIcons.MyLocation,
+                                label = stringResource(R.string.minimap_center),
+                                testTag = "atlas_center_artwork",
+                                onClick = {
+                                    onCenterArtwork()
+                                    onDismiss()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(22.dp)
+                                    .background(Color.White.copy(alpha = 0.12f))
+                            )
+                            AtlasHeroJumpButton(
+                                icon = PubWallIcons.Shuffle,
+                                label = stringResource(R.string.minimap_random),
+                                testTag = "atlas_random_artwork",
+                                onClick = {
+                                    onRandomArtwork()
+                                    onDismiss()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Segmented Places Header (Pinned | Sectors) + Inline Pin Button
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (canShowPinnedTab) {
+                            Surface(
+                                color = LimestoneCanvas,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, LimestoneBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    AtlasSegmentTab(
+                                        label = "${stringResource(R.string.atlas_tab_pinned)} (${savedCorners.size})",
+                                        selected = activeTab == AtlasPlaceTab.PINNED,
+                                        testTag = "atlas_tab_pinned",
+                                        onClick = { activeTab = AtlasPlaceTab.PINNED }
+                                    )
+                                    AtlasSegmentTab(
+                                        label = "${stringResource(R.string.atlas_tab_sectors)} (${sectors.size})",
+                                        selected = activeTab == AtlasPlaceTab.SECTORS,
+                                        testTag = "atlas_tab_sectors",
+                                        onClick = { activeTab = AtlasPlaceTab.SECTORS }
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "${stringResource(R.string.explorer_active_sectors)} (${sectors.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = EspressoInk
+                            )
+                        }
+
+                        if (onPinCurrentCorner != null) {
+                            Surface(
+                                color = if (showPinComposer) EspressoInk else LimestoneCanvas,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (showPinComposer) EspressoInk else OchreGold.copy(alpha = 0.65f)
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        showPinComposer = !showPinComposer
+                                        if (showPinComposer) {
+                                            activeTab = AtlasPlaceTab.PINNED
+                                        }
+                                    }
+                                    .testTag("atlas_pin_spot_toggle")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Icon(
                                         imageVector = PubWallIcons.BookmarkAdd,
                                         contentDescription = null,
+                                        tint = if (showPinComposer) OchreContainer else OchreGold,
                                         modifier = Modifier.size(15.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        text = stringResource(R.string.atlas_pin_spot_action),
-                                        style = MaterialTheme.typography.labelMedium
+                                        text = stringResource(R.string.atlas_pin_spot_short),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (showPinComposer) LimestonePaperLight else EspressoInk,
+                                        maxLines = 1
                                     )
                                 }
                             }
                         }
+                    }
 
-                        if (showPinComposer && onPinCurrentCorner != null) {
-                            Surface(
-                                color = LimestoneCanvas,
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.65f))
+                    if (showPinComposer && onPinCurrentCorner != null) {
+                        Surface(
+                            color = LimestoneCanvas,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
+                                OutlinedTextField(
+                                    value = pinLabelDraft,
+                                    onValueChange = { if (it.length <= 32) pinLabelDraft = it },
+                                    placeholder = { Text(stringResource(R.string.atlas_pin_label_hint)) },
+                                    singleLine = true,
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = pinLabelDraft,
-                                        onValueChange = { if (it.length <= 32) pinLabelDraft = it },
-                                        placeholder = { Text(stringResource(R.string.atlas_pin_label_hint)) },
-                                        singleLine = true,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("atlas_pin_label_input")
-                                    )
-                                    Button(
-                                        onClick = {
-                                            onPinCurrentCorner(pinLabelDraft)
-                                            showPinComposer = false
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = EspressoInk),
-                                        modifier = Modifier
-                                            .height(50.dp)
-                                            .testTag("atlas_pin_save_button")
-                                    ) {
-                                        Text(stringResource(R.string.atlas_pin_save))
-                                    }
-                                }
-                            }
-                        }
-
-                        if (savedCorners.isEmpty()) {
-                            Surface(
-                                color = LimestoneCanvas,
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, LimestoneBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.atlas_saved_corners_empty),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(12.dp)
+                                        .weight(1f)
+                                        .testTag("atlas_pin_label_input")
                                 )
-                            }
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                savedCorners.forEach { corner ->
-                                    val sec = WallSectorMath.parseSector(corner.chunkId)
-                                    val sectorText = if (sec != null) {
-                                        "Sector (${sec.first}, ${sec.second})"
-                                    } else {
-                                        "X ${corner.x.toInt()}, Y ${corner.y.toInt()}"
-                                    }
-                                    Surface(
-                                        color = LimestoneCanvas,
-                                        shape = RoundedCornerShape(14.dp),
-                                        border = BorderStroke(1.dp, LimestoneBorder),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                onJumpCorner?.invoke(corner)
-                                                onDismiss()
-                                            }
-                                            .testTag("atlas_saved_corner_${corner.id}")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = PubWallIcons.Bookmark,
-                                                contentDescription = null,
-                                                tint = OchreGold,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = corner.label,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    color = EspressoInk,
-                                                    maxLines = 1
-                                                )
-                                                Text(
-                                                    text = "$sectorText  •  ${(corner.zoom * 100).toInt()}%",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            if (onDeleteCorner != null) {
-                                                IconButton(
-                                                    onClick = { onDeleteCorner(corner.id) },
-                                                    modifier = Modifier.testTag("atlas_delete_corner_${corner.id}")
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.Close,
-                                                        contentDescription = stringResource(R.string.atlas_remove_corner_desc),
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
+                                Button(
+                                    onClick = {
+                                        onPinCurrentCorner(pinLabelDraft)
+                                        showPinComposer = false
+                                        activeTab = AtlasPlaceTab.PINNED
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EspressoInk),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .height(50.dp)
+                                        .testTag("atlas_pin_save_button")
+                                ) {
+                                    Text(stringResource(R.string.atlas_pin_save))
                                 }
                             }
                         }
@@ -1403,83 +1231,487 @@ fun WallAtlasSheet(
                 }
             }
 
-            item {
-                Text(
-                    text = stringResource(R.string.explorer_active_sectors),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = EspressoInk
-                )
-            }
-
-            if (sectors.isEmpty()) {
-                item {
-                    Surface(
-                        color = LimestoneCanvas,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            // Tab Content: Pinned Corners OR Active Sectors
+            if (canShowPinnedTab && activeTab == AtlasPlaceTab.PINNED) {
+                if (savedCorners.isEmpty()) {
+                    item {
+                        Surface(
+                            color = LimestoneCanvas,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, LimestoneBorder),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(
-                                imageVector = PubWallIcons.Explore,
-                                contentDescription = null,
-                                tint = TerracottaPrimary
-                            )
                             Text(
-                                text = stringResource(R.string.explorer_empty_sectors),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = stringResource(R.string.atlas_saved_corners_empty),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(14.dp)
                             )
+                        }
+                    }
+                } else {
+                    items(savedCorners, key = { it.id }) { corner ->
+                        val sec = WallSectorMath.parseSector(corner.chunkId)
+                        val sectorText = if (sec != null) {
+                            "Sector (${sec.first}, ${sec.second})"
+                        } else {
+                            "X ${corner.x.toInt()}, Y ${corner.y.toInt()}"
+                        }
+                        Surface(
+                            color = LimestoneCanvas,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, LimestoneBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onJumpCorner?.invoke(corner)
+                                    onDismiss()
+                                }
+                                .testTag("atlas_saved_corner_${corner.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(OchreContainer.copy(alpha = 0.55f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = PubWallIcons.Bookmark,
+                                        contentDescription = null,
+                                        tint = OnOchreContainer,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = corner.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = EspressoInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$sectorText  •  ${(corner.zoom * 100).toInt()}%",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (onDeleteCorner != null) {
+                                    IconButton(
+                                        onClick = { onDeleteCorner(corner.id) },
+                                        modifier = Modifier.testTag("atlas_delete_corner_${corner.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = stringResource(R.string.atlas_remove_corner_desc),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             } else {
-                items(sectors, key = { it.chunkId }) { sector ->
-                    Surface(
-                        color = LimestoneCanvas,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                onJumpSector(sector.cx, sector.cy)
-                                onDismiss()
-                            }
-                            .testTag("atlas_sector_${sector.chunkId}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                if (sectors.isEmpty()) {
+                    item {
+                        Surface(
+                            color = LimestoneCanvas,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, LimestoneBorder),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column {
-                                Text(
-                                    text = "Sector (${sector.cx}, ${sector.cy})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = EspressoInk
+                            Row(
+                                modifier = Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = PubWallIcons.Explore,
+                                    contentDescription = null,
+                                    tint = TerracottaPrimary
                                 )
                                 Text(
-                                    text = "${sector.strokeCount} strokes  •  ${sector.artistCount} artist${if (sector.artistCount == 1) "" else "s"}",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = stringResource(R.string.explorer_empty_sectors),
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Text(
-                                text = "WARP →",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = TerracottaPrimary
-                            )
+                        }
+                    }
+                } else {
+                    items(sectors, key = { it.chunkId }) { sector ->
+                        val isCurrent = sector.cx == currentSector.first && sector.cy == currentSector.second
+                        Surface(
+                            color = if (isCurrent) TerracottaContainer.copy(alpha = 0.28f) else LimestoneCanvas,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isCurrent) TerracottaPrimary.copy(alpha = 0.55f) else LimestoneBorder
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onJumpSector(sector.cx, sector.cy)
+                                    onDismiss()
+                                }
+                                .testTag("atlas_sector_${sector.chunkId}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Sector (${sector.cx}, ${sector.cy})",
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold
+                                        ),
+                                        color = EspressoInk
+                                    )
+                                    Text(
+                                        text = "${sector.strokeCount} strokes  •  ${sector.artistCount} artist${if (sector.artistCount == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isCurrent) {
+                                    Surface(
+                                        color = TerracottaPrimary,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.atlas_here_badge),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.5.sp
+                                            ),
+                                            color = LimestonePaperLight,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = stringResource(R.string.atlas_warp_action),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = TerracottaPrimary
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(16.dp)) }
+            // 3. Grouped Capture & Tools Card
+            val hasTools = onShareSpot != null ||
+                onExportPostcard != null ||
+                onOpenArchive != null ||
+                onOpenShortcuts != null ||
+                onOpenSafety != null ||
+                onOpenAdminDashboard != null
+
+            if (hasTools) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.atlas_tools_eyebrow),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                        Surface(
+                            color = LimestoneCanvas,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, LimestoneBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column {
+                                var needsDivider = false
+
+                                if (onShareSpot != null) {
+                                    AtlasToolListRow(
+                                        icon = PubWallIcons.Share,
+                                        title = stringResource(R.string.atlas_share_spot_title),
+                                        subtitle = stringResource(R.string.atlas_share_spot_sub),
+                                        testTag = "atlas_share_spot_button",
+                                        onClick = {
+                                            onDismiss()
+                                            onShareSpot()
+                                        }
+                                    )
+                                    needsDivider = true
+                                }
+
+                                if (onExportPostcard != null) {
+                                    if (needsDivider) {
+                                        HorizontalDivider(
+                                            color = LimestoneBorder.copy(alpha = 0.75f),
+                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                        )
+                                    }
+                                    AtlasToolListRow(
+                                        icon = PubWallIcons.PhotoCamera,
+                                        iconTint = OnOchreContainer,
+                                        iconContainer = OchreContainer.copy(alpha = 0.55f),
+                                        title = stringResource(R.string.atlas_postcard_title),
+                                        subtitle = stringResource(R.string.atlas_postcard_sub),
+                                        testTag = "atlas_postcard_button",
+                                        onClick = {
+                                            onDismiss()
+                                            onExportPostcard()
+                                        }
+                                    )
+                                    needsDivider = true
+                                }
+
+                                if (onOpenArchive != null) {
+                                    if (needsDivider) {
+                                        HorizontalDivider(
+                                            color = LimestoneBorder.copy(alpha = 0.75f),
+                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                        )
+                                    }
+                                    AtlasToolListRow(
+                                        icon = PubWallIcons.PhotoLibrary,
+                                        title = stringResource(R.string.atlas_archive_title),
+                                        subtitle = stringResource(R.string.atlas_archive_sub),
+                                        testTag = "atlas_open_archive_button",
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenArchive()
+                                        }
+                                    )
+                                    needsDivider = true
+                                }
+
+                                if (onOpenShortcuts != null) {
+                                    if (needsDivider) {
+                                        HorizontalDivider(
+                                            color = LimestoneBorder.copy(alpha = 0.75f),
+                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                        )
+                                    }
+                                    AtlasToolListRow(
+                                        icon = PubWallIcons.Keyboard,
+                                        title = stringResource(R.string.atlas_shortcuts_title),
+                                        subtitle = stringResource(R.string.atlas_shortcuts_sub),
+                                        trailingContent = { KeyCapChip(label = "?") },
+                                        testTag = "atlas_shortcuts_button",
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenShortcuts()
+                                        }
+                                    )
+                                    needsDivider = true
+                                }
+
+                                if (onOpenSafety != null) {
+                                    if (needsDivider) {
+                                        HorizontalDivider(
+                                            color = LimestoneBorder.copy(alpha = 0.75f),
+                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                        )
+                                    }
+                                    AtlasToolListRow(
+                                        icon = PubWallIcons.Shield,
+                                        iconTint = TerracottaPrimary,
+                                        iconContainer = TerracottaContainer.copy(alpha = 0.45f),
+                                        title = stringResource(R.string.safety_open_action),
+                                        subtitle = stringResource(R.string.atlas_safety_sub),
+                                        testTag = "atlas_open_safety_button",
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenSafety()
+                                        }
+                                    )
+                                    needsDivider = true
+                                }
+
+                                if (onOpenAdminDashboard != null) {
+                                    if (needsDivider) {
+                                        HorizontalDivider(
+                                            color = LimestoneBorder.copy(alpha = 0.75f),
+                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                        )
+                                    }
+                                    AtlasToolListRow(
+                                        icon = PubWallIcons.Gavel,
+                                        iconTint = OchreContainer,
+                                        iconContainer = EspressoInk,
+                                        title = stringResource(R.string.admin_console_action),
+                                        subtitle = stringResource(R.string.atlas_admin_sub),
+                                        trailingContent = if (openReportCount > 0) {
+                                            {
+                                                Surface(
+                                                    color = TerracottaPrimary,
+                                                    shape = CircleShape
+                                                ) {
+                                                    Text(
+                                                        text = openReportCount.toString(),
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = LimestonePaperLight,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        testTag = "atlas_open_admin_button",
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenAdminDashboard()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(14.dp)) }
         }
     }
 }
+
+@Composable
+private fun AtlasHeroJumpButton(
+    icon: ImageVector,
+    label: String,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 12.dp)
+            .testTag(testTag),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = OchreContainer,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = LimestonePaperLight,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun AtlasSegmentTab(
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (selected) EspressoInk else Color.Transparent,
+        shape = RoundedCornerShape(9.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = if (selected) LimestonePaperLight else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+    }
+}
+
+@Composable
+private fun AtlasToolListRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    testTag: String,
+    onClick: () -> Unit,
+    iconTint: Color = EspressoInk,
+    iconContainer: Color = LimestonePaperLight,
+    trailingContent: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(iconContainer)
+                .border(1.dp, LimestoneBorder.copy(alpha = 0.65f), RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = EspressoInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (trailingContent != null) {
+            trailingContent()
+        } else {
+            Icon(
+                imageVector = PubWallIcons.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+

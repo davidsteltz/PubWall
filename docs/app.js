@@ -348,7 +348,8 @@ const state = {
   freshPulseRaf: null,
   presenceRaf: null,
   presenceLastTickMs: 0,
-  activeModal: null, // "studio" | "atlas" | "archive" | "safety" | "admin" | "mod_delete_stroke" | "delete_selected_area" | "mod_purge_artist" | "guidelines" | "report" | "block" | "clear" | "delete"
+  activeModal: null, // "studio" | "atlas" | "shortcuts" | "archive" | "safety" | "admin" | ...
+  atlasTab: "auto", // "auto" | "corners" | "sectors"
   reportTarget: null,
   blockTarget: null,
   modDeleteStrokeTarget: null,
@@ -6034,6 +6035,10 @@ function renderModal(options = {}) {
         `}
         <button class="btn primary full" id="btn-close-modal">Close</button>
       </div>
+      <button type="button" class="shortcut-tip-bar" id="btn-open-shortcuts">
+        <span>Tip: Press <kbd class="kbd-inline">?</kbd> anytime for keyboard shortcuts</span>
+        <span style="font-weight:700;color:var(--terracotta);">View →</span>
+      </button>
       <button type="button" class="studio-version-footer" id="btn-copy-support-info" title="Tap to copy version &amp; support info">
         <span>${escapeHtml(formatWebVersionLabel())}</span>
         <span class="studio-version-hint" id="studio-version-hint">Tap to copy support info</span>
@@ -6052,95 +6057,256 @@ function renderModal(options = {}) {
     const sectors = Array.from(sectorsMap.values()).sort((a, b) => b.count - a.count);
     const sx = sectorCoord(state.camera.centerX);
     const sy = sectorCoord(state.camera.centerY);
+    const currentChunkKey = `c_${sx}_${sy}`;
     const corners = activeBookmarks();
+    const resolvedTab = state.atlasTab === "auto"
+      ? (corners.length > 0 ? "corners" : "sectors")
+      : state.atlasTab;
+    const isPrivate = isInPrivateStudio();
 
     inner = `
       <div class="sheet-handle"></div>
       <div class="sheet-header">
-        <div>
-          <div class="sheet-title-row">
-            <svg class="atlas-compass-svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="14" cy="14" r="11.5"/>
-              <line x1="14" y1="2.8" x2="14" y2="5.4"/>
-              <line x1="14" y1="22.6" x2="14" y2="25.2"/>
-              <line x1="2.8" y1="14" x2="5.4" y2="14"/>
-              <line x1="22.6" y1="14" x2="25.2" y2="14"/>
-              <polygon points="19.6 8.4 15.8 15.8 8.4 19.6 12.2 12.2 19.6 8.4" stroke="var(--terracotta)" stroke-width="1.35"/>
-              <circle cx="14" cy="14" r="1.1" fill="currentColor" stroke="none"/>
-            </svg>
-            <h2 class="sheet-title" id="modal-sheet-title">Wall Atlas</h2>
-          </div>
-          <p class="sheet-subtitle">The canvas expands infinitely as artists draw across sectors.</p>
+        <div class="sheet-title-row">
+          <svg class="atlas-compass-svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="14" cy="14" r="11.5"/>
+            <line x1="14" y1="2.8" x2="14" y2="5.4"/>
+            <line x1="14" y1="22.6" x2="14" y2="25.2"/>
+            <line x1="2.8" y1="14" x2="5.4" y2="14"/>
+            <line x1="22.6" y1="14" x2="25.2" y2="14"/>
+            <polygon points="19.6 8.4 15.8 15.8 8.4 19.6 12.2 12.2 19.6 8.4" stroke="var(--terracotta)" stroke-width="1.35"/>
+            <circle cx="14" cy="14" r="1.1" fill="currentColor" stroke="none"/>
+          </svg>
+          <h2 class="sheet-title" id="modal-sheet-title">Wall Atlas</h2>
         </div>
         <button class="minimap-close" id="btn-close-modal" aria-label="Close Wall Atlas">✕</button>
       </div>
-      <div class="sync-card" style="flex-direction:row;align-items:center;justify-content:space-between;">
-        <div>
-          <div style="font-size:12px;font-weight:700;color:var(--ochre-soft);">SECTOR (${sx}, ${sy})</div>
-          <div style="font-size:12px;opacity:0.8;">X ${Math.round(state.camera.centerX)} · Y ${Math.round(state.camera.centerY)} · ${Math.round(state.camera.zoom * 100)}%</div>
-        </div>
-        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:2px;">
-          <span class="badge" style="background:rgba(255,255,255,0.14);color:#FFF;">${strokes.length} strokes</span>
-          ${state.sectorCache.size > 0 ? `<span style="font-size:10.5px;color:var(--ochre-soft);opacity:0.9;">${state.sectorCache.size} sectors loaded</span>` : ""}
-        </div>
-      </div>
-      <div class="btn-row">
-        <button class="btn" id="atlas-origin">Origin</button>
-        <button class="btn" id="atlas-center">Center</button>
-        <button class="btn" id="atlas-random">Random</button>
-      </div>
-      ${isInPrivateStudio() ? `
-        <button class="btn full" id="atlas-postcard">Export Studio Postcard PNG</button>
-      ` : `
-        <div class="btn-row">
-          <button class="btn" id="atlas-share-spot">Copy Spot Link</button>
-          <button class="btn" id="atlas-postcard">Viewport Postcard</button>
-        </div>
-      `}
-      <button class="btn full" id="atlas-archive">Wall Archive · 4K Snapshots (Every 12h)</button>
-      ${canModerate() ? `<button class="btn primary full" id="atlas-admin">Admin &amp; Mod Console${state.adminReports.length ? ` (${state.adminReports.length})` : ""}</button>` : ""}
-      ${state.user ? `<button class="btn full" id="atlas-safety">Wall Safety &amp; Hidden Artists</button>` : ""}
 
-      <div class="corners-head">
-        <h3>Saved Corners (${corners.length})</h3>
-        ${!isCurrentSpaceReadOnly() ? `<button class="btn" id="atlas-pin-toggle" style="padding:7px 12px;font-size:12.5px;">${state.showPinComposer ? "Cancel" : "+ Pin This Spot"}</button>` : ""}
+      <div class="atlas-hero">
+        <div class="atlas-hero-top">
+          <div>
+            <div class="atlas-sector-kicker">Sector (${sx}, ${sy})</div>
+            <div class="atlas-coords">X ${Math.round(state.camera.centerX)} · Y ${Math.round(state.camera.centerY)} · ${Math.round(state.camera.zoom * 100)}%</div>
+          </div>
+          <div class="atlas-hero-stats">
+            <span class="atlas-stat-pill">${strokes.length} stroke${strokes.length === 1 ? "" : "s"}</span>
+            ${state.sectorCache.size > 0 ? `<span class="atlas-stat-sub">${state.sectorCache.size} sectors loaded</span>` : ""}
+          </div>
+        </div>
+        <div class="atlas-jump-row">
+          <button type="button" class="atlas-jump-btn" id="atlas-origin">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+            <span>Origin</span>
+          </button>
+          <button type="button" class="atlas-jump-btn" id="atlas-center">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/></svg>
+            <span>Center</span>
+          </button>
+          <button type="button" class="atlas-jump-btn" id="atlas-random">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg>
+            <span>Random</span>
+          </button>
+        </div>
       </div>
+
+      <div class="atlas-places-head">
+        <div class="atlas-tabs" role="tablist" aria-label="Wall locations">
+          <button type="button" class="atlas-tab ${resolvedTab === "corners" ? "active" : ""}" id="atlas-tab-corners" role="tab" aria-selected="${resolvedTab === "corners"}">Pinned (${corners.length})</button>
+          <button type="button" class="atlas-tab ${resolvedTab === "sectors" ? "active" : ""}" id="atlas-tab-sectors" role="tab" aria-selected="${resolvedTab === "sectors"}">Sectors (${sectors.length})</button>
+        </div>
+        ${!isCurrentSpaceReadOnly() ? `<button type="button" class="atlas-pin-btn" id="atlas-pin-toggle">${state.showPinComposer ? "Cancel" : "+ Pin Spot"}</button>` : ""}
+      </div>
+
       ${state.showPinComposer && !isCurrentSpaceReadOnly() ? `
         <div class="pin-composer">
           <input class="text-input" id="pin-label-input" maxlength="32" value="Sector (${sx}, ${sy})" placeholder="Name this corner" />
           <button class="btn primary" id="btn-save-pin">Save</button>
         </div>
       ` : ""}
-      ${corners.length === 0
-        ? `<div class="metric-card"><span class="metric-foot">No saved corners yet. Pin your favorite spots on the wall to warp back in one tap.</span></div>`
-        : corners.map((c) => {
-            const p = parseSector(c.chunkId) || [sectorCoord(c.x), sectorCoord(c.y)];
-            return `
-              <div class="corner-card">
-                <div class="corner-main" data-jump-corner="${escapeHtml(c.id)}" tabindex="0" role="button">
-                  <div class="medium-name">🔖 ${escapeHtml(c.label)}</div>
-                  <div class="medium-desc">Sector (${p[0]}, ${p[1]}) · X ${Math.round(c.x)}, Y ${Math.round(c.y)} · ${Math.round((c.zoom || 1) * 100)}%</div>
-                </div>
-                ${!isCurrentSpaceReadOnly() ? `<button type="button" class="corner-delete" data-delete-corner="${escapeHtml(c.id)}" title="Remove corner" aria-label="Remove corner ${escapeHtml(c.label)}">✕</button>` : ""}
-              </div>
-            `;
-          }).join("")}
 
-      <h3 style="margin:4px 0 0;font-size:16px;">Active Sectors</h3>
-      ${sectors.length === 0
-        ? `<div class="metric-card"><span class="metric-foot">No sectors etched yet. Make the first mark on Sector (0, 0).</span></div>`
-        : sectors.map((sec) => {
-            const p = parseSector(sec.chunkId) || [0, 0];
-            return `
-              <div class="sector-card" data-jump-sector="${p[0]},${p[1]}" tabindex="0" role="button">
-                <div>
-                  <div class="medium-name">Sector (${p[0]}, ${p[1]})</div>
-                  <div class="medium-desc">${sec.count} stroke${sec.count === 1 ? "" : "s"} · ${sec.artists.size} artist${sec.artists.size === 1 ? "" : "s"}</div>
-                </div>
-                <span style="font-size:12px;font-weight:700;color:var(--terracotta);">WARP →</span>
-              </div>
-            `;
-          }).join("")}
+      <div class="atlas-places-list">
+        ${resolvedTab === "corners"
+          ? (corners.length === 0
+              ? `<div class="metric-card"><span class="metric-foot">No pinned spots yet. Tap <strong>+ Pin Spot</strong> to save favorite neighborhoods for one-tap travel.</span></div>`
+              : corners.map((c) => {
+                  const p = parseSector(c.chunkId) || [sectorCoord(c.x), sectorCoord(c.y)];
+                  return `
+                    <div class="corner-card">
+                      <div class="corner-main" data-jump-corner="${escapeHtml(c.id)}" tabindex="0" role="button">
+                        <div class="medium-name">${escapeHtml(c.label)}</div>
+                        <div class="medium-desc">Sector (${p[0]}, ${p[1]}) · ${Math.round((c.zoom || 1) * 100)}% zoom</div>
+                      </div>
+                      ${!isCurrentSpaceReadOnly() ? `<button type="button" class="corner-delete" data-delete-corner="${escapeHtml(c.id)}" title="Remove corner" aria-label="Remove corner ${escapeHtml(c.label)}">✕</button>` : ""}
+                    </div>
+                  `;
+                }).join(""))
+          : (sectors.length === 0
+              ? `<div class="metric-card"><span class="metric-foot">No sectors etched yet. Make the first mark on Sector (0, 0).</span></div>`
+              : sectors.map((sec) => {
+                  const p = parseSector(sec.chunkId) || [0, 0];
+                  const isCurrent = sec.chunkId === currentChunkKey;
+                  return `
+                    <div class="atlas-sector-row ${isCurrent ? "is-current" : ""}" data-jump-sector="${p[0]},${p[1]}" tabindex="0" role="button">
+                      <div class="atlas-sector-left">
+                        <span class="atlas-sector-badge">${p[0]}, ${p[1]}</span>
+                        <div>
+                          <div class="medium-name">Sector (${p[0]}, ${p[1]})</div>
+                          <div class="medium-desc">${sec.count} stroke${sec.count === 1 ? "" : "s"} · ${sec.artists.size} artist${sec.artists.size === 1 ? "" : "s"}</div>
+                        </div>
+                      </div>
+                      <span style="font-size:11.5px;font-weight:800;letter-spacing:0.06em;color:var(--terracotta);">${isCurrent ? "HERE" : "WARP →"}</span>
+                    </div>
+                  `;
+                }).join(""))}
+      </div>
+
+      <div class="atlas-eyebrow">Capture &amp; Tools</div>
+      <div class="atlas-list-card">
+        ${!isPrivate ? `
+          <button type="button" class="atlas-list-row" id="atlas-share-spot">
+            <span class="atlas-list-row-left">
+              <span class="atlas-row-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              </span>
+              <span>
+                <div class="atlas-row-title">Copy Spot Link</div>
+                <div class="atlas-row-sub">Share these exact coordinates</div>
+              </span>
+            </span>
+            <span class="atlas-row-right">Copy</span>
+          </button>
+        ` : ""}
+        <button type="button" class="atlas-list-row" id="atlas-postcard">
+          <span class="atlas-list-row-left">
+            <span class="atlas-row-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10.5" r="1.5"/><path d="m21 15-5-5L5 19"/></svg>
+            </span>
+            <span>
+              <div class="atlas-row-title">${isPrivate ? "Export Studio Postcard" : "Viewport Postcard"}</div>
+              <div class="atlas-row-sub">Save current frame as PNG</div>
+            </span>
+          </span>
+          <span class="atlas-row-right">PNG</span>
+        </button>
+        <button type="button" class="atlas-list-row" id="atlas-archive">
+          <span class="atlas-list-row-left">
+            <span class="atlas-row-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+            </span>
+            <span>
+              <div class="atlas-row-title">4K Wall Archive</div>
+              <div class="atlas-row-sub">Time-lapse &amp; 12h snapshots</div>
+            </span>
+          </span>
+          <span class="atlas-row-right">→</span>
+        </button>
+        <button type="button" class="atlas-list-row" id="atlas-shortcuts">
+          <span class="atlas-list-row-left">
+            <span class="atlas-row-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+            </span>
+            <span>
+              <div class="atlas-row-title">Keyboard Shortcuts</div>
+              <div class="atlas-row-sub">Quick keys for tools &amp; navigation</div>
+            </span>
+          </span>
+          <span class="atlas-row-right"><kbd class="kbd-inline">?</kbd></span>
+        </button>
+        ${state.user ? `
+          <button type="button" class="atlas-list-row" id="atlas-safety">
+            <span class="atlas-list-row-left">
+              <span class="atlas-row-icon accent" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              </span>
+              <span>
+                <div class="atlas-row-title">Wall Safety &amp; Hidden Artists</div>
+                <div class="atlas-row-sub">Manage muted artists &amp; guidelines</div>
+              </span>
+            </span>
+            <span class="atlas-row-right">→</span>
+          </button>
+        ` : ""}
+        ${canModerate() ? `
+          <button type="button" class="atlas-list-row" id="atlas-admin">
+            <span class="atlas-list-row-left">
+              <span class="atlas-row-icon dark" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14 13-7.5 7.5c-.83.83-2.17.83-3 0 0 0 0 0 0 0a2.12 2.12 0 0 1 0-3L11 10"/><path d="m16 16 6-6"/><path d="m8 8 6-6"/><path d="m9 7 8 8"/><path d="m21 11-8-8"/></svg>
+              </span>
+              <span>
+                <div class="atlas-row-title">Admin &amp; Mod Console</div>
+                <div class="atlas-row-sub">Reports, artists &amp; studio leases</div>
+              </span>
+            </span>
+            <span class="atlas-row-right">${state.adminReports.length ? `<span class="badge" style="background:var(--terracotta);color:#fff;">${state.adminReports.length}</span>` : "→"}</span>
+          </button>
+        ` : ""}
+      </div>
+    `;
+  } else if (state.activeModal === "shortcuts") {
+    const modKey = IS_MAC_PLATFORM ? "⌘" : "Ctrl";
+    inner = `
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title" id="modal-sheet-title">Keyboard Shortcuts</h2>
+          <p class="sheet-subtitle">Press <kbd class="kbd-inline">?</kbd> anytime to open or close this guide.</p>
+        </div>
+        <button class="minimap-close" id="btn-close-modal" aria-label="Close Keyboard Shortcuts">✕</button>
+      </div>
+
+      <div class="shortcuts-group">
+        <div class="atlas-eyebrow">Modes &amp; Navigation</div>
+        <div class="shortcuts-card">
+          <div class="shortcut-row">
+            <span>Draw mode</span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">D</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Pan / Hand mode</span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">H</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Temporary Pan (release to return)</span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">Hold Space</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Select / Inspect area</span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">S</kbd><span class="shortcut-or">or</span><kbd class="kbd-cap">V</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Loupe Zoom-to-Area</span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">Z</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Wall Gazer (quiet read-only view)</span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">G</kbd></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="shortcuts-group">
+        <div class="atlas-eyebrow">Drawing &amp; Canvas</div>
+        <div class="shortcuts-card">
+          <div class="shortcut-row">
+            <span>Toggle Brushes &amp; Pigments</span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">B</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Undo last stroke</span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">${modKey}</kbd><span class="shortcut-or">+</span><kbd class="kbd-cap">Z</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Close drawer or clear selection</span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">Esc</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Show / hide this shortcuts guide</span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">?</kbd></span>
+          </div>
+        </div>
+      </div>
+
+      <button class="btn primary full" id="btn-close-modal-bottom">Got it</button>
     `;
   } else if (state.activeModal === "archive") {
     const manifest = state.archiveManifest;
@@ -6988,6 +7154,9 @@ function renderModal(options = {}) {
     const delBtn = document.getElementById("btn-delete-account");
     if (delBtn) delBtn.onclick = () => openModal("delete");
 
+    const openShortcutsBtn = document.getElementById("btn-open-shortcuts");
+    if (openShortcutsBtn) openShortcutsBtn.onclick = () => openModal("shortcuts");
+
     const copySupportBtn = document.getElementById("btn-copy-support-info");
     if (copySupportBtn) copySupportBtn.onclick = copyWebSupportInfo;
   } else if (state.activeModal === "atlas") {
@@ -6997,12 +7166,18 @@ function renderModal(options = {}) {
     };
     document.getElementById("atlas-center").onclick = () => { closeModal(); centerOnArtwork(); };
     document.getElementById("atlas-random").onclick = () => { closeModal(); jumpToRandomArtwork(); };
+    const tabCorners = document.getElementById("atlas-tab-corners");
+    if (tabCorners) tabCorners.onclick = () => { state.atlasTab = "corners"; renderModal(); };
+    const tabSectors = document.getElementById("atlas-tab-sectors");
+    if (tabSectors) tabSectors.onclick = () => { state.atlasTab = "sectors"; renderModal(); };
     const shareSpotBtn = document.getElementById("atlas-share-spot");
     if (shareSpotBtn) shareSpotBtn.onclick = () => { closeModal(); copySpotLink(); };
     const postcardBtn = document.getElementById("atlas-postcard");
     if (postcardBtn) postcardBtn.onclick = () => { closeModal(); exportViewportPostcard(); };
     const archiveBtn = document.getElementById("atlas-archive");
     if (archiveBtn) archiveBtn.onclick = () => openModal("archive");
+    const shortcutsBtn = document.getElementById("atlas-shortcuts");
+    if (shortcutsBtn) shortcutsBtn.onclick = () => openModal("shortcuts");
     const atlasAdminBtn = document.getElementById("atlas-admin");
     if (atlasAdminBtn) atlasAdminBtn.onclick = () => {
       state.adminTab = state.adminReports.length > 0 ? "reports" : "artists";
@@ -7016,6 +7191,7 @@ function renderModal(options = {}) {
     if (pinToggleBtn) {
       pinToggleBtn.onclick = () => {
         state.showPinComposer = !state.showPinComposer;
+        if (state.showPinComposer) state.atlasTab = "corners";
         renderModal();
       };
     }
@@ -7064,6 +7240,9 @@ function renderModal(options = {}) {
         }
       };
     });
+  } else if (state.activeModal === "shortcuts") {
+    const closeBottom = document.getElementById("btn-close-modal-bottom");
+    if (closeBottom) closeBottom.onclick = closeModal;
   } else if (state.activeModal === "archive") {
     const expBtn = document.getElementById("btn-export-4k");
     if (expBtn) expBtn.onclick = exportCurrentWall4K;
@@ -8386,7 +8565,22 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
-  if (state.activeModal || isTypingTarget(e.target)) return;
+  if (isTypingTarget(e.target)) return;
+
+  // ? (or Shift + /) -> Toggle Keyboard Shortcuts guide
+  const isQuestionKey = e.key === "?" || (e.code === "Slash" && e.shiftKey);
+  if (isQuestionKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (state.activeModal === "shortcuts") {
+      closeModal();
+    } else if (!state.activeModal) {
+      openModal("shortcuts");
+    }
+    return;
+  }
+
+  if (state.activeModal) return;
 
   // Cmd+Z (Mac) or Ctrl+Z (Windows/Linux) -> Undo last stroke
   const undoKey = e.key.toLowerCase() === "z" || e.code === "KeyZ";
