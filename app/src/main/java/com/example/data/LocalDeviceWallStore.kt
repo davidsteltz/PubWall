@@ -254,6 +254,7 @@ class LocalDeviceWallStore(context: Context) {
             liveWallStream = prefs.getBoolean(KEY_PERF_LIVE_WALL, true),
             liveAdmiresStream = prefs.getBoolean(KEY_PERF_LIVE_ADMIRES, true),
             animationsEnabled = prefs.getBoolean(KEY_PERF_ANIMATIONS, true),
+            floatingNibsEnabled = prefs.getBoolean(KEY_PERF_FLOATING_NIBS, true),
             richSurfaceGrain = prefs.getBoolean(KEY_PERF_RICH_GRAIN, true),
             frontierSpawnEveryVisit = prefs.getBoolean(KEY_PERF_FRONTIER_SPAWN, false),
             studioSoundEnabled = prefs.getBoolean(KEY_STUDIO_SOUND_ENABLED, false),
@@ -266,6 +267,7 @@ class LocalDeviceWallStore(context: Context) {
             .putBoolean(KEY_PERF_LIVE_WALL, settings.liveWallStream)
             .putBoolean(KEY_PERF_LIVE_ADMIRES, settings.liveAdmiresStream)
             .putBoolean(KEY_PERF_ANIMATIONS, settings.animationsEnabled)
+            .putBoolean(KEY_PERF_FLOATING_NIBS, settings.floatingNibsEnabled)
             .putBoolean(KEY_PERF_RICH_GRAIN, settings.richSurfaceGrain)
             .putBoolean(KEY_PERF_FRONTIER_SPAWN, settings.frontierSpawnEveryVisit)
             .putBoolean(KEY_STUDIO_SOUND_ENABLED, settings.studioSoundEnabled)
@@ -412,6 +414,7 @@ class LocalDeviceWallStore(context: Context) {
         private const val KEY_PERF_ANIMATIONS = "perf_animations_enabled"
         private const val KEY_PERF_RICH_GRAIN = "perf_rich_surface_grain"
         private const val KEY_PERF_FRONTIER_SPAWN = "perf_frontier_spawn_every_visit"
+        private const val KEY_PERF_FLOATING_NIBS = "perf_floating_nibs"
         private const val KEY_STUDIO_SOUND_ENABLED = "studio_sound_enabled"
         private const val KEY_STUDIO_SOUND_VOLUME = "studio_sound_volume"
         private const val KEY_HAS_SAVED_VIEWPORT = "has_saved_viewport"

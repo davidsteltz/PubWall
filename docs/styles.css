@@ -2051,42 +2051,6 @@ body.stroke-live .minimap-card.hud-edge-hide {
   transition-duration: 0.12s;
 }
 
-/* Live "Fresh Ink" jump pill */
-.fresh-ink-pill {
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  border: 1px solid rgba(201, 142, 52, 0.85);
-  background: rgba(36, 32, 29, 0.95);
-  color: var(--limestone-paper);
-  border-radius: 999px;
-  padding: 7px 14px;
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: var(--shadow-sm);
-}
-
-.fresh-ink-pill:hover {
-  background: rgba(48, 42, 38, 0.98);
-}
-
-.fresh-ink-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--ochre);
-  box-shadow: 0 0 0 0 rgba(201, 142, 52, 0.7);
-  animation: freshPulse 1.4s infinite;
-}
-
-@keyframes freshPulse {
-  0% { box-shadow: 0 0 0 0 rgba(201, 142, 52, 0.7); }
-  70% { box-shadow: 0 0 0 7px rgba(201, 142, 52, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(201, 142, 52, 0); }
-}
-
 /* Wall Archive Time-Lapse Theater */
 .timelapse-card {
   background: var(--charcoal-panel);

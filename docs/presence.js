@@ -17,8 +17,9 @@ const RIPPLE_MS = 1_150;
 const MAX_PATH_SAMPLES = 16;
 
 function argbToCssRgb(argb) {
-  const n = Number(argb);
-  if (!Number.isFinite(n)) return "rgb(184, 74, 50)";
+  const raw = Number(argb);
+  if (!Number.isFinite(raw)) return "rgb(184, 74, 50)";
+  const n = raw >>> 0;
   const r = (n >>> 16) & 255;
   const g = (n >>> 8) & 255;
   const b = n & 255;
@@ -26,9 +27,10 @@ function argbToCssRgb(argb) {
 }
 
 function argbToCssRgba(argb, alpha) {
-  const n = Number(argb);
+  const raw = Number(argb);
   const a = Math.max(0, Math.min(1, alpha));
-  if (!Number.isFinite(n)) return `rgba(184, 74, 50, ${a.toFixed(3)})`;
+  if (!Number.isFinite(raw)) return `rgba(184, 74, 50, ${a.toFixed(3)})`;
+  const n = raw >>> 0;
   const r = (n >>> 16) & 255;
   const g = (n >>> 8) & 255;
   const b = n & 255;
@@ -45,8 +47,8 @@ function easeOutCubic(t) {
 }
 
 function sampleStrokePolyline(stroke) {
-  const xs = Array.isArray(stroke?.xs) ? stroke.xs : [];
-  const ys = Array.isArray(stroke?.ys) ? stroke.ys : [];
+  const xs = Array.isArray(stroke?.pointsX) ? stroke.pointsX : (Array.isArray(stroke?.xs) ? stroke.xs : []);
+  const ys = Array.isArray(stroke?.pointsY) ? stroke.pointsY : (Array.isArray(stroke?.ys) ? stroke.ys : []);
   const count = Math.min(xs.length, ys.length);
   if (count === 0) {
     const cx = ((Number(stroke?.minX) || 0) + (Number(stroke?.maxX) || 0)) * 0.5;

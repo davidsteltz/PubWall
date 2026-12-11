@@ -465,6 +465,7 @@ data class PerformanceSettings(
     val liveWallStream: Boolean = true,
     val liveAdmiresStream: Boolean = true,
     val animationsEnabled: Boolean = true,
+    val floatingNibsEnabled: Boolean = true,
     val richSurfaceGrain: Boolean = true,
     val frontierSpawnEveryVisit: Boolean = false,
     val studioSoundEnabled: Boolean = false,

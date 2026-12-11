@@ -349,31 +349,31 @@ fun WallScreen(
 
     val animationsOn = uiState.performanceSettings.animationsEnabled
     val liveWallOn = uiState.performanceSettings.liveWallStream
+    val floatingNibsOn = uiState.performanceSettings.floatingNibsEnabled
 
-    // Live "Fresh Ink" & zero-cost floating nib presence for new strokes arriving from other artists
+    // Live minimap ripples & zero-cost floating nib presence for new strokes arriving from other artists
     var hasInitializedStrokeIds by remember { mutableStateOf(false) }
     var knownStrokeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var freshInkPulses by remember { mutableStateOf<List<FreshInkPulse>>(emptyList()) }
-    var latestFreshInk by remember { mutableStateOf<FreshInkPulse?>(null) }
     var presenceNibs by remember { mutableStateOf<List<PresenceNib>>(emptyList()) }
 
     LaunchedEffect(uiState.activeSpace) {
         hasInitializedStrokeIds = false
         knownStrokeIds = emptySet()
         freshInkPulses = emptyList()
-        latestFreshInk = null
         presenceNibs = emptyList()
     }
 
-    LaunchedEffect(animationsOn, liveWallOn) {
+    LaunchedEffect(animationsOn, liveWallOn, floatingNibsOn) {
         if (!animationsOn || !liveWallOn) {
             freshInkPulses = emptyList()
-            latestFreshInk = null
+            presenceNibs = emptyList()
+        } else if (!floatingNibsOn) {
             presenceNibs = emptyList()
         }
     }
 
-    LaunchedEffect(feedState, animationsOn, liveWallOn) {
+    LaunchedEffect(feedState, animationsOn, liveWallOn, floatingNibsOn) {
         if (feedState !is WallFeedState.Ready) return@LaunchedEffect
         val currentIds = strokes.map { it.id }.toSet()
         if (!hasInitializedStrokeIds || !animationsOn || !liveWallOn) {
@@ -399,16 +399,9 @@ fun WallScreen(
                 )
             }
             freshInkPulses = (freshInkPulses.filter { now - it.createdAtMs < 12_000L } + added).takeLast(12)
-            latestFreshInk = added.last()
-            presenceNibs = PresenceNibBatcher.ingest(presenceNibs, newlyArrived, now)
-        }
-    }
-
-    LaunchedEffect(latestFreshInk) {
-        val active = latestFreshInk ?: return@LaunchedEffect
-        delay(14_000L)
-        if (latestFreshInk?.id == active.id) {
-            latestFreshInk = null
+            if (floatingNibsOn) {
+                presenceNibs = PresenceNibBatcher.ingest(presenceNibs, newlyArrived, now)
+            }
         }
     }
 
@@ -696,7 +689,7 @@ fun WallScreen(
         // Zero-cost stroke-driven floating nibs & off-screen directional hints
         CameraBoundPresenceOverlay(
             cameraState = viewModel.cameraState,
-            nibs = if (animationsOn && liveWallOn) presenceNibs else emptyList(),
+            nibs = if (animationsOn && liveWallOn && floatingNibsOn) presenceNibs else emptyList(),
             onNibsExpired = { presenceNibs = emptyList() },
             onJumpToWorld = { wx, wy ->
                 viewModel.jumpToWorldPoint(wx, wy, maxOf(viewModel.cameraState.value.zoom, 1.05f))
@@ -1055,48 +1048,6 @@ fun WallScreen(
                         color = LimestonePaperLight,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     )
-                }
-            }
-
-            // Live "Fresh Ink" jump pill when another artist sketches on the wall
-            AnimatedVisibility(
-                visible = latestFreshInk != null,
-                enter = slideInVertically { -it / 2 } + fadeIn(),
-                exit = slideOutVertically { -it / 2 } + fadeOut()
-            ) {
-                latestFreshInk?.let { pulse ->
-                    Surface(
-                        color = CharcoalPanel.copy(alpha = 0.95f),
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.85f)),
-                        shadowElevation = 6.dp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable(role = Role.Button) {
-                                viewModel.jumpToWorldPoint(pulse.worldX, pulse.worldY, 1.15f)
-                                latestFreshInk = null
-                            }
-                            .minimumInteractiveComponentSize()
-                            .testTag("fresh_ink_jump_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(OchreGold)
-                            )
-                            Text(
-                                text = stringResource(R.string.fresh_ink_jump, pulse.authorName),
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = LimestonePaperLight
-                            )
-                        }
-                    }
                 }
             }
         }

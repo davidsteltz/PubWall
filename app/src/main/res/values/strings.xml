@@ -190,10 +190,9 @@
     <string name="archive_timelapse_play">Play time-lapse</string>
     <string name="archive_timelapse_pause">Pause time-lapse</string>
 
-    <!-- Share Spot Link, Viewport Postcard & Fresh Ink -->
+    <!-- Share Spot Link & Viewport Postcard -->
     <string name="atlas_share_spot">Share Spot</string>
     <string name="atlas_postcard">Postcard</string>
-    <string name="fresh_ink_jump">Fresh ink · %1$s →</string>
 
     <!-- Saved Corners, Quiet Admires & Pigment Sampler -->
     <string name="atlas_saved_corners_title">Saved Corners</string>
@@ -217,7 +216,9 @@
     <string name="perf_live_admires_title">Live Reactions (Admires)</string>
     <string name="perf_live_admires_desc">Sync live admiration counts across drawings.</string>
     <string name="perf_animations_title">Animations &amp; Effects</string>
-    <string name="perf_animations_desc">Smooth camera glides, Fresh Ink ripples, and HUD fade.</string>
+    <string name="perf_animations_desc">Smooth camera glides, minimap ripples, and HUD fade.</string>
+    <string name="perf_floating_nibs_title">Floating Nibs</string>
+    <string name="perf_floating_nibs_desc">Show animated nibs and quiet edge hints when other artists draw nearby.</string>
     <string name="perf_surface_grain_title">Paper &amp; Brush Grain</string>
     <string name="perf_surface_grain_desc">Limestone speckles and archive time-lapse frame preloading.</string>
     <string name="action_manual_refresh_wall">Refresh wall strokes</string>

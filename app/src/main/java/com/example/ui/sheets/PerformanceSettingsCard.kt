@@ -138,6 +138,14 @@ fun PerformanceSettingsCard(
             )
 
             PerformanceToggleRow(
+                title = stringResource(R.string.perf_floating_nibs_title),
+                subtitle = stringResource(R.string.perf_floating_nibs_desc),
+                checked = settings.floatingNibsEnabled,
+                onCheckedChange = { onUpdateSettings(settings.copy(floatingNibsEnabled = it)) },
+                testTag = "toggle_floating_nibs_enabled"
+            )
+
+            PerformanceToggleRow(
                 title = stringResource(R.string.perf_surface_grain_title),
                 subtitle = stringResource(R.string.perf_surface_grain_desc),
                 checked = settings.richSurfaceGrain,

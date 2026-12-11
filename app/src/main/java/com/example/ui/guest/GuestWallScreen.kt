@@ -383,23 +383,25 @@ fun GuestWallScreen(
     var hasInitializedPublicIds by remember { mutableStateOf(false) }
     var knownPublicIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var freshInkPulses by remember { mutableStateOf<List<FreshInkPulse>>(emptyList()) }
-    var latestFreshInk by remember { mutableStateOf<FreshInkPulse?>(null) }
     var presenceNibs by remember { mutableStateOf<List<PresenceNib>>(emptyList()) }
     var cameraGlideJob by remember { mutableStateOf<Job?>(null) }
 
     val animationsOn = performanceSettings.animationsEnabled
     val liveWallOn = performanceSettings.liveWallStream
+    val floatingNibsOn = performanceSettings.floatingNibsEnabled
     val liveAdmiresOn = performanceSettings.liveAdmiresStream
 
-    LaunchedEffect(animationsOn, liveWallOn) {
+    LaunchedEffect(animationsOn, liveWallOn, floatingNibsOn) {
         if (!animationsOn || !liveWallOn) {
             freshInkPulses = emptyList()
-            latestFreshInk = null
+            presenceNibs = emptyList()
+        } else if (!floatingNibsOn) {
             presenceNibs = emptyList()
         }
     }
 
     val latestAnimationsOn by rememberUpdatedState(animationsOn)
+    val latestFloatingNibsOn by rememberUpdatedState(floatingNibsOn)
     var serverQuotaExceeded by remember { mutableStateOf(false) }
     var serverQuotaDismissed by remember { mutableStateOf(false) }
 
@@ -442,8 +444,9 @@ fun GuestWallScreen(
                     )
                 }
                 freshInkPulses = (freshInkPulses.filter { now - it.createdAtMs < 12_000L } + added).takeLast(12)
-                latestFreshInk = added.last()
-                presenceNibs = PresenceNibBatcher.ingest(presenceNibs, newlyArrived, now)
+                if (latestFloatingNibsOn) {
+                    presenceNibs = PresenceNibBatcher.ingest(presenceNibs, newlyArrived, now)
+                }
             }
         }
         if (batch.addedOrModified.isNotEmpty() || batch.removedIds.isNotEmpty() || batch.isBootstrap) {
@@ -606,14 +609,6 @@ fun GuestWallScreen(
                         }
                     }
             }
-        }
-    }
-
-    LaunchedEffect(latestFreshInk) {
-        val active = latestFreshInk ?: return@LaunchedEffect
-        delay(14_000L)
-        if (latestFreshInk?.id == active.id) {
-            latestFreshInk = null
         }
     }
 
@@ -1141,7 +1136,7 @@ fun GuestWallScreen(
         // Zero-cost stroke-driven floating nibs & off-screen directional hints
         CameraBoundPresenceOverlay(
             cameraState = cameraState,
-            nibs = if (animationsOn && liveWallOn) presenceNibs else emptyList(),
+            nibs = if (animationsOn && liveWallOn && floatingNibsOn) presenceNibs else emptyList(),
             onNibsExpired = { presenceNibs = emptyList() },
             onJumpToWorld = { wx, wy ->
                 glideCameraTo(wx, wy, maxOf(cameraState.value.zoom, 1.05f))
@@ -1409,47 +1404,6 @@ fun GuestWallScreen(
                         color = LimestonePaperLight,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                     )
-                }
-            }
-
-            // Live "Fresh Ink" jump pill when another artist sketches on the live wall
-            AnimatedVisibility(
-                visible = latestFreshInk != null && animationsOn && liveWallOn,
-                enter = slideInVertically { -it / 2 } + fadeIn(),
-                exit = slideOutVertically { -it / 2 } + fadeOut()
-            ) {
-                latestFreshInk?.let { pulse ->
-                    Surface(
-                        color = CharcoalPanel.copy(alpha = 0.95f),
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.85f)),
-                        shadowElevation = 6.dp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable {
-                                glideCameraTo(pulse.worldX, pulse.worldY, 1.15f)
-                                latestFreshInk = null
-                            }
-                            .testTag("guest_fresh_ink_jump_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(OchreGold)
-                            )
-                            Text(
-                                text = stringResource(R.string.fresh_ink_jump, pulse.authorName),
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = LimestonePaperLight
-                            )
-                        }
-                    }
                 }
             }
         }

@@ -1,7 +1,7 @@
 import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=40";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
 import { StudioSoundEngine } from "./studio-audio.js?v=40";
-import { PresenceNibOverlay } from "./presence.js?v=1";
+import { PresenceNibOverlay } from "./presence.js?v=2";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
@@ -156,6 +156,7 @@ function loadLocalStore() {
     liveWallStream: rawPerf.liveWallStream !== false,
     liveAdmiresStream: rawPerf.liveAdmiresStream !== false,
     animationsEnabled: rawPerf.animationsEnabled !== false,
+    floatingNibsEnabled: rawPerf.floatingNibsEnabled !== false,
     richSurfaceGrain: rawPerf.richSurfaceGrain !== false,
     frontierSpawnEveryVisit: Boolean(rawPerf.frontierSpawnEveryVisit),
     studioSoundEnabled: Boolean(rawPerf.studioSoundEnabled),
@@ -344,8 +345,6 @@ const state = {
   knownCloudIds: null,
   knownStudioIds: null,
   freshPulses: [],
-  latestFreshInk: null,
-  freshInkTimer: null,
   freshPulseRaf: null,
   presenceRaf: null,
   presenceLastTickMs: 0,
@@ -564,7 +563,13 @@ function ingestStudioStrokeDelta(studioId, { addedOrModified = [], removedIds = 
   state.studioWatermarkMs = computeWatermarkMs(nextList, state.studioWatermarkMs);
   saveStudioCache(studioId, nextList, state.studioWatermarkMs);
   const studioIds = new Set(nextList.map((s) => s.id));
-  if (prevStudioKnown === null || isBootstrap || !perfSettings().animationsEnabled || !perfSettings().liveWallStream) {
+  if (
+    prevStudioKnown === null ||
+    isBootstrap ||
+    !perfSettings().animationsEnabled ||
+    !perfSettings().liveWallStream ||
+    perfSettings().floatingNibsEnabled === false
+  ) {
     state.knownStudioIds = studioIds;
   } else {
     const myId = state.user ? state.user.uid : localStore.deviceId;
@@ -739,6 +744,7 @@ function applyPerformanceSettings(next) {
     liveWallStream: Boolean(next.liveWallStream),
     liveAdmiresStream: Boolean(next.liveAdmiresStream),
     animationsEnabled: Boolean(next.animationsEnabled),
+    floatingNibsEnabled: next.floatingNibsEnabled !== false,
     richSurfaceGrain: Boolean(next.richSurfaceGrain),
     frontierSpawnEveryVisit: Boolean(next.frontierSpawnEveryVisit),
     studioSoundEnabled: nextSound,
@@ -753,8 +759,8 @@ function applyPerformanceSettings(next) {
   document.body.classList.toggle("no-animations", !localStore.perfSettings.animationsEnabled);
   if (!localStore.perfSettings.animationsEnabled || !localStore.perfSettings.liveWallStream) {
     state.freshPulses = [];
-    state.latestFreshInk = null;
-    if (state.freshInkTimer) { clearTimeout(state.freshInkTimer); state.freshInkTimer = null; }
+    clearPresenceOverlay();
+  } else if (!localStore.perfSettings.floatingNibsEnabled) {
     clearPresenceOverlay();
   }
   if (!localStore.perfSettings.animationsEnabled) {
@@ -1242,7 +1248,7 @@ const HUD_EDGE_EXIT_PAD = 72;
 
 const hudFade = (() => {
   const zones = [
-    { el: elHudTop, childSelector: ".hud-group, .server-quota-bar:not(.hidden), .local-only-bar:not(.hidden), .banner:not(.hidden), .fresh-ink-pill:not(.hidden)", rects: [], hidden: false },
+    { el: elHudTop, childSelector: ".hud-group, .server-quota-bar:not(.hidden), .local-only-bar:not(.hidden), .banner:not(.hidden)", rects: [], hidden: false },
     { el: elHudRight, childSelector: null, rects: [], hidden: false },
     { el: elHudBottom, childSelector: ".nav-tip-card:not(.hidden), .inspector-card:not(.hidden), .pigment-drawer:not(.hidden), .atelier-dock:not(.hidden), .gazer-bar:not(.hidden)", rects: [], hidden: false },
     { el: minimapCard, childSelector: null, rects: [], hidden: false }
@@ -1411,7 +1417,6 @@ const elServerQuotaBar = document.getElementById("server-quota-bar");
 const elDismissServerQuotaBtn = document.getElementById("btn-dismiss-server-quota");
 const elBanner = document.getElementById("status-banner");
 const elUnlockBanner = document.getElementById("unlock-banner");
-const elFreshInkPill = document.getElementById("fresh-ink-pill");
 const elZoomReadout = document.getElementById("zoom-readout");
 const elMinimapToggle = document.getElementById("btn-minimap-toggle");
 const elGridToggle = document.getElementById("btn-grid-toggle");
@@ -2564,7 +2569,7 @@ function clearPresenceOverlay() {
 }
 
 function renderPresenceOverlay(nowMs = Date.now()) {
-  if (!perfSettings().animationsEnabled || !perfSettings().liveWallStream) {
+  if (!perfSettings().animationsEnabled || !perfSettings().liveWallStream || perfSettings().floatingNibsEnabled === false) {
     if (presenceOverlay.hasActiveNibs() || presenceOverlay.hasDrawnAnything) {
       presenceOverlay.clear(presenceCtx, viewW, viewH, presenceEdgeLayer);
     }
@@ -2583,7 +2588,7 @@ function renderPresenceOverlay(nowMs = Date.now()) {
 
 function ensurePresenceLoop() {
   if (state.presenceRaf != null) return;
-  if (!perfSettings().animationsEnabled || !perfSettings().liveWallStream) return;
+  if (!perfSettings().animationsEnabled || !perfSettings().liveWallStream || perfSettings().floatingNibsEnabled === false) return;
   const tick = () => {
     const now = Date.now();
     const highFps = presenceOverlay.needsHighFps(now);
@@ -2737,14 +2742,8 @@ function ingestCloudStrokeDelta({ addedOrModified = [], removedIds = [], isBoots
       createdAtMs: now
     }));
     state.freshPulses = [...state.freshPulses.filter((p) => now - p.createdAtMs < 12000), ...added].slice(-12);
-    state.latestFreshInk = added[added.length - 1];
-    if (state.freshInkTimer) clearTimeout(state.freshInkTimer);
-    state.freshInkTimer = setTimeout(() => {
-      state.latestFreshInk = null;
-      renderHUD();
-    }, 14000);
     ensureFreshPulseLoop();
-    if (presenceOverlay.ingestStrokes(newlyArrived, now, sanitizeCustomArtistName)) {
+    if (perfSettings().floatingNibsEnabled !== false && presenceOverlay.ingestStrokes(newlyArrived, now, sanitizeCustomArtistName)) {
       ensurePresenceLoop();
     }
   }
@@ -4493,14 +4492,6 @@ function renderHUD() {
     elBanner.classList.add("hidden");
   }
 
-  // Live "Fresh Ink" jump pill
-  if (state.latestFreshInk && perfSettings().animationsEnabled && perfSettings().liveWallStream) {
-    elFreshInkPill.classList.remove("hidden");
-    elFreshInkPill.innerHTML = `<span class="fresh-ink-dot"></span><span>Fresh ink · ${escapeHtml(state.latestFreshInk.authorName)} →</span>`;
-  } else {
-    elFreshInkPill.classList.add("hidden");
-  }
-
   // First-time navigation tip (Draw vs. Pan / Wall Gazer)
   const shouldShowTip =
     state.showNavTip &&
@@ -5925,10 +5916,20 @@ function renderModal(options = {}) {
         <div class="perf-row">
           <div class="perf-row-text">
             <div class="perf-row-label">Animations &amp; Effects</div>
-            <div class="perf-row-sub">Smooth camera glides, Fresh Ink minimap ripples, and HUD fade while sketching.</div>
+            <div class="perf-row-sub">Smooth camera glides, minimap ripples, and HUD fade while sketching.</div>
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="toggle-animations" aria-label="Animations and Effects" ${perf.animationsEnabled ? "checked" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="perf-row">
+          <div class="perf-row-text">
+            <div class="perf-row-label">Floating Nibs</div>
+            <div class="perf-row-sub">Show animated nibs and quiet edge hints when other artists draw nearby.</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-floating-nibs" aria-label="Floating Nibs" ${perf.floatingNibsEnabled !== false ? "checked" : ""} />
             <span class="toggle-slider"></span>
           </label>
         </div>
@@ -6908,6 +6909,10 @@ function renderModal(options = {}) {
     const animToggle = document.getElementById("toggle-animations");
     if (animToggle) {
       animToggle.onchange = (e) => applyPerformanceSettings({ ...perfSettings(), animationsEnabled: Boolean(e.target.checked) });
+    }
+    const nibsToggle = document.getElementById("toggle-floating-nibs");
+    if (nibsToggle) {
+      nibsToggle.onchange = (e) => applyPerformanceSettings({ ...perfSettings(), floatingNibsEnabled: Boolean(e.target.checked) });
     }
     const grainToggle = document.getElementById("toggle-rich-grain");
     if (grainToggle) {
@@ -8196,14 +8201,6 @@ document.getElementById("btn-zoom-in").onclick = () => queueSmoothWheelZoom(1.35
 document.getElementById("btn-zoom-out").onclick = () => queueSmoothWheelZoom(0.74, 0, 0);
 elZoomReadout.onclick = () => {
   glideCameraTo(state.camera.centerX, state.camera.centerY, 1);
-};
-elFreshInkPill.onclick = () => {
-  const pulse = state.latestFreshInk;
-  state.latestFreshInk = null;
-  if (pulse) {
-    glideCameraTo(pulse.worldX, pulse.worldY, 1.15);
-  }
-  renderHUD();
 };
 function gridStyleSvg(styleId) {
   if (styleId === "dots") {
