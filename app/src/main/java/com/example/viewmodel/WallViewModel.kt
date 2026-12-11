@@ -1587,8 +1587,52 @@ class WallViewModel(
         jumpToWorldPoint(centerX, centerY, targetZoom, animate = true)
     }
 
+    fun flingCamera(vxScreenPxPerSec: Float, vyScreenPxPerSec: Float) {
+        if (!_uiState.value.performanceSettings.animationsEnabled) return
+        val speed = kotlin.math.hypot(vxScreenPxPerSec.toDouble(), vyScreenPxPerSec.toDouble()).toFloat()
+        if (speed < 90f) return
+        hasUserMovedCamera = true
+        cancelCameraGlide()
+        val cap = 4800f
+        val scale = if (speed > cap) cap / speed else 1f
+        var vx = vxScreenPxPerSec * scale
+        var vy = vyScreenPxPerSec * scale
+
+        cameraGlideJob = viewModelScope.launch {
+            var prevNs = System.nanoTime()
+            while (true) {
+                delay(16L)
+                val nowNs = System.nanoTime()
+                val dt = ((nowNs - prevNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                prevNs = nowNs
+
+                val dxScreen = vx * dt
+                val dyScreen = vy * dt
+                _uiState.update { state ->
+                    val zoom = state.camera.zoom
+                    val nextX = (state.camera.centerX - dxScreen / zoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+                    val nextY = (state.camera.centerY - dyScreen / zoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+                    state.copy(camera = state.camera.copy(centerX = nextX, centerY = nextY))
+                }
+
+                val decay = kotlin.math.exp((-dt * 6.5f).toDouble()).toFloat()
+                vx *= decay
+                vy *= decay
+                if (kotlin.math.hypot(vx.toDouble(), vy.toDouble()) < 14.0) break
+            }
+            cameraGlideJob = null
+            scheduleViewportAndPreferenceSync()
+        }
+    }
+
     fun stepZoom(multiplier: Float) {
-        zoomCameraAroundPoint(multiplier, 0f, 0f)
+        val cam = _uiState.value.camera
+        val targetZoom = (cam.zoom * multiplier).coerceIn(MIN_ZOOM, MAX_ZOOM)
+        if (_uiState.value.performanceSettings.animationsEnabled) {
+            jumpToWorldPoint(cam.centerX, cam.centerY, targetZoom, animate = true)
+        } else {
+            zoomCameraAroundPoint(multiplier, 0f, 0f)
+        }
     }
 
     fun resetZoomTo100() {
@@ -1637,7 +1681,7 @@ class WallViewModel(
         }
 
         cameraGlideJob = viewModelScope.launch {
-            val durationMs = 360L
+            val durationMs = if (delta < 2.0) 220L else 360L
             val startTime = System.currentTimeMillis()
             while (true) {
                 val elapsed = System.currentTimeMillis() - startTime

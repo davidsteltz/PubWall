@@ -58,6 +58,29 @@ object TactileStrokeRenderer {
     private const val HALF_SQRT3 = 0.8660254f
     private const val INV_SQRT3 = 0.57735027f
 
+    private val sectorDashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+    private val stencilCutoutDashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
+    private val stencilCardDashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+
+    private class RenderScratch {
+        val screenPts = ArrayList<Offset>(256)
+        val spraySamples = ArrayList<Offset>(224)
+        val basePath = Path()
+        val auxPath = Path()
+        val stencilPath = Path()
+        val stencilCardPath = Path()
+        var gradWidth: Float = -1f
+        var gradHeight: Float = -1f
+        var gradTone: StudioSurfaceTone? = null
+        var gradBrush: Brush? = null
+    }
+
+    private val threadScratch = object : ThreadLocal<RenderScratch>() {
+        override fun initialValue(): RenderScratch = RenderScratch()
+    }
+
+    private fun scratch(): RenderScratch = threadScratch.get() ?: RenderScratch().also { threadScratch.set(it) }
+
     private data class SurfacePalette(
         val center: Color,
         val edge: Color,
@@ -113,14 +136,28 @@ object TactileStrokeRenderer {
             )
         }
 
-        // Tactile sunlit studio wall radial gradient
-        drawRect(
-            brush = Brush.radialGradient(
+        // Tactile sunlit studio wall radial gradient (cached by viewport dimensions + tone)
+        val sc = scratch()
+        val surfaceBrush = if (
+            sc.gradBrush != null &&
+            sc.gradWidth == size.width &&
+            sc.gradHeight == size.height &&
+            sc.gradTone == surfaceTone
+        ) {
+            sc.gradBrush!!
+        } else {
+            Brush.radialGradient(
                 colors = listOf(centerColor, edgeColor),
                 center = Offset(size.width * 0.5f, size.height * 0.35f),
                 radius = max(size.width, size.height) * 0.9f
-            )
-        )
+            ).also {
+                sc.gradWidth = size.width
+                sc.gradHeight = size.height
+                sc.gradTone = surfaceTone
+                sc.gradBrush = it
+            }
+        }
+        drawRect(brush = surfaceBrush)
 
         val zoom = camera.zoom
         val halfW = size.width * 0.5f
@@ -175,7 +212,7 @@ object TactileStrokeRenderer {
                         start = Offset(sx, 0f),
                         end = Offset(sx, size.height),
                         strokeWidth = 1.5f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                        pathEffect = sectorDashEffect
                     )
                     sxWorld += WALL_SECTOR_SIZE
                 }
@@ -187,7 +224,7 @@ object TactileStrokeRenderer {
                         start = Offset(0f, sy),
                         end = Offset(size.width, sy),
                         strokeWidth = 1.5f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                        pathEffect = sectorDashEffect
                     )
                     syWorld += WALL_SECTOR_SIZE
                 }
@@ -350,7 +387,10 @@ object TactileStrokeRenderer {
         }
         val minStepSq = minStepPx * minStepPx
 
-        val screenPts = ArrayList<Offset>(count)
+        val sc = scratch()
+        val screenPts = sc.screenPts
+        screenPts.clear()
+        screenPts.ensureCapacity(count)
         var lastAddedX = Float.NaN
         var lastAddedY = Float.NaN
         for (i in 0 until count) {
@@ -383,12 +423,13 @@ object TactileStrokeRenderer {
                 seed = stroke.seed,
                 zoom = zoom,
                 blendMode = stroke.strokeBlendMode,
-                richDetail = richSurfaceGrain && zoom >= 0.32f
+                richDetail = richSurfaceGrain && zoom >= 0.32f,
+                scratch = sc
             )
         }
         val stencil = stroke.stencil
         if (stencil != null) {
-            val clip = buildStencilScreenPath(stencil, camera, halfW, halfH)
+            val clip = buildStencilScreenPath(stencil, camera, halfW, halfH, sc.stencilPath)
             clipPath(
                 path = clip,
                 clipOp = if (stencil.invert) ClipOp.Difference else ClipOp.Intersect
@@ -417,7 +458,10 @@ object TactileStrokeRenderer {
         val halfH = size.height * 0.5f
         val zoom = camera.zoom
 
-        val screenPts = ArrayList<Offset>(worldPoints.size + 1)
+        val sc = scratch()
+        val screenPts = sc.screenPts
+        screenPts.clear()
+        screenPts.ensureCapacity(worldPoints.size + 1)
         for (p in worldPoints) {
             screenPts.add(
                 Offset(
@@ -441,11 +485,12 @@ object TactileStrokeRenderer {
                 seed = seed,
                 zoom = zoom,
                 blendMode = blendMode,
-                richDetail = richSurfaceGrain
+                richDetail = richSurfaceGrain,
+                scratch = sc
             )
         }
         if (stencil != null) {
-            val clip = buildStencilScreenPath(stencil, camera, halfW, halfH)
+            val clip = buildStencilScreenPath(stencil, camera, halfW, halfH, sc.stencilPath)
             clipPath(
                 path = clip,
                 clipOp = if (stencil.invert) ClipOp.Difference else ClipOp.Intersect
@@ -498,7 +543,8 @@ object TactileStrokeRenderer {
         stencil: StencilMask,
         camera: CameraState,
         halfW: Float,
-        halfH: Float
+        halfH: Float,
+        outPath: Path = Path()
     ): Path {
         val zoom = camera.zoom
         val scx = (stencil.cx.toFloat() - camera.centerX) * zoom + halfW
@@ -511,7 +557,8 @@ object TactileStrokeRenderer {
             scx + lx * cosR - ly * sinR,
             scy + lx * sinR + ly * cosR
         )
-        val path = Path()
+        outPath.rewind()
+        val path = outPath
         when (stencil.stencilShape) {
             StencilShape.CIRCLE -> {
                 val segs = 48
@@ -586,10 +633,11 @@ object TactileStrokeRenderer {
         stencil: StencilMask,
         camera: CameraState
     ) {
+        val sc = scratch()
         val halfW = size.width * 0.5f
         val halfH = size.height * 0.5f
         val handles = computeStencilScreenHandles(stencil, camera, halfW, halfH)
-        val cutoutPath = buildStencilScreenPath(stencil, camera, halfW, halfH)
+        val cutoutPath = buildStencilScreenPath(stencil, camera, halfW, halfH, sc.stencilPath)
 
         val rad = Math.toRadians(stencil.rotation)
         val cosR = cos(rad).toFloat()
@@ -600,7 +648,8 @@ object TactileStrokeRenderer {
             handles.center.y + lx * sinR + ly * cosR
         )
 
-        val cardPath = Path().apply {
+        val cardPath = sc.stencilCardPath.apply {
+            rewind()
             val c0 = localToScreen(-ch, -ch)
             val c1 = localToScreen(ch, -ch)
             val c2 = localToScreen(ch, ch)
@@ -628,7 +677,7 @@ object TactileStrokeRenderer {
                 color = TerracottaPrimary.copy(alpha = 0.88f),
                 style = Stroke(
                     width = 2.0f,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
+                    pathEffect = stencilCutoutDashEffect
                 )
             )
         } else {
@@ -638,7 +687,7 @@ object TactileStrokeRenderer {
                 color = EspressoInk.copy(alpha = 0.22f),
                 style = Stroke(
                     width = 1.2f,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                    pathEffect = stencilCardDashEffect
                 )
             )
             drawPath(path = cutoutPath, color = craftTint.copy(alpha = 0.62f))
@@ -695,9 +744,10 @@ object TactileStrokeRenderer {
         seed: Long,
         zoom: Float,
         blendMode: StrokeBlendMode = StrokeBlendMode.NORMAL,
-        richDetail: Boolean = true
+        richDetail: Boolean = true,
+        scratch: RenderScratch = scratch()
     ) {
-        val basePath = buildSmoothPath(points, 0f, 0f)
+        val basePath = buildSmoothPath(points, 0f, 0f, scratch.basePath)
         val phase = ((seed and 0xFFL).toFloat() / 255f) * 14f
         val bm: BlendMode = blendMode.composeBlendMode
 
@@ -706,7 +756,7 @@ object TactileStrokeRenderer {
                 val bevel = max(1.1f, screenWidth * 0.34f)
                 // Sunlit carved highlight lip
                 if (richDetail) {
-                    val highlightPath = buildSmoothPath(points, bevel, bevel)
+                    val highlightPath = buildSmoothPath(points, bevel, bevel, scratch.auxPath)
                     drawPath(
                         path = highlightPath,
                         color = Color(0xFFFFFDF8).copy(alpha = 0.78f * opacity),
@@ -731,7 +781,7 @@ object TactileStrokeRenderer {
                 )
                 // Micro-chatter scratched grain score line
                 if (richDetail) {
-                    val jitterPath = buildJitteredScratchPath(points, seed, screenWidth * 0.28f)
+                    val jitterPath = buildJitteredScratchPath(points, seed, screenWidth * 0.28f, scratch.auxPath)
                     drawPath(
                         path = jitterPath,
                         color = color.copy(alpha = 0.92f * opacity),
@@ -774,7 +824,7 @@ object TactileStrokeRenderer {
                         floatArrayOf(max(3f, 6.0f * zoom), max(1.0f, 1.8f * zoom))
                     )
                     for (idx in offsets.indices) {
-                        val strand = buildSmoothPath(points, offsets[idx].x, offsets[idx].y)
+                        val strand = buildSmoothPath(points, offsets[idx].x, offsets[idx].y, scratch.auxPath)
                         drawPath(
                             path = strand,
                             color = color.copy(alpha = (0.36f + idx * 0.1f) * opacity),
@@ -821,7 +871,7 @@ object TactileStrokeRenderer {
                 )
                 if (richDetail) {
                     // Second offset textured fiber
-                    val fiber = buildSmoothPath(points, screenWidth * 0.2f, -screenWidth * 0.15f)
+                    val fiber = buildSmoothPath(points, screenWidth * 0.2f, -screenWidth * 0.15f, scratch.auxPath)
                     drawPath(
                         path = fiber,
                         color = color.copy(alpha = 0.56f * opacity),
@@ -886,7 +936,7 @@ object TactileStrokeRenderer {
                         )
                     }
                     // Delicate dry-brush outer bristle streak
-                    val bristle = buildSmoothPath(points, screenWidth * 0.28f, screenWidth * 0.2f)
+                    val bristle = buildSmoothPath(points, screenWidth * 0.28f, screenWidth * 0.2f, scratch.auxPath)
                     drawPath(
                         path = bristle,
                         color = color.copy(alpha = 0.32f * opacity),
@@ -928,7 +978,7 @@ object TactileStrokeRenderer {
                 )
                 if (richDetail) {
                     // Tactile impasto highlight ridge along upper left lip
-                    val ridge = buildSmoothPath(points, -screenWidth * 0.18f, -screenWidth * 0.18f)
+                    val ridge = buildSmoothPath(points, -screenWidth * 0.18f, -screenWidth * 0.18f, scratch.auxPath)
                     drawPath(
                         path = ridge,
                         color = Color.White.copy(alpha = 0.24f * opacity),
@@ -940,7 +990,7 @@ object TactileStrokeRenderer {
                         blendMode = bm
                     )
                     // Subtle paint bristle groove
-                    val groove = buildSmoothPath(points, screenWidth * 0.16f, screenWidth * 0.14f)
+                    val groove = buildSmoothPath(points, screenWidth * 0.16f, screenWidth * 0.14f, scratch.auxPath)
                     drawPath(
                         path = groove,
                         color = Color.Black.copy(alpha = 0.12f * opacity),
@@ -1024,7 +1074,8 @@ object TactileStrokeRenderer {
         val radius = max(3f, screenWidth * 0.55f)
         val stepPx = max(3.0f, radius * 0.42f)
         val maxSamples = if (richDetail) 220 else 95
-        val samples = ArrayList<Offset>(min(maxSamples, points.size * 2))
+        val samples = scratch().spraySamples
+        samples.clear()
         samples.add(points.first())
         var accum = 0f
         for (i in 1 until points.size) {
@@ -1127,44 +1178,45 @@ object TactileStrokeRenderer {
         }
     }
 
-    private fun buildSmoothPath(points: List<Offset>, dx: Float, dy: Float): Path {
-        val path = Path()
-        if (points.isEmpty()) return path
+    private fun buildSmoothPath(points: List<Offset>, dx: Float, dy: Float, target: Path = Path()): Path {
+        target.rewind()
+        if (points.isEmpty()) return target
         val first = points.first()
-        path.moveTo(first.x + dx, first.y + dy)
+        target.moveTo(first.x + dx, first.y + dy)
         if (points.size == 2) {
-            path.lineTo(points[1].x + dx, points[1].y + dy)
-            return path
+            target.lineTo(points[1].x + dx, points[1].y + dy)
+            return target
         }
         for (i in 1 until points.lastIndex) {
             val curr = points[i]
             val next = points[i + 1]
             val midX = (curr.x + next.x) * 0.5f + dx
             val midY = (curr.y + next.y) * 0.5f + dy
-            path.quadraticTo(curr.x + dx, curr.y + dy, midX, midY)
+            target.quadraticTo(curr.x + dx, curr.y + dy, midX, midY)
         }
         val last = points.last()
-        path.lineTo(last.x + dx, last.y + dy)
-        return path
+        target.lineTo(last.x + dx, last.y + dy)
+        return target
     }
 
     private fun buildJitteredScratchPath(
         points: List<Offset>,
         seed: Long,
-        jitterAmplitude: Float
+        jitterAmplitude: Float,
+        target: Path = Path()
     ): Path {
-        val path = Path()
-        if (points.isEmpty()) return path
+        target.rewind()
+        if (points.isEmpty()) return target
         var h = seed xor 0x3C6EF372L
-        path.moveTo(points.first().x, points.first().y)
+        target.moveTo(points.first().x, points.first().y)
         for (i in 1 until points.size) {
             h = nextHash(h)
             val jx = (((h and 0xFFL) / 255f) - 0.5f) * 2f * jitterAmplitude
             h = nextHash(h)
             val jy = (((h and 0xFFL) / 255f) - 0.5f) * 2f * jitterAmplitude
-            path.lineTo(points[i].x + jx, points[i].y + jy)
+            target.lineTo(points[i].x + jx, points[i].y + jy)
         }
-        return path
+        return target
     }
 
     private fun nextHash(x: Long): Long {

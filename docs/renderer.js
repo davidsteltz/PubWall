@@ -484,6 +484,8 @@ export function studioSurfaceToneById(raw) {
 const HALF_SQRT3 = 0.86602540378;
 const INV_SQRT3 = 0.57735026919;
 
+const surfaceGradientCache = new WeakMap();
+
 export function drawInfiniteWallSurface(
   ctx,
   w,
@@ -496,10 +498,16 @@ export function drawInfiniteWallSurface(
 ) {
   const tone = studioSurfaceToneById(surfaceTone);
   if (richSurfaceGrain && w > 0 && h > 0) {
-    const grad = ctx.createRadialGradient(w * 0.5, h * 0.35, 10, w * 0.5, h * 0.5, Math.max(w, h) * 0.85);
-    grad.addColorStop(0, tone.gradCenter);
-    grad.addColorStop(1, tone.gradEdge);
-    ctx.fillStyle = grad;
+    let cached = surfaceGradientCache.get(ctx);
+    const key = `${w}|${h}|${tone.id}`;
+    if (!cached || cached.key !== key) {
+      const grad = ctx.createRadialGradient(w * 0.5, h * 0.35, 10, w * 0.5, h * 0.5, Math.max(w, h) * 0.85);
+      grad.addColorStop(0, tone.gradCenter);
+      grad.addColorStop(1, tone.gradEdge);
+      cached = { key, grad };
+      surfaceGradientCache.set(ctx, cached);
+    }
+    ctx.fillStyle = cached.grad;
   } else {
     ctx.fillStyle = tone.bgHex;
   }
@@ -1428,39 +1436,36 @@ export function findStrokesInRect(strokes, minX, minY, maxX, maxY, spatialIndex 
 }
 
 export function computeMinimapFitBounds(strokes, camera, viewW, viewH) {
+  const cx = camera.centerX;
+  const cy = camera.centerY;
   const halfVw = (viewW * 0.5) / Math.max(0.05, camera.zoom);
   const halfVh = (viewH * 0.5) / Math.max(0.05, camera.zoom);
-  let minX = Math.min(0, camera.centerX - halfVw);
-  let maxX = Math.max(0, camera.centerX + halfVw);
-  let minY = Math.min(0, camera.centerY - halfVh);
-  let maxY = Math.max(0, camera.centerY + halfVh);
+
+  // Always keep the minimap centered on the current viewport while expanding enough to show all strokes
+  let maxDistX = Math.max(halfVw, Math.abs(cx));
+  let maxDistY = Math.max(halfVh, Math.abs(cy));
 
   for (const s of strokes) {
-    if (s.minX < minX) minX = s.minX;
-    if (s.maxX > maxX) maxX = s.maxX;
-    if (s.minY < minY) minY = s.minY;
-    if (s.maxY > maxY) maxY = s.maxY;
+    const dx1 = Math.abs(s.minX - cx);
+    const dx2 = Math.abs(s.maxX - cx);
+    const dy1 = Math.abs(s.minY - cy);
+    const dy2 = Math.abs(s.maxY - cy);
+    if (dx1 > maxDistX) maxDistX = dx1;
+    if (dx2 > maxDistX) maxDistX = dx2;
+    if (dy1 > maxDistY) maxDistY = dy1;
+    if (dy2 > maxDistY) maxDistY = dy2;
   }
 
-  const padX = (maxX - minX) * 0.12 + 240;
-  const padY = (maxY - minY) * 0.12 + 240;
-  minX -= padX;
-  maxX += padX;
-  minY -= padY;
-  maxY += padY;
-
-  const centerX = (minX + maxX) * 0.5;
-  const centerY = (minY + maxY) * 0.5;
-  const halfW = Math.max((maxX - minX) * 0.5, 1300);
-  const halfH = Math.max((maxY - minY) * 0.5, 900);
+  const halfW = Math.max(maxDistX * 1.12 + 240, 1300);
+  const halfH = Math.max(maxDistY * 1.12 + 240, 900);
 
   return {
-    minX: centerX - halfW,
-    maxX: centerX + halfW,
-    minY: centerY - halfH,
-    maxY: centerY + halfH,
-    centerX,
-    centerY,
+    minX: cx - halfW,
+    maxX: cx + halfW,
+    minY: cy - halfH,
+    maxY: cy + halfH,
+    centerX: cx,
+    centerY: cy,
     halfW,
     halfH
   };

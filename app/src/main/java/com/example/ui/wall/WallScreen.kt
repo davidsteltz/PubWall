@@ -662,6 +662,8 @@ fun WallScreen(
             },
             onStrokeSoundEnd = { soundEngine.endStroke() },
             onPanDelta = { dx, dy -> viewModel.panCameraByScreenDelta(dx, dy) },
+            onPanFling = { vx, vy -> viewModel.flingCamera(vx, vy) },
+            onCancelCameraMotion = { viewModel.cancelCameraGlide() },
             onZoomGesture = { factor, fx, fy -> viewModel.zoomCameraAroundPoint(factor, fx, fy) },
             onZoomToWorldRect = { minX, minY, maxX, maxY, vw, vh ->
                 viewModel.zoomToWorldRect(minX, minY, maxX, maxY, vw, vh)

@@ -17,16 +17,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntSize
@@ -53,6 +58,53 @@ import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+
+private class StaticWallSnapshotCache {
+    var bitmap: ImageBitmap? = null
+    val drawScope = CanvasDrawScope()
+    var valid: Boolean = false
+    var width: Int = 0
+    var height: Int = 0
+    var centerX: Float = Float.NaN
+    var centerY: Float = Float.NaN
+    var zoom: Float = Float.NaN
+    var strokesRef: List<WallStroke>? = null
+    var richSurfaceGrain: Boolean = true
+    var gridStyle: WallGridStyle = WallGridStyle.SQUARE
+    var surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE
+    var highlightIds: Set<String> = emptySet()
+
+    fun matches(
+        w: Int,
+        h: Int,
+        camera: CameraState,
+        strokes: List<WallStroke>,
+        richGrain: Boolean,
+        grid: WallGridStyle,
+        tone: StudioSurfaceTone,
+        highlights: Set<String>
+    ): Boolean = valid &&
+        bitmap != null &&
+        width == w &&
+        height == h &&
+        centerX == camera.centerX &&
+        centerY == camera.centerY &&
+        zoom == camera.zoom &&
+        strokesRef === strokes &&
+        richSurfaceGrain == richGrain &&
+        gridStyle == grid &&
+        surfaceTone == tone &&
+        highlightIds == highlights
+
+    fun ensureBitmap(w: Int, h: Int): ImageBitmap {
+        val current = bitmap
+        if (current != null && current.width == w && current.height == h) return current
+        val next = ImageBitmap(w, h)
+        bitmap = next
+        valid = false
+        return next
+    }
+}
 
 @Composable
 fun InfiniteWallCanvas(
@@ -88,7 +140,9 @@ fun InfiniteWallCanvas(
     onUpdateStencil: ((StencilMask) -> Unit)? = null,
     onStrokeSoundBegin: ((screenX: Float, screenY: Float, viewportWidth: Float) -> Unit)? = null,
     onStrokeSoundMove: ((screenX: Float, screenY: Float, viewportWidth: Float) -> Unit)? = null,
-    onStrokeSoundEnd: (() -> Unit)? = null
+    onStrokeSoundEnd: (() -> Unit)? = null,
+    onPanFling: ((vxScreenPxPerSec: Float, vyScreenPxPerSec: Float) -> Unit)? = null,
+    onCancelCameraMotion: (() -> Unit)? = null
 ) {
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var zoomBoxStart by remember { mutableStateOf<Offset?>(null) }
@@ -97,6 +151,15 @@ fun InfiniteWallCanvas(
     var selectBoxCurrent by remember { mutableStateOf<Offset?>(null) }
     var sprayHoldWorldPos by remember { mutableStateOf<StrokePoint?>(null) }
     val resolvedSpatialIndex = spatialIndex ?: remember(strokes) { SpatialStrokeIndex.build(strokes) }
+    val staticCache = remember { StaticWallSnapshotCache() }
+    val scratchHaloPath = remember { Path() }
+    val dashEffect10 = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f) }
+    val dashEffect12 = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f) }
+
+    val needsOffscreenBlend = remember(strokes, strokeBlendMode, draftPoints.isNotEmpty()) {
+        (draftPoints.isNotEmpty() && strokeBlendMode != StrokeBlendMode.NORMAL) ||
+            strokes.any { it.strokeBlendMode != StrokeBlendMode.NORMAL }
+    }
 
     val latestCamera by rememberUpdatedState(camera)
     val latestMode by rememberUpdatedState(interactionMode)
@@ -111,6 +174,8 @@ fun InfiniteWallCanvas(
     val latestOnStrokeSoundBegin by rememberUpdatedState(onStrokeSoundBegin)
     val latestOnStrokeSoundMove by rememberUpdatedState(onStrokeSoundMove)
     val latestOnStrokeSoundEnd by rememberUpdatedState(onStrokeSoundEnd)
+    val latestOnPanFling by rememberUpdatedState(onPanFling)
+    val latestOnCancelCameraMotion by rememberUpdatedState(onCancelCameraMotion)
 
     // Hold-and-spray dwell accumulation: holding a spray can steadily builds up aerosol paint density
     LaunchedEffect(sprayHoldWorldPos != null && selectedTool.isSprayTool) {
@@ -139,7 +204,13 @@ fun InfiniteWallCanvas(
     Canvas(
         modifier = modifier
             .fillMaxSize()
-            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .graphicsLayer(
+                compositingStrategy = if (needsOffscreenBlend) {
+                    CompositingStrategy.Offscreen
+                } else {
+                    CompositingStrategy.Auto
+                }
+            )
             .testTag("infinite_wall_canvas")
             .onSizeChanged { newSize ->
                 canvasSize = newSize
@@ -154,6 +225,7 @@ fun InfiniteWallCanvas(
                             val change = event.changes.firstOrNull() ?: continue
                             val scrollY = change.scrollDelta.y
                             if (scrollY != 0f) {
+                                latestOnCancelCameraMotion?.invoke()
                                 val factor = if (scrollY < 0f) 1.15f else 0.87f
                                 val focalX = change.position.x - latestSize.width * 0.5f
                                 val focalY = change.position.y - latestSize.height * 0.5f
@@ -168,11 +240,16 @@ fun InfiniteWallCanvas(
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    latestOnCancelCameraMotion?.invoke()
                     val modeAtStart = latestMode
                     var inMultiTouch = false
                     var strokeStarted = false
                     var lastSinglePos = firstDown.position
                     var totalSingleDrag = 0f
+                    val panVelocityTracker = VelocityTracker()
+                    if (modeAtStart == InteractionMode.PAN) {
+                        panVelocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
+                    }
 
                     // Check direct-manipulation stencil handles before starting draw/pan
                     // 0 = none, 1 = move, 2 = rotate, 3 = resize
@@ -274,6 +351,11 @@ fun InfiniteWallCanvas(
                                     InteractionMode.PAN -> {
                                         if (latestAllowInspectInPan && totalSingleDrag < 14f) {
                                             latestOnInspectTap?.invoke(screenToWorld(firstDown.position))
+                                        } else if (totalSingleDrag >= 14f) {
+                                            val vel = panVelocityTracker.calculateVelocity()
+                                            if (hypot(vel.x.toDouble(), vel.y.toDouble()) >= 90.0) {
+                                                latestOnPanFling?.invoke(vel.x, vel.y)
+                                            }
                                         }
                                     }
                                     InteractionMode.SELECT -> {
@@ -382,6 +464,7 @@ fun InfiniteWallCanvas(
                                         val dx = pos.x - lastSinglePos.x
                                         val dy = pos.y - lastSinglePos.y
                                         if (dx != 0f || dy != 0f) {
+                                            panVelocityTracker.addPosition(active.uptimeMillis, pos)
                                             totalSingleDrag += hypot(dx.toDouble(), dy.toDouble()).toFloat()
                                             onPanDelta(dx, dy)
                                             active.consume()
@@ -408,28 +491,13 @@ fun InfiniteWallCanvas(
                 }
             }
     ) {
-        // 1. Infinite tactile studio wall surface & architectural sector grid
-        drawInfiniteWallSurface(
-            camera = camera,
-            richSurfaceGrain = richSurfaceGrain,
-            gridStyle = gridStyle,
-            surfaceTone = surfaceTone
-        )
-
-        // Query only strokes belonging to visible spatial sectors for O(visible) scaling
         val halfW = size.width * 0.5f
         val halfH = size.height * 0.5f
-        val worldPad = 140f / camera.zoom.coerceAtLeast(0.15f)
-        val visibleStrokes = resolvedSpatialIndex.queryVisible(
-            worldLeft = camera.centerX - halfW / camera.zoom - worldPad,
-            worldTop = camera.centerY - halfH / camera.zoom - worldPad,
-            worldRight = camera.centerX + halfW / camera.zoom + worldPad,
-            worldBottom = camera.centerY + halfH / camera.zoom + worldPad
-        )
-
-        // 2. Highlight glow underlay for inspected stroke, selected area, or live drag marquee
         val sStart = selectBoxStart
         val sEnd = selectBoxCurrent
+        val zStart = zoomBoxStart
+        val zEnd = zoomBoxCurrent
+
         val effectiveHighlightIds = if (
             sStart != null && sEnd != null &&
             (abs(sEnd.x - sStart.x) > 8f || abs(sEnd.y - sStart.y) > 8f)
@@ -448,43 +516,112 @@ fun InfiniteWallCanvas(
             highlightedStrokeIds
         }
 
-        if (effectiveHighlightIds.isNotEmpty()) {
-            for (stroke in visibleStrokes) {
-                if (stroke.id !in effectiveHighlightIds) continue
-                val count = min(stroke.pointsX.size, stroke.pointsY.size)
-                if (count == 0) continue
-                val screenW = (stroke.strokeWidth.toFloat() * camera.zoom).coerceAtLeast(3f)
-                if (count == 1) {
-                    val sx = halfW + (stroke.pointsX[0].toFloat() - camera.centerX) * camera.zoom
-                    val sy = halfH + (stroke.pointsY[0].toFloat() - camera.centerY) * camera.zoom
-                    drawCircle(
-                        color = OchreGold.copy(alpha = 0.42f),
-                        radius = screenW + 8f,
-                        center = Offset(sx, sy)
-                    )
-                } else {
-                    val haloPath = Path()
-                    for (i in 0 until count) {
-                        val sx = halfW + (stroke.pointsX[i].toFloat() - camera.centerX) * camera.zoom
-                        val sy = halfH + (stroke.pointsY[i].toFloat() - camera.centerY) * camera.zoom
-                        if (i == 0) haloPath.moveTo(sx, sy) else haloPath.lineTo(sx, sy)
-                    }
-                    drawPath(
-                        path = haloPath,
-                        color = OchreGold.copy(alpha = 0.42f),
-                        style = Stroke(
-                            width = screenW + 12f,
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round
+        val drawStaticScene: DrawScope.() -> Unit = {
+            // 1. Infinite tactile studio wall surface & architectural sector grid
+            drawInfiniteWallSurface(
+                camera = camera,
+                richSurfaceGrain = richSurfaceGrain,
+                gridStyle = gridStyle,
+                surfaceTone = surfaceTone
+            )
+
+            // Query only strokes belonging to visible spatial sectors for O(visible) scaling
+            val worldPad = 140f / camera.zoom.coerceAtLeast(0.15f)
+            val visibleStrokes = resolvedSpatialIndex.queryVisible(
+                worldLeft = camera.centerX - halfW / camera.zoom - worldPad,
+                worldTop = camera.centerY - halfH / camera.zoom - worldPad,
+                worldRight = camera.centerX + halfW / camera.zoom + worldPad,
+                worldBottom = camera.centerY + halfH / camera.zoom + worldPad
+            )
+
+            // 2. Highlight glow underlay for inspected stroke, selected area, or live drag marquee
+            if (effectiveHighlightIds.isNotEmpty()) {
+                for (stroke in visibleStrokes) {
+                    if (stroke.id !in effectiveHighlightIds) continue
+                    val count = min(stroke.pointsX.size, stroke.pointsY.size)
+                    if (count == 0) continue
+                    val screenW = (stroke.strokeWidth.toFloat() * camera.zoom).coerceAtLeast(3f)
+                    if (count == 1) {
+                        val sx = halfW + (stroke.pointsX[0].toFloat() - camera.centerX) * camera.zoom
+                        val sy = halfH + (stroke.pointsY[0].toFloat() - camera.centerY) * camera.zoom
+                        drawCircle(
+                            color = OchreGold.copy(alpha = 0.42f),
+                            radius = screenW + 8f,
+                            center = Offset(sx, sy)
                         )
-                    )
+                    } else {
+                        scratchHaloPath.rewind()
+                        for (i in 0 until count) {
+                            val sx = halfW + (stroke.pointsX[i].toFloat() - camera.centerX) * camera.zoom
+                            val sy = halfH + (stroke.pointsY[i].toFloat() - camera.centerY) * camera.zoom
+                            if (i == 0) scratchHaloPath.moveTo(sx, sy) else scratchHaloPath.lineTo(sx, sy)
+                        }
+                        drawPath(
+                            path = scratchHaloPath,
+                            color = OchreGold.copy(alpha = 0.42f),
+                            style = Stroke(
+                                width = screenW + 12f,
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            )
+                        )
+                    }
                 }
+            }
+
+            // 3. Real-time shared strokes from visible sectors across the infinite wall
+            for (stroke in visibleStrokes) {
+                drawWallStroke(stroke, camera, richSurfaceGrain = richSurfaceGrain)
             }
         }
 
-        // 3. Real-time shared strokes from visible sectors across the infinite wall
-        for (stroke in visibleStrokes) {
-            drawWallStroke(stroke, camera, richSurfaceGrain = richSurfaceGrain)
+        // Static wall offscreen bitmap caching while sketching or dragging selection/zoom overlays:
+        // turns every live brush sample into 1 bitmap blit + 1 draft stroke instead of redrawing the wall.
+        val bmpW = size.width.toInt()
+        val bmpH = size.height.toInt()
+        val useStaticSnapshot = (draftPoints.isNotEmpty() || zStart != null || sStart != null) &&
+            bmpW > 0 && bmpH > 0 && bmpW <= 4096 && bmpH <= 4096
+
+        if (useStaticSnapshot) {
+            if (!staticCache.matches(
+                    w = bmpW,
+                    h = bmpH,
+                    camera = camera,
+                    strokes = strokes,
+                    richGrain = richSurfaceGrain,
+                    grid = gridStyle,
+                    tone = surfaceTone,
+                    highlights = effectiveHighlightIds
+                )
+            ) {
+                val bmp = staticCache.ensureBitmap(bmpW, bmpH)
+                val targetCanvas = ComposeCanvas(bmp)
+                staticCache.drawScope.draw(
+                    density = this,
+                    layoutDirection = layoutDirection,
+                    canvas = targetCanvas,
+                    size = Size(bmpW.toFloat(), bmpH.toFloat())
+                ) {
+                    drawStaticScene()
+                }
+                staticCache.width = bmpW
+                staticCache.height = bmpH
+                staticCache.centerX = camera.centerX
+                staticCache.centerY = camera.centerY
+                staticCache.zoom = camera.zoom
+                staticCache.strokesRef = strokes
+                staticCache.richSurfaceGrain = richSurfaceGrain
+                staticCache.gridStyle = gridStyle
+                staticCache.surfaceTone = surfaceTone
+                staticCache.highlightIds = effectiveHighlightIds
+                staticCache.valid = true
+            }
+            staticCache.bitmap?.let { cached ->
+                drawImage(image = cached)
+            } ?: drawStaticScene()
+        } else {
+            staticCache.valid = false
+            drawStaticScene()
         }
 
         // 4. Zero-latency active in-progress stroke (clipped to active stencil if placed)
@@ -528,7 +665,7 @@ fun InfiniteWallCanvas(
                     size = Size(rw, rh),
                     style = Stroke(
                         width = 2f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                        pathEffect = dashEffect10
                     )
                 )
             }
@@ -552,7 +689,7 @@ fun InfiniteWallCanvas(
                     size = Size(width, height),
                     style = Stroke(
                         width = 2.2f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                        pathEffect = dashEffect10
                     )
                 )
                 val tick = 7f
@@ -564,8 +701,6 @@ fun InfiniteWallCanvas(
         }
 
         // 6. Zoom-to-Section Loupe Selection Overlay
-        val zStart = zoomBoxStart
-        val zEnd = zoomBoxCurrent
         if (zStart != null && zEnd != null) {
             val left = min(zStart.x, zEnd.x)
             val top = min(zStart.y, zEnd.y)
@@ -583,7 +718,7 @@ fun InfiniteWallCanvas(
                     size = Size(width, height),
                     style = Stroke(
                         width = 2.4f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                        pathEffect = dashEffect12
                     )
                 )
             }

@@ -184,33 +184,24 @@ data class MinimapBounds(
             val vpHalfW = (safeW / camera.zoom.coerceAtLeast(0.05f)) * 0.5f
             val vpHalfH = (safeH / camera.zoom.coerceAtLeast(0.05f)) * 0.5f
 
-            var minX = min(0f, camera.centerX - vpHalfW)
-            var maxX = max(0f, camera.centerX + vpHalfW)
-            var minY = min(0f, camera.centerY - vpHalfH)
-            var maxY = max(0f, camera.centerY + vpHalfH)
+            val cx = camera.centerX
+            val cy = camera.centerY
+            var maxDistX = max(vpHalfW, abs(0f - cx))
+            var maxDistY = max(vpHalfH, abs(0f - cy))
 
             for (s in strokes) {
-                minX = min(minX, s.minX.toFloat())
-                maxX = max(maxX, s.maxX.toFloat())
-                minY = min(minY, s.minY.toFloat())
-                maxY = max(maxY, s.maxY.toFloat())
+                maxDistX = max(maxDistX, max(abs(s.minX.toFloat() - cx), abs(s.maxX.toFloat() - cx)))
+                maxDistY = max(maxDistY, max(abs(s.minY.toFloat() - cy), abs(s.maxY.toFloat() - cy)))
             }
 
-            minX -= EDGE_PADDING
-            maxX += EDGE_PADDING
-            minY -= EDGE_PADDING
-            maxY += EDGE_PADDING
-
-            val centerX = (minX + maxX) * 0.5f
-            val centerY = (minY + maxY) * 0.5f
-            val halfW = max((maxX - minX) * 0.5f, MIN_HALF_SPAN)
-            val halfH = max((maxY - minY) * 0.5f, MIN_HALF_SPAN * 0.78f)
+            val halfW = max(maxDistX + EDGE_PADDING, MIN_HALF_SPAN)
+            val halfH = max(maxDistY + EDGE_PADDING, MIN_HALF_SPAN * 0.78f)
 
             return MinimapBounds(
-                minX = centerX - halfW,
-                minY = centerY - halfH,
-                maxX = centerX + halfW,
-                maxY = centerY + halfH
+                minX = cx - halfW,
+                minY = cy - halfH,
+                maxX = cx + halfW,
+                maxY = cy + halfH
             )
         }
     }
@@ -332,12 +323,21 @@ fun WallMinimap(
         var grabOffsetWorldY by remember { mutableFloatStateOf(0f) }
         var miniCanvasSize by remember { mutableStateOf(IntSize.Zero) }
 
+        val scratchStrokePath = remember { Path() }
+        val minimapDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(4f, 4f), 0f) }
+
         val liveFitBounds = remember(strokes, camera, viewportSizePx) {
             MinimapBounds.compute(strokes, camera, viewportSizePx)
         }
+        val isDraggingViewport =
+            dragMode == MiniDragMode.VIEWPORT_GRAB || dragMode == MiniDragMode.VIEWPORT_SCRUB
+        val isPinchingMap = dragMode == MiniDragMode.PINCH_PAN
         val customBounds = remember(
             isCustomView,
+            isPinchingMap,
             minimapZoom,
+            camera.centerX,
+            camera.centerY,
             customCenterX,
             customCenterY,
             customBaseHalfW,
@@ -346,17 +346,16 @@ fun WallMinimap(
             if (!isCustomView) null
             else {
                 val z = minimapZoom.coerceIn(MINIMAP_ZOOM_MIN, MINIMAP_ZOOM_MAX)
+                val cx = if (isPinchingMap) customCenterX else camera.centerX.coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
+                val cy = if (isPinchingMap) customCenterY else camera.centerY.coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
                 MinimapBounds.fromCenterAndHalfSpan(
-                    centerX = customCenterX,
-                    centerY = customCenterY,
+                    centerX = cx,
+                    centerY = cy,
                     halfW = customBaseHalfW / z,
                     halfH = customBaseHalfH / z
                 )
             }
         }
-        val isDraggingViewport =
-            dragMode == MiniDragMode.VIEWPORT_GRAB || dragMode == MiniDragMode.VIEWPORT_SCRUB
-        val isPinchingMap = dragMode == MiniDragMode.PINCH_PAN
         val activeBounds = when {
             isDraggingViewport && frozenBounds != null -> frozenBounds!!
             customBounds != null -> customBounds
@@ -389,8 +388,8 @@ fun WallMinimap(
 
         fun ensureCustomFrom(bounds: MinimapBounds) {
             if (!isCustomView) {
-                customCenterX = bounds.centerX
-                customCenterY = bounds.centerY
+                customCenterX = latestCamera.centerX.coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
+                customCenterY = latestCamera.centerY.coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
                 customBaseHalfW = bounds.halfW.coerceAtLeast(300f)
                 customBaseHalfH = bounds.halfH.coerceAtLeast(220f)
                 minimapZoom = 1f
@@ -417,29 +416,16 @@ fun WallMinimap(
             canvasH: Float
         ) {
             if (canvasW <= 0f || canvasH <= 0f) return
-            val fx = focusX.coerceIn(0f, canvasW)
-            val fy = focusY.coerceIn(0f, canvasH)
             val beforeBounds = latestBounds
-            val (focusWx, focusWy) = beforeBounds.miniToWorld(fx, fy, canvasW, canvasH)
-
             ensureCustomFrom(beforeBounds)
             val oldZoom = minimapZoom
             val nextZoom = (oldZoom * factor).coerceIn(MINIMAP_ZOOM_MIN, MINIMAP_ZOOM_MAX)
             if (abs(nextZoom - oldZoom) < 0.0005f) return
 
             minimapZoom = nextZoom
-            val newHalfW = customBaseHalfW / nextZoom
-            val newHalfH = customBaseHalfH / nextZoom
-            val spanX = (newHalfW * 2f).coerceAtLeast(1f)
-            val spanY = (newHalfH * 2f).coerceAtLeast(1f)
-            val newScale = min(canvasW / spanX, canvasH / spanY).coerceAtLeast(0.00001f)
-            val newOffX = (canvasW - spanX * newScale) * 0.5f
-            val newOffY = (canvasH - spanY * newScale) * 0.5f
-
-            customCenterX = (focusWx + newHalfW - (fx - newOffX) / newScale)
-                .coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
-            customCenterY = (focusWy + newHalfH - (fy - newOffY) / newScale)
-                .coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
+            // Always keep the minimap centered on the live viewport location
+            customCenterX = latestCamera.centerX.coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
+            customCenterY = latestCamera.centerY.coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
 
             if (isDraggingViewport) {
                 frozenBounds = currentCustomBounds()
@@ -513,6 +499,8 @@ fun WallMinimap(
                 if (edgeX != 0f || edgeY != 0f) {
                     val base = frozenBounds ?: latestBounds
                     ensureCustomFrom(base)
+                    customCenterX = base.centerX.coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
+                    customCenterY = base.centerY.coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
                     val cur = currentCustomBounds()
                     val scale = cur.scaleFor(w, h)
                     val dWorldX = (edgeX * edgePanSpeedPxPerSec * dtSec) / scale
@@ -738,11 +726,19 @@ fun WallMinimap(
                                                 val dx = mid.x - prevPinchMid.x
                                                 val dy = mid.y - prevPinchMid.y
                                                 if (abs(dx) > 0.1f || abs(dy) > 0.1f) {
-                                                    panMinimapByPx(dx, dy, w, h)
+                                                    val b = latestBounds
+                                                    val scale = b.scaleFor(w, h)
+                                                    val nextX = (latestCamera.centerX - dx / scale)
+                                                        .coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
+                                                    val nextY = (latestCamera.centerY - dy / scale)
+                                                        .coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
+                                                    customCenterX = nextX
+                                                    customCenterY = nextY
+                                                    latestOnNavigate(nextX, nextY)
                                                 }
                                                 val ratio = dist / prevPinchDist.coerceAtLeast(10f)
                                                 if (abs(ratio - 1f) > 0.002f) {
-                                                    zoomMinimapAround(ratio, mid.x, mid.y, w, h)
+                                                    zoomMinimapAround(ratio, w * 0.5f, h * 0.5f, w, h)
                                                 }
                                                 prevPinchMid = mid
                                                 prevPinchDist = dist
@@ -787,6 +783,8 @@ fun WallMinimap(
                                     frozenBounds = null
                                     grabOffsetWorldX = 0f
                                     grabOffsetWorldY = 0f
+                                    customCenterX = latestCamera.centerX.coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
+                                    customCenterY = latestCamera.centerY.coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT)
                                     if (!wasCancelled && endedMode == MiniDragMode.PENDING_OUTSIDE) {
                                         latestOnGlide(
                                             downWx.coerceIn(-WORLD_BOUND_LIMIT, WORLD_BOUND_LIMIT),
@@ -819,7 +817,7 @@ fun WallMinimap(
                                 start = Offset(pt.x, 0f),
                                 end = Offset(pt.x, size.height),
                                 strokeWidth = 0.8f,
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f), 0f)
+                                pathEffect = minimapDashEffect
                             )
                             wx += gridStep
                         }
@@ -832,7 +830,7 @@ fun WallMinimap(
                                 start = Offset(0f, pt.y),
                                 end = Offset(size.width, pt.y),
                                 strokeWidth = 0.8f,
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f), 0f)
+                                pathEffect = minimapDashEffect
                             )
                             wy += gridStep
                         }
@@ -859,14 +857,14 @@ fun WallMinimap(
                             val color = AtelierPalette.colorFromArgb(stroke.colorArgb)
                                 .copy(alpha = 0.85f)
                             val step = max(1, count / 18)
-                            val path = Path()
+                            scratchStrokePath.rewind()
                             val p0 = b.worldToMini(
                                 stroke.pointsX[0].toFloat(),
                                 stroke.pointsY[0].toFloat(),
                                 size.width,
                                 size.height
                             )
-                            path.moveTo(p0.x, p0.y)
+                            scratchStrokePath.moveTo(p0.x, p0.y)
                             var idx = step
                             while (idx < count) {
                                 val pt = b.worldToMini(
@@ -875,7 +873,7 @@ fun WallMinimap(
                                     size.width,
                                     size.height
                                 )
-                                path.lineTo(pt.x, pt.y)
+                                scratchStrokePath.lineTo(pt.x, pt.y)
                                 idx += step
                             }
                             val pLast = b.worldToMini(
@@ -884,14 +882,14 @@ fun WallMinimap(
                                 size.width,
                                 size.height
                             )
-                            path.lineTo(pLast.x, pLast.y)
+                            scratchStrokePath.lineTo(pLast.x, pLast.y)
 
                             val miniWidth = max(
                                 1.2f,
                                 b.worldLengthToMini(stroke.strokeWidth.toFloat(), size.width, size.height)
                             ).coerceAtMost(5.0f)
                             drawPath(
-                                path = path,
+                                path = scratchStrokePath,
                                 color = color,
                                 style = Stroke(
                                     width = miniWidth,
@@ -1079,7 +1077,7 @@ fun WallMinimap(
                         contentDescription = stringResource(R.string.explorer_jump_origin),
                         testTag = "minimap_origin_button",
                         onClick = {
-                            initializeDefaultZoom(0f, 0f)
+                            frozenBounds = null
                             onJumpOrigin()
                         },
                         modifier = Modifier.weight(1f)
@@ -1090,9 +1088,8 @@ fun WallMinimap(
                         contentDescription = stringResource(R.string.minimap_center_desc),
                         testTag = "minimap_center_button",
                         onClick = {
+                            frozenBounds = null
                             onCenterArtwork()
-                            hasInitializedDefaultZoom = false
-                            isCustomView = false
                         },
                         modifier = Modifier.weight(1f)
                     )
@@ -1102,9 +1099,8 @@ fun WallMinimap(
                         contentDescription = stringResource(R.string.minimap_random_desc),
                         testTag = "minimap_random_button",
                         onClick = {
+                            frozenBounds = null
                             onRandomArtwork()
-                            hasInitializedDefaultZoom = false
-                            isCustomView = false
                         },
                         modifier = Modifier.weight(1f)
                     )

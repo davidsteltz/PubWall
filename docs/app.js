@@ -40,7 +40,7 @@ import {
   studioSurfaceToneById,
   toolById,
   toolProgress
-} from "./renderer.js?v=40";
+} from "./renderer.js?v=43";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -1512,14 +1512,68 @@ function toolIconSvg(toolId, size = 15) {
 
 let viewW = window.innerWidth;
 let viewH = window.innerHeight;
+let viewDpr = window.devicePixelRatio || 1;
+
+// Offscreen static wall cache: renders surface + grid + committed strokes + halos once,
+// so sketching a live draft stroke or moving a stencil/marquee only blits 1 bitmap per frame.
+const staticWallCanvas = document.createElement("canvas");
+const staticWallCtx = staticWallCanvas.getContext("2d");
+let staticWallCache = {
+  valid: false,
+  dpr: 0,
+  w: 0,
+  h: 0,
+  cx: NaN,
+  cy: NaN,
+  zoom: NaN,
+  richGrain: false,
+  gridStyle: "",
+  surfaceTone: "",
+  strokesRef: null,
+  strokesLen: -1,
+  lastStrokeId: "",
+  highlightSig: ""
+};
+
+let renderRafId = null;
+let pendingRenderHud = false;
+let pendingRenderMinimap = false;
+let lastMinimapRenderSig = "";
+
+function invalidateStaticWallCache() {
+  staticWallCache.valid = false;
+}
+
+function scheduleRender({ hud = false, minimap = false } = {}) {
+  if (hud) pendingRenderHud = true;
+  if (minimap) pendingRenderMinimap = true;
+  if (renderRafId !== null) return;
+  renderRafId = requestAnimationFrame(() => {
+    renderRafId = null;
+    const doHud = pendingRenderHud;
+    const doMinimap = pendingRenderMinimap;
+    pendingRenderHud = false;
+    pendingRenderMinimap = false;
+    renderCanvas({ skipMinimap: !doMinimap });
+    if (doHud) renderHUD();
+  });
+}
 
 function resizeCanvas() {
   const dpr = window.devicePixelRatio || 1;
+  viewDpr = dpr;
   viewW = window.innerWidth;
   viewH = window.innerHeight;
-  canvas.width = Math.round(viewW * dpr);
-  canvas.height = Math.round(viewH * dpr);
+  const pxW = Math.max(1, Math.round(viewW * dpr));
+  const pxH = Math.max(1, Math.round(viewH * dpr));
+  canvas.width = pxW;
+  canvas.height = pxH;
+  staticWallCanvas.width = pxW;
+  staticWallCanvas.height = pxH;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (staticWallCtx) staticWallCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  invalidateStaticWallCache();
+  lastMinimapRenderSig = "";
   renderCanvas();
 }
 
@@ -1555,29 +1609,103 @@ function getHighlightedStrokeIds(strokes, spatialIndex = null) {
   return ids;
 }
 
-function renderCanvas() {
-  const richGrain = perfSettings().richSurfaceGrain;
-  drawInfiniteWallSurface(ctx, viewW, viewH, state.camera, richGrain, state.gridStyle, true, activeSurfaceTone());
-  const strokes = activeStrokes();
-  const spatialIndex = getSpatialIndex(strokes);
-
-  const halfWorldW = (viewW * 0.5) / state.camera.zoom;
-  const halfWorldH = (viewH * 0.5) / state.camera.zoom;
-  const worldPad = Math.max(48, 36 / state.camera.zoom);
-  const visibleStrokes = spatialIndex.queryVisible(
-    state.camera.centerX - halfWorldW - worldPad,
-    state.camera.centerY - halfWorldH - worldPad,
-    state.camera.centerX + halfWorldW + worldPad,
-    state.camera.centerY + halfWorldH + worldPad
-  );
-
-  const highlightedIds = getHighlightedStrokeIds(strokes, spatialIndex);
-  if (highlightedIds && highlightedIds.size > 0) {
-    drawHighlightHalo(ctx, visibleStrokes, highlightedIds, viewW, viewH, state.camera);
+function renderCanvas(options = null) {
+  const skipMinimap = Boolean(options?.skipMinimap);
+  if (renderRafId !== null) {
+    cancelAnimationFrame(renderRafId);
+    renderRafId = null;
+    pendingRenderHud = false;
+    pendingRenderMinimap = false;
   }
 
-  for (const s of visibleStrokes) {
-    drawStrokeTactile(ctx, s, viewW, viewH, state.camera, 1.2, richGrain);
+  const richGrain = perfSettings().richSurfaceGrain;
+  const surfaceTone = activeSurfaceTone();
+  const strokes = activeStrokes();
+  const lastStrokeId = strokes.length > 0 ? (strokes[strokes.length - 1]?.id || "") : "";
+  const isLiveMarquee = Boolean(
+    state.selectionBox &&
+      (Math.abs(state.selectionBox.x1 - state.selectionBox.x0) > 6 ||
+        Math.abs(state.selectionBox.y1 - state.selectionBox.y0) > 6)
+  );
+  const highlightSig = isLiveMarquee
+    ? "live-marquee"
+    : state.selectedArea?.strokeIds?.size
+      ? `area:${state.selectedArea.strokeIds.size}:${state.selectedArea.minX.toFixed(0)},${state.selectedArea.minY.toFixed(0)}`
+      : state.inspectedStroke?.id
+        ? `insp:${state.inspectedStroke.id}:${strokes.length}`
+        : "";
+
+  const canUseStaticCache =
+    Boolean(staticWallCtx) &&
+    !isLiveMarquee &&
+    staticWallCanvas.width > 0 &&
+    staticWallCanvas.height > 0;
+
+  const cacheHit =
+    canUseStaticCache &&
+    staticWallCache.valid &&
+    staticWallCache.dpr === viewDpr &&
+    staticWallCache.w === viewW &&
+    staticWallCache.h === viewH &&
+    staticWallCache.cx === state.camera.centerX &&
+    staticWallCache.cy === state.camera.centerY &&
+    staticWallCache.zoom === state.camera.zoom &&
+    staticWallCache.richGrain === richGrain &&
+    staticWallCache.gridStyle === state.gridStyle &&
+    staticWallCache.surfaceTone === surfaceTone &&
+    staticWallCache.strokesRef === strokes &&
+    staticWallCache.strokesLen === strokes.length &&
+    staticWallCache.lastStrokeId === lastStrokeId &&
+    staticWallCache.highlightSig === highlightSig;
+
+  if (cacheHit) {
+    ctx.drawImage(staticWallCanvas, 0, 0, viewW, viewH);
+  } else {
+    const targetCtx = canUseStaticCache ? staticWallCtx : ctx;
+    if (canUseStaticCache) {
+      staticWallCtx.setTransform(viewDpr, 0, 0, viewDpr, 0, 0);
+    }
+    drawInfiniteWallSurface(targetCtx, viewW, viewH, state.camera, richGrain, state.gridStyle, true, surfaceTone);
+    const spatialIndex = getSpatialIndex(strokes);
+
+    const halfWorldW = (viewW * 0.5) / state.camera.zoom;
+    const halfWorldH = (viewH * 0.5) / state.camera.zoom;
+    const worldPad = Math.max(48, 36 / state.camera.zoom);
+    const visibleStrokes = spatialIndex.queryVisible(
+      state.camera.centerX - halfWorldW - worldPad,
+      state.camera.centerY - halfWorldH - worldPad,
+      state.camera.centerX + halfWorldW + worldPad,
+      state.camera.centerY + halfWorldH + worldPad
+    );
+
+    const highlightedIds = getHighlightedStrokeIds(strokes, spatialIndex);
+    if (highlightedIds && highlightedIds.size > 0) {
+      drawHighlightHalo(targetCtx, visibleStrokes, highlightedIds, viewW, viewH, state.camera);
+    }
+
+    for (const s of visibleStrokes) {
+      drawStrokeTactile(targetCtx, s, viewW, viewH, state.camera, 1.2, richGrain);
+    }
+
+    if (canUseStaticCache) {
+      staticWallCache = {
+        valid: true,
+        dpr: viewDpr,
+        w: viewW,
+        h: viewH,
+        cx: state.camera.centerX,
+        cy: state.camera.centerY,
+        zoom: state.camera.zoom,
+        richGrain,
+        gridStyle: state.gridStyle,
+        surfaceTone,
+        strokesRef: strokes,
+        strokesLen: strokes.length,
+        lastStrokeId,
+        highlightSig
+      };
+      ctx.drawImage(staticWallCanvas, 0, 0, viewW, viewH);
+    }
   }
 
   if (state.draftPoints.length > 0) {
@@ -1695,7 +1823,7 @@ function renderCanvas() {
     }
   }
 
-  if (state.showMinimap) {
+  if (state.showMinimap && !skipMinimap) {
     const pulses = perfSettings().animationsEnabled && perfSettings().liveWallStream ? state.freshPulses : [];
     const bounds = getActiveMinimapBounds();
     const interaction = {
@@ -1703,8 +1831,26 @@ function renderCanvas() {
       draggingViewport: minimapDrag.active && (minimapDrag.mode === "drag-viewport" || minimapDrag.mode === "scrub-viewport"),
       panningMap: minimapDrag.active && (minimapDrag.mode === "pan-map" || minimapDrag.mode === "pinch")
     };
-    state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, pulses, bounds, interaction);
-    updateMinimapZoomBadge();
+    const minimapSig = [
+      state.camera.centerX.toFixed(1),
+      state.camera.centerY.toFixed(1),
+      state.camera.zoom.toFixed(3),
+      strokes.length,
+      lastStrokeId,
+      minimapView.custom ? `c:${minimapView.zoom.toFixed(2)}` : "fit",
+      minimapView.expanded ? 1 : 0,
+      interaction.hoveringViewport ? 1 : 0,
+      interaction.draggingViewport ? 1 : 0,
+      interaction.panningMap ? 1 : 0,
+      bounds ? `${bounds.minX.toFixed(0)},${bounds.minY.toFixed(0)},${bounds.maxX.toFixed(0)},${bounds.maxY.toFixed(0)}` : "auto",
+      viewW,
+      viewH
+    ].join("|");
+    if (minimapSig !== lastMinimapRenderSig || pulses.length > 0) {
+      lastMinimapRenderSig = minimapSig;
+      state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, pulses, bounds, interaction);
+      updateMinimapZoomBadge();
+    }
   }
 }
 
@@ -1774,11 +1920,123 @@ function scheduleViewportSave() {
   }, 650);
 }
 
+let panInertiaRaf = null;
+let wheelZoomRaf = null;
+let wheelZoomTarget = null;
+
+function cancelPanInertia() {
+  if (panInertiaRaf !== null) {
+    cancelAnimationFrame(panInertiaRaf);
+    panInertiaRaf = null;
+  }
+}
+
+function cancelWheelZoom() {
+  if (wheelZoomRaf !== null) {
+    cancelAnimationFrame(wheelZoomRaf);
+    wheelZoomRaf = null;
+  }
+  wheelZoomTarget = null;
+}
+
 function cancelCameraGlide() {
   if (state.cameraGlideRaf != null) {
     cancelAnimationFrame(state.cameraGlideRaf);
     state.cameraGlideRaf = null;
   }
+  cancelPanInertia();
+  cancelWheelZoom();
+}
+
+function startPanInertia(vxPxPerSec, vyPxPerSec) {
+  if (!perfSettings().animationsEnabled) return;
+  const speed = Math.hypot(vxPxPerSec, vyPxPerSec);
+  if (speed < 130) return;
+  cancelCameraGlide();
+  const maxSpeed = 4200;
+  const clampScale = speed > maxSpeed ? maxSpeed / speed : 1;
+  let vx = vxPxPerSec * clampScale;
+  let vy = vyPxPerSec * clampScale;
+  let lastTs = performance.now();
+
+  const step = (now) => {
+    const dt = Math.min(0.05, Math.max(0.004, (now - lastTs) / 1000));
+    lastTs = now;
+    const decay = Math.exp(-dt * 6.5);
+    const dx = vx * dt;
+    const dy = vy * dt;
+    state.camera.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, state.camera.centerX - dx / state.camera.zoom));
+    state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, state.camera.centerY - dy / state.camera.zoom));
+    vx *= decay;
+    vy *= decay;
+    renderCanvas();
+    renderHUD();
+    if (Math.hypot(vx, vy) > 14) {
+      panInertiaRaf = requestAnimationFrame(step);
+    } else {
+      panInertiaRaf = null;
+      scheduleViewportSave();
+    }
+  };
+  panInertiaRaf = requestAnimationFrame(step);
+}
+
+function queueSmoothWheelZoom(factor, focalOffsetX = 0, focalOffsetY = 0) {
+  if (!perfSettings().animationsEnabled) {
+    zoomAround(factor, focalOffsetX, focalOffsetY);
+    return;
+  }
+  state.hasUserMovedCamera = true;
+  if (state.cameraGlideRaf != null) {
+    cancelAnimationFrame(state.cameraGlideRaf);
+    state.cameraGlideRaf = null;
+  }
+  cancelPanInertia();
+
+  const baseZ = wheelZoomTarget ? wheelZoomTarget.targetZoom : state.camera.zoom;
+  const nextTargetZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, baseZ * factor));
+  wheelZoomTarget = {
+    targetZoom: nextTargetZ,
+    focalX: focalOffsetX,
+    focalY: focalOffsetY
+  };
+  if (wheelZoomRaf !== null) return;
+
+  let lastTs = performance.now();
+  const step = (now) => {
+    const t = wheelZoomTarget;
+    if (!t) {
+      wheelZoomRaf = null;
+      return;
+    }
+    const dt = Math.min(0.05, Math.max(0.004, (now - lastTs) / 1000));
+    lastTs = now;
+    const oldZ = state.camera.zoom;
+    const alpha = 1 - Math.exp(-dt * 18);
+    const nextZ = Math.abs(t.targetZoom - oldZ) / Math.max(0.05, oldZ) < 0.002
+      ? t.targetZoom
+      : oldZ + (t.targetZoom - oldZ) * alpha;
+    const clampedZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextZ));
+
+    if (clampedZ !== oldZ) {
+      const wx = state.camera.centerX + t.focalX / oldZ;
+      const wy = state.camera.centerY + t.focalY / oldZ;
+      state.camera.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, wx - t.focalX / clampedZ));
+      state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, wy - t.focalY / clampedZ));
+      state.camera.zoom = clampedZ;
+      renderCanvas();
+      renderHUD();
+    }
+
+    if (Math.abs(t.targetZoom - state.camera.zoom) / Math.max(0.05, state.camera.zoom) >= 0.002) {
+      wheelZoomRaf = requestAnimationFrame(step);
+    } else {
+      wheelZoomRaf = null;
+      wheelZoomTarget = null;
+      scheduleViewportSave();
+    }
+  };
+  wheelZoomRaf = requestAnimationFrame(step);
 }
 
 function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360) {
@@ -1826,8 +2084,7 @@ function panBy(dx, dy) {
   state.camera.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, state.camera.centerX - dx / state.camera.zoom));
   state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, state.camera.centerY - dy / state.camera.zoom));
   scheduleViewportSave();
-  renderCanvas();
-  renderHUD();
+  scheduleRender({ hud: true, minimap: true });
 }
 
 function zoomAround(factor, focalOffsetX = 0, focalOffsetY = 0) {
@@ -1842,8 +2099,7 @@ function zoomAround(factor, focalOffsetX = 0, focalOffsetY = 0) {
   state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, wy - focalOffsetY / newZ));
   state.camera.zoom = newZ;
   scheduleViewportSave();
-  renderCanvas();
-  renderHUD();
+  scheduleRender({ hud: true, minimap: true });
 }
 
 function zoomToWorldRect(minX, minY, maxX, maxY) {
@@ -2341,6 +2597,9 @@ let prevPinchCenter = null;
 let singleStartPos = null;
 let singleLastPos = null;
 let singleDragTotal = 0;
+let panVelX = 0;
+let panVelY = 0;
+let panLastMoveTs = 0;
 let drawingActive = false;
 let activeStrokePointerId = null;
 let activePenPointerId = null;
@@ -2375,7 +2634,7 @@ function startSprayHoldDwell(worldPt) {
       x: sprayHoldAnchor.x + sign * 1.45,
       y: sprayHoldAnchor.y + alt * 1.15
     });
-    renderCanvas();
+    scheduleRender({ hud: false, minimap: false });
   }, 52);
 }
 
@@ -2408,6 +2667,9 @@ function resetAllCanvasPointers() {
   singleStartPos = null;
   singleLastPos = null;
   singleDragTotal = 0;
+  panVelX = 0;
+  panVelY = 0;
+  panLastMoveTs = 0;
   activeStrokePointerId = null;
   activePenPointerId = null;
   state.zoomBox = null;
@@ -2512,6 +2774,9 @@ if (window.PointerEvent) {
     singleStartPos = { x: e.clientX, y: e.clientY };
     singleLastPos = { x: e.clientX, y: e.clientY };
     singleDragTotal = 0;
+    panVelX = 0;
+    panVelY = 0;
+    panLastMoveTs = performance.now();
 
     // Check direct-manipulation stencil handles before starting draw or pan
     const hitHandle = hitTestActiveStencilHandle(e.clientX, e.clientY);
@@ -2547,8 +2812,7 @@ if (window.PointerEvent) {
       startSprayHoldDwell(startWorld);
       hudFade.beginStroke(e.clientX, e.clientY);
       studioAudio.beginStroke(state.selectedTool?.id, e.clientX, e.clientY, viewW, state.strokeWidth);
-      renderCanvas();
-      renderHUD();
+      scheduleRender({ hud: true, minimap: false });
     } else if (effectiveMode === "zoom") {
       activeStrokePointerId = e.pointerId;
       state.zoomBox = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY };
@@ -2612,11 +2876,11 @@ if (window.PointerEvent) {
         const nextRadius = Math.max(28, Math.min(560, distPx / (state.camera.zoom * 1.42 * 1.414)));
         state.activeStencil = sanitizeStencil({ ...st, size: nextRadius });
       }
-      renderCanvas();
+      scheduleRender({ hud: false, minimap: false });
       return;
     }
 
-    const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+    const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
     if (effectiveMode === "draw" && drawingActive) {
       const events = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : null;
       let added = false;
@@ -2633,17 +2897,29 @@ if (window.PointerEvent) {
       if (state.selectedTool?.isSprayTool) {
         sprayHoldAnchor = screenToWorld(e.clientX, e.clientY);
       }
-      if (added) renderCanvas();
+      if (added) scheduleRender({ hud: false, minimap: false });
     } else if (effectiveMode === "pan") {
+      const nowTs = performance.now();
+      const dt = Math.max(0.004, (nowTs - panLastMoveTs) / 1000);
+      if (dt < 0.12) {
+        const instVx = dx / dt;
+        const instVy = dy / dt;
+        panVelX = panVelX * 0.45 + instVx * 0.55;
+        panVelY = panVelY * 0.45 + instVy * 0.55;
+      } else {
+        panVelX = 0;
+        panVelY = 0;
+      }
+      panLastMoveTs = nowTs;
       panBy(dx, dy);
     } else if (effectiveMode === "select" && state.selectionBox) {
       state.selectionBox.x1 = e.clientX;
       state.selectionBox.y1 = e.clientY;
-      renderCanvas();
+      scheduleRender({ hud: false, minimap: false });
     } else if (effectiveMode === "zoom" && state.zoomBox) {
       state.zoomBox.x1 = e.clientX;
       state.zoomBox.y1 = e.clientY;
-      renderCanvas();
+      scheduleRender({ hud: false, minimap: false });
     }
   });
 
@@ -2676,7 +2952,7 @@ if (window.PointerEvent) {
       return;
     }
 
-    const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+    const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
     if (!multiTouchActive) {
       if (effectiveMode === "draw" && drawingActive && wasStrokePointer) {
         drawingActive = false;
@@ -2704,15 +2980,17 @@ if (window.PointerEvent) {
           const b = screenToWorld(Math.max(box.x0, box.x1), Math.max(box.y0, box.y1));
           selectAreaRect(a.x, a.y, b.x, b.y);
         }
-      } else if (
-        state.wallGazer &&
-        effectiveMode === "pan" &&
-        singleDragTotal < 12 &&
-        singleStartPos &&
-        wasStrokePointer
-      ) {
-        // Tap-to-inspect drawing artist in Wall Gazer mode
-        inspectCanvasAt(singleStartPos.x, singleStartPos.y);
+      } else if (effectiveMode === "pan" && wasStrokePointer) {
+        if (state.wallGazer && singleDragTotal < 12 && singleStartPos) {
+          // Tap-to-inspect drawing artist in Wall Gazer mode
+          inspectCanvasAt(singleStartPos.x, singleStartPos.y);
+        } else if (
+          e.type === "pointerup" &&
+          singleDragTotal >= 12 &&
+          performance.now() - panLastMoveTs < 90
+        ) {
+          startPanInertia(panVelX, panVelY);
+        }
       }
     }
 
@@ -2762,6 +3040,9 @@ if (window.PointerEvent) {
       singleStartPos = { x: t.clientX, y: t.clientY };
       singleLastPos = { x: t.clientX, y: t.clientY };
       singleDragTotal = 0;
+      panVelX = 0;
+      panVelY = 0;
+      panLastMoveTs = performance.now();
       const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
       if (effectiveMode === "draw") {
         if (state.user && state.cloudProfile && !state.cloudProfile.guidelinesAccepted) {
@@ -2815,21 +3096,31 @@ if (window.PointerEvent) {
       const dy = t.clientY - singleLastPos.y;
       singleLastPos = { x: t.clientX, y: t.clientY };
       singleDragTotal += Math.hypot(dx, dy);
-      const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+      const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
       if (effectiveMode === "draw" && drawingActive) {
         hudFade.updatePointer(t.clientX, t.clientY);
         studioAudio.updateStroke(t.clientX, t.clientY, viewW);
-        if (appendDraftSample(t.clientX, t.clientY)) renderCanvas();
+        if (appendDraftSample(t.clientX, t.clientY)) scheduleRender({ hud: false, minimap: false });
       } else if (effectiveMode === "pan") {
+        const nowTs = performance.now();
+        const dt = Math.max(0.004, (nowTs - panLastMoveTs) / 1000);
+        if (dt < 0.12) {
+          panVelX = panVelX * 0.45 + (dx / dt) * 0.55;
+          panVelY = panVelY * 0.45 + (dy / dt) * 0.55;
+        } else {
+          panVelX = 0;
+          panVelY = 0;
+        }
+        panLastMoveTs = nowTs;
         panBy(dx, dy);
       } else if (effectiveMode === "select" && state.selectionBox) {
         state.selectionBox.x1 = t.clientX;
         state.selectionBox.y1 = t.clientY;
-        renderCanvas();
+        scheduleRender({ hud: false, minimap: false });
       } else if (effectiveMode === "zoom" && state.zoomBox) {
         state.zoomBox.x1 = t.clientX;
         state.zoomBox.y1 = t.clientY;
-        renderCanvas();
+        scheduleRender({ hud: false, minimap: false });
       }
     },
     { passive: false }
@@ -2837,7 +3128,7 @@ if (window.PointerEvent) {
 
   const handleTouchEnd = (e) => {
     if (e.touches.length > 0) return;
-    const effectiveMode = state.wallGazer && state.mode === "draw" ? "pan" : state.mode;
+    const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
     if (!multiTouchActive) {
       if (effectiveMode === "draw" && drawingActive) {
         drawingActive = false;
@@ -2862,13 +3153,16 @@ if (window.PointerEvent) {
           const b = screenToWorld(Math.max(box.x0, box.x1), Math.max(box.y0, box.y1));
           selectAreaRect(a.x, a.y, b.x, b.y);
         }
-      } else if (
-        state.wallGazer &&
-        effectiveMode === "pan" &&
-        singleDragTotal < 12 &&
-        singleStartPos
-      ) {
-        inspectCanvasAt(singleStartPos.x, singleStartPos.y);
+      } else if (effectiveMode === "pan") {
+        if (state.wallGazer && singleDragTotal < 12 && singleStartPos) {
+          inspectCanvasAt(singleStartPos.x, singleStartPos.y);
+        } else if (
+          e.type === "touchend" &&
+          singleDragTotal >= 12 &&
+          performance.now() - panLastMoveTs < 90
+        ) {
+          startPanInertia(panVelX, panVelY);
+        }
       }
     }
     multiTouchActive = false;
@@ -2995,8 +3289,10 @@ canvas.addEventListener(
   "wheel",
   (e) => {
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.14 : 0.88;
-    zoomAround(factor, e.clientX - viewW * 0.5, e.clientY - viewH * 0.5);
+    const clamped = Math.max(-180, Math.min(180, e.deltaY));
+    const sensitivity = e.ctrlKey ? 0.0085 : 0.0018;
+    const factor = Math.exp(-clamped * sensitivity);
+    queueSmoothWheelZoom(factor, e.clientX - viewW * 0.5, e.clientY - viewH * 0.5);
   },
   { passive: false }
 );
@@ -3010,11 +3306,18 @@ const elMinimapExpand = document.getElementById("minimap-expand");
 function getCustomMinimapBounds() {
   const hw = minimapView.baseHalfW / Math.max(MINIMAP_ZOOM_MIN, minimapView.zoom);
   const hh = minimapView.baseHalfH / Math.max(MINIMAP_ZOOM_MIN, minimapView.zoom);
+  // Always stay centered on the current viewport unless actively dragging inside the minimap
+  const cx = minimapDrag.active ? minimapView.centerX : state.camera.centerX;
+  const cy = minimapDrag.active ? minimapView.centerY : state.camera.centerY;
+  if (!minimapDrag.active) {
+    minimapView.centerX = cx;
+    minimapView.centerY = cy;
+  }
   return {
-    minX: minimapView.centerX - hw,
-    maxX: minimapView.centerX + hw,
-    minY: minimapView.centerY - hh,
-    maxY: minimapView.centerY + hh
+    minX: cx - hw,
+    maxX: cx + hw,
+    minY: cy - hh,
+    maxY: cy + hh
   };
 }
 
@@ -3098,46 +3401,21 @@ function minimapLocalToWorld(mx, my, tf = state.minimapTransform) {
 
 function zoomMinimapAround(factor, localX, localY) {
   if (!state.showMinimap) return;
-  const rect = minimapCanvas.getBoundingClientRect();
-  const w = Math.max(120, rect.width || 200);
-  const h = Math.max(90, rect.height || 128);
-  const fx = Number.isFinite(localX) ? Math.max(0, Math.min(w, localX)) : w * 0.5;
-  const fy = Number.isFinite(localY) ? Math.max(0, Math.min(h, localY)) : h * 0.5;
-
-  const beforeTf = state.minimapTransform;
-  const focusWorld = beforeTf ? minimapLocalToWorld(fx, fy, beforeTf) : { wx: state.camera.centerX, wy: state.camera.centerY };
-
   ensureCustomMinimapView();
   const oldZoom = minimapView.zoom;
   const nextZoom = Math.max(MINIMAP_ZOOM_MIN, Math.min(MINIMAP_ZOOM_MAX, oldZoom * factor));
   if (Math.abs(nextZoom - oldZoom) < 0.0005) return;
 
   minimapView.zoom = nextZoom;
-
-  // Keep the exact world point under (fx, fy) anchored during zoom
-  const newHalfW = minimapView.baseHalfW / nextZoom;
-  const newHalfH = minimapView.baseHalfH / nextZoom;
-  const spanX = newHalfW * 2;
-  const spanY = newHalfH * 2;
-  const newScale = Math.min(w / Math.max(1, spanX), h / Math.max(1, spanY));
-  const newOffX = (w - spanX * newScale) * 0.5;
-  const newOffY = (h - spanY * newScale) * 0.5;
-
-  // Solve centerX/Y so newOffX + (focusWorld.wx - (centerX - newHalfW)) * newScale === fx
-  minimapView.centerX = Math.max(
-    -WORLD_LIMIT,
-    Math.min(WORLD_LIMIT, focusWorld.wx + newHalfW - (fx - newOffX) / Math.max(1e-6, newScale))
-  );
-  minimapView.centerY = Math.max(
-    -WORLD_LIMIT,
-    Math.min(WORLD_LIMIT, focusWorld.wy + newHalfH - (fy - newOffY) / Math.max(1e-6, newScale))
-  );
+  // Always keep the minimap centered on the current viewport as you zoom in/out
+  minimapView.centerX = state.camera.centerX;
+  minimapView.centerY = state.camera.centerY;
 
   if (minimapDrag.active && minimapDrag.bounds) {
     minimapDrag.bounds = getCustomMinimapBounds();
   }
   updateMinimapZoomBadge();
-  renderCanvas();
+  scheduleRender({ hud: false, minimap: true });
 }
 
 function hitTestMinimapViewport(mx, my, tf = state.minimapTransform) {
@@ -3269,6 +3547,8 @@ function endMinimapDrag(e) {
   }
 
   if (finishedMode === "drag-viewport" || finishedMode === "scrub-viewport") {
+    minimapView.centerX = state.camera.centerX;
+    minimapView.centerY = state.camera.centerY;
     scheduleViewportSave();
   }
   renderCanvas();
@@ -3423,8 +3703,12 @@ minimapCanvas.addEventListener("pointermove", (e) => {
       const dx = midX - minimapDrag.pinchPrevMidX;
       const dy = midY - minimapDrag.pinchPrevMidY;
       if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1) {
-        minimapView.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minimapView.centerX - dx / tf.scale));
-        minimapView.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minimapView.centerY - dy / tf.scale));
+        const nextX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, state.camera.centerX - dx / tf.scale));
+        const nextY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, state.camera.centerY - dy / tf.scale));
+        state.camera.centerX = nextX;
+        state.camera.centerY = nextY;
+        minimapView.centerX = nextX;
+        minimapView.centerY = nextY;
         minimapDrag.bounds = getCustomMinimapBounds();
       }
     }
@@ -3435,7 +3719,7 @@ minimapCanvas.addEventListener("pointermove", (e) => {
     if (Math.abs(ratio - 1) > 0.002) {
       zoomMinimapAround(ratio, midX, midY);
     } else {
-      renderCanvas();
+      scheduleRender({ hud: false, minimap: true });
     }
     return;
   }
@@ -3451,10 +3735,14 @@ minimapCanvas.addEventListener("pointermove", (e) => {
     if (!tf || !tf.scale) return;
     const dx = mx - minimapDrag.startMx;
     const dy = my - minimapDrag.startMy;
-    minimapView.centerX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minimapDrag.panStartCenterX - dx / tf.scale));
-    minimapView.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minimapDrag.panStartCenterY - dy / tf.scale));
+    const nextX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minimapDrag.panStartCenterX - dx / tf.scale));
+    const nextY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, minimapDrag.panStartCenterY - dy / tf.scale));
+    state.camera.centerX = nextX;
+    state.camera.centerY = nextY;
+    minimapView.centerX = nextX;
+    minimapView.centerY = nextY;
     minimapDrag.bounds = getCustomMinimapBounds();
-    renderCanvas();
+    scheduleRender({ hud: false, minimap: true });
     return;
   }
 
@@ -7481,8 +7769,8 @@ document.getElementById("btn-exit-gazer").onclick = () => {
   showNotice("Back to Draw mode — sketch on the wall.");
   renderHUD();
 };
-document.getElementById("btn-zoom-in").onclick = () => zoomAround(1.35);
-document.getElementById("btn-zoom-out").onclick = () => zoomAround(0.74);
+document.getElementById("btn-zoom-in").onclick = () => queueSmoothWheelZoom(1.35, 0, 0);
+document.getElementById("btn-zoom-out").onclick = () => queueSmoothWheelZoom(0.74, 0, 0);
 elZoomReadout.onclick = () => {
   glideCameraTo(state.camera.centerX, state.camera.centerY, 1);
 };
