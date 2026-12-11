@@ -127,6 +127,7 @@ import com.example.data.WallStrokeDeltaBatch
 import com.example.data.WallStrokeMerger
 import com.example.ui.canvas.CameraBoundPresenceOverlay
 import com.example.ui.canvas.FreshInkPulse
+import com.example.ui.canvas.GalleryStrollHelper
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.ActiveStencilControlBar
 import com.example.ui.canvas.ConfirmDeleteSelectedStrokesDialog
@@ -253,6 +254,10 @@ fun GuestWallScreen(
 
     var localState by remember(localStore) { mutableStateOf(localStore.loadState()) }
     var savedCorners by remember(localStore) { mutableStateOf(localStore.loadLocalBookmarks()) }
+    var recentMarks by remember(localStore) { mutableStateOf(localStore.loadRecentMarks("public")) }
+    var stylusDetected by remember { mutableStateOf(false) }
+    var isStrolling by remember { mutableStateOf(false) }
+    val strollVisitedKeys = remember { mutableSetOf<String>() }
     var inspectedStroke by remember { mutableStateOf<WallStroke?>(null) }
     var isRefreshingWall by remember { mutableStateOf(false) }
     var guestMode by remember(initialMode) { mutableStateOf(initialMode) }
@@ -720,7 +725,12 @@ fun GuestWallScreen(
         cameraGlideJob = null
     }
 
-    fun glideCameraTo(targetX: Float, targetY: Float, targetZoom: Float = 1f) {
+    fun glideCameraTo(
+        targetX: Float,
+        targetY: Float,
+        targetZoom: Float = 1f,
+        durationMs: Long = 360L
+    ) {
         hasUserMovedCamera = true
         val tx = targetX.coerceIn(-950_000f, 950_000f)
         val ty = targetY.coerceIn(-950_000f, 950_000f)
@@ -733,12 +743,16 @@ fun GuestWallScreen(
             return
         }
         cameraGlideJob = scope.launch {
-            val durationMs = 360L
+            val useSmoothInOut = durationMs >= 1000L
             val startTime = System.currentTimeMillis()
             while (true) {
                 val elapsed = System.currentTimeMillis() - startTime
                 val t = (elapsed.toFloat() / durationMs).coerceIn(0f, 1f)
-                val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+                val eased = if (useSmoothInOut) {
+                    if (t < 0.5f) 4f * t * t * t else 1f - (-2f * t + 2f) * (-2f * t + 2f) * (-2f * t + 2f) / 2f
+                } else {
+                    1f - (1f - t) * (1f - t) * (1f - t)
+                }
                 cameraState.value = CameraState(
                     centerX = start.centerX + (tx - start.centerX) * eased,
                     centerY = start.centerY + (ty - start.centerY) * eased,
@@ -896,6 +910,37 @@ fun GuestWallScreen(
     LaunchedEffect(anyOverlayOpen) {
         if (!anyOverlayOpen) {
             runCatching { rootFocusRequester.requestFocus() }
+        } else {
+            isStrolling = false
+        }
+    }
+
+    LaunchedEffect(isGazer) {
+        if (!isGazer) isStrolling = false
+    }
+
+    val latestGuestStrokesForStroll by rememberUpdatedState(displayedWallStrokes)
+    LaunchedEffect(isStrolling, isGazer) {
+        if (!isStrolling || !isGazer) return@LaunchedEffect
+        while (isStrolling && isGazer) {
+            val cam = cameraState.value
+            val stop = GalleryStrollHelper.pickNextStop(
+                strokes = latestGuestStrokesForStroll,
+                currentX = cam.centerX,
+                currentY = cam.centerY,
+                visitedKeys = strollVisitedKeys
+            )
+            if (stop == null) {
+                isStrolling = false
+                break
+            }
+            glideCameraTo(
+                targetX = stop.worldX,
+                targetY = stop.worldY,
+                targetZoom = stop.zoom,
+                durationMs = 2200L
+            )
+            delay(7600L)
         }
     }
 
@@ -985,6 +1030,11 @@ fun GuestWallScreen(
                             guestMode = GuestWallMode.WALL_GAZER
                             interactionMode = InteractionMode.PAN
                         }
+                        true
+                    } else false
+                    Key.Slash -> if (event.type == KeyEventType.KeyDown && event.isShiftPressed && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
+                        showPigmentDrawer = false
+                        showShortcutsSheet = true
                         true
                     } else false
                     Key.Slash -> if (event.type == KeyEventType.KeyDown && event.isShiftPressed && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
@@ -1097,6 +1147,20 @@ fun GuestWallScreen(
                     )
                     val (updated, unlocked) = localStore.recordStroke(created)
                     localState = updated
+                    var sumX = 0f
+                    var sumY = 0f
+                    for (p in prepared) {
+                        sumX += p.x
+                        sumY += p.y
+                    }
+                    val inv = 1f / prepared.size.toFloat()
+                    recentMarks = localStore.recordRecentMark(
+                        spaceKey = "public",
+                        x = sumX * inv,
+                        y = sumY * inv,
+                        zoom = cameraState.value.zoom,
+                        toolId = selectedTool.id
+                    )
                     sessionLocalStrokes += 1
                     val shouldNudge = sessionLocalStrokes == 3 ||
                         (sessionLocalStrokes > 3 && (sessionLocalStrokes - 3) % 5 == 0)
@@ -1133,11 +1197,15 @@ fun GuestWallScreen(
             },
             onPanDelta = { dx, dy -> panByScreenDelta(dx, dy) },
             onPanFling = { vx, vy -> flingCamera(vx, vy) },
-            onCancelCameraMotion = { cancelGlide() },
+            onCancelCameraMotion = {
+                if (isStrolling) isStrolling = false
+                cancelGlide()
+            },
             onZoomGesture = { f, fx, fy -> zoomAround(f, fx, fy) },
             onZoomToWorldRect = { minX, minY, maxX, maxY, vw, vh ->
                 zoomToRect(minX, minY, maxX, maxY, vw, vh)
-            }
+            },
+            onStylusDetected = { stylusDetected = true }
         )
 
         // Zero-cost stroke-driven floating nibs & off-screen directional hints
@@ -1937,6 +2005,9 @@ fun GuestWallScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1945,7 +2016,10 @@ fun GuestWallScreen(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable { showStudioSheet = true }
+                                    .clickable {
+                                        isStrolling = false
+                                        showStudioSheet = true
+                                    }
                                     .minimumInteractiveComponentSize()
                                     .testTag("local_open_studio_button")
                             ) {
@@ -1964,18 +2038,74 @@ fun GuestWallScreen(
                             GuestModeChip(
                                 label = stringResource(R.string.mode_pan),
                                 icon = PubWallIcons.PanTool,
-                                selected = interactionMode == InteractionMode.PAN,
+                                selected = !isStrolling && interactionMode == InteractionMode.PAN,
                                 testTag = "guest_gazer_pan",
-                                onClick = { interactionMode = InteractionMode.PAN }
+                                onClick = {
+                                    isStrolling = false
+                                    interactionMode = InteractionMode.PAN
+                                }
                             )
                             GuestModeChip(
                                 label = stringResource(R.string.mode_zoom_box),
                                 icon = PubWallIcons.ZoomIn,
-                                selected = interactionMode == InteractionMode.ZOOM_REGION,
+                                selected = !isStrolling && interactionMode == InteractionMode.ZOOM_REGION,
                                 testTag = "guest_gazer_zoom_box",
-                                onClick = { interactionMode = InteractionMode.ZOOM_REGION }
+                                onClick = {
+                                    isStrolling = false
+                                    interactionMode = InteractionMode.ZOOM_REGION
+                                }
                             )
+                            Surface(
+                                color = if (isStrolling) SageSync else CharcoalPanelElevated,
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isStrolling) LimestonePaperLight.copy(alpha = 0.5f) else SageSync.copy(alpha = 0.45f)
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        if (isStrolling) {
+                                            isStrolling = false
+                                            cancelGlide()
+                                        } else {
+                                            if (displayedWallStrokes.isEmpty()) {
+                                                notice = "No artwork loaded to stroll through yet."
+                                            } else {
+                                                interactionMode = InteractionMode.PAN
+                                                isStrolling = true
+                                            }
+                                        }
+                                    }
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("gazer_stroll_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isStrolling) PubWallIcons.Pause else PubWallIcons.PlayArrow,
+                                        contentDescription = stringResource(R.string.gazer_stroll_content_desc),
+                                        tint = if (isStrolling) EspressoInk else LimestonePaperLight,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            if (isStrolling) R.string.gazer_stroll_pause else R.string.gazer_stroll_start
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = if (isStrolling) EspressoInk else LimestonePaperLight,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
+
+                        Spacer(modifier = Modifier.width(6.dp))
 
                         Surface(
                             color = TerracottaPrimary,
@@ -1983,6 +2113,7 @@ fun GuestWallScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .clickable {
+                                    isStrolling = false
                                     guestMode = GuestWallMode.TRY_NOW
                                     interactionMode = InteractionMode.DRAW
                                 }
@@ -2024,6 +2155,7 @@ fun GuestWallScreen(
                         isWideScreen = isWideScreen,
                         totalStrokes = profile.totalStrokes,
                         activeDays = profile.activeDays,
+                        stylusDetected = stylusDetected,
                         onSelectTool = { selectAndPersistTool(it) },
                         onSelectColor = { selectAndPersistColor(it) },
                         onLockedMasterPigmentTap = {
@@ -2302,6 +2434,7 @@ fun GuestWallScreen(
             loadedSectorCount = sectorStrokeCache.size,
             sectors = sectors,
             savedCorners = savedCorners,
+            recentMarks = recentMarks,
             onDismiss = { showAtlasSheet = false },
             onJumpOrigin = { glideCameraTo(0f, 0f, 1f) },
             onCenterArtwork = {
@@ -2320,6 +2453,15 @@ fun GuestWallScreen(
             onJumpSector = { cx, cy ->
                 val (wx, wy) = WallSectorMath.sectorCenterWorld(cx, cy)
                 glideCameraTo(wx, wy, 0.85f)
+            },
+            onJumpRecentMark = { mark ->
+                glideCameraTo(mark.x, mark.y, mark.zoom)
+            },
+            onPinRecentMark = { mark ->
+                val sec = WallSectorMath.parseSector(mark.chunkId)
+                val label = if (sec != null) "Sector (${sec.first}, ${sec.second})" else "Saved Sketch"
+                savedCorners = localStore.addLocalBookmark(label, mark.x, mark.y, mark.zoom)
+                notice = "Pinned corner \"$label\""
             },
             onPinCurrentCorner = { label ->
                 val cur = cameraState.value
@@ -2605,7 +2747,8 @@ private fun GuestCameraBoundWallCanvas(
     onPanFling: (Float, Float) -> Unit,
     onCancelCameraMotion: () -> Unit,
     onZoomGesture: (Float, Float, Float) -> Unit,
-    onZoomToWorldRect: (Float, Float, Float, Float, Float, Float) -> Unit
+    onZoomToWorldRect: (Float, Float, Float, Float, Float, Float) -> Unit,
+    onStylusDetected: (() -> Unit)? = null
 ) {
     val camera by cameraState.collectAsStateWithLifecycle()
     InfiniteWallCanvas(
@@ -2641,7 +2784,8 @@ private fun GuestCameraBoundWallCanvas(
         onPanFling = onPanFling,
         onCancelCameraMotion = onCancelCameraMotion,
         onZoomGesture = onZoomGesture,
-        onZoomToWorldRect = onZoomToWorldRect
+        onZoomToWorldRect = onZoomToWorldRect,
+        onStylusDetected = onStylusDetected
     )
 }
 

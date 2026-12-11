@@ -207,6 +207,7 @@ service cloud.firestore {
              data.pointsY is list &&
              data.pointsY.size() == data.pointsX.size() &&
              data.pointsY[0] is number &&
+             (!('pointsP' in data) || (data.pointsP is list && data.pointsP.size() == data.pointsX.size() && data.pointsP[0] is number)) &&
              data.minX is number && data.minX >= -1000000 && data.minX <= 1000000 &&
              data.minY is number && data.minY >= -1000000 && data.minY <= 1000000 &&
              data.maxX is number && data.maxX >= data.minX && data.maxX <= 1000000 &&
@@ -267,6 +268,7 @@ service cloud.firestore {
              data.pointsY is list &&
              data.pointsY.size() == data.pointsX.size() &&
              data.pointsY[0] is number &&
+             (!('pointsP' in data) || (data.pointsP is list && data.pointsP.size() == data.pointsX.size() && data.pointsP[0] is number)) &&
              data.minX is number && data.minX >= -1000000 && data.minX <= 1000000 &&
              data.minY is number && data.minY >= -1000000 && data.minY <= 1000000 &&
              data.maxX is number && data.maxX >= data.minX && data.maxX <= 1000000 &&
@@ -451,7 +453,7 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'userId', 'authorName', 'visibility', 'toolId', 'colorArgb',
           'strokeWidth', 'opacity', 'blendMode', 'stencil', 'seed', 'chunkId',
-          'pointsX', 'pointsY', 'minX', 'minY', 'maxX', 'maxY', 'createdAt'
+          'pointsX', 'pointsY', 'pointsP', 'minX', 'minY', 'maxX', 'maxY', 'createdAt'
         ]) &&
         incoming().userId == request.auth.uid &&
         incoming().createdAt is timestamp &&
@@ -688,7 +690,7 @@ service cloud.firestore {
           incoming().keys().hasOnly([
             'userId', 'authorName', 'visibility', 'toolId', 'colorArgb',
             'strokeWidth', 'opacity', 'blendMode', 'stencil', 'seed', 'chunkId',
-            'pointsX', 'pointsY', 'minX', 'minY', 'maxX', 'maxY', 'createdAt'
+            'pointsX', 'pointsY', 'pointsP', 'minX', 'minY', 'maxX', 'maxY', 'createdAt'
           ]) &&
           incoming().userId == request.auth.uid &&
           incoming().createdAt is timestamp &&

@@ -419,11 +419,13 @@ class LocalDeviceWallStore(context: Context) {
         private const val KEY_STUDIO_SOUND_VOLUME = "studio_sound_volume"
         private const val KEY_HAS_SAVED_VIEWPORT = "has_saved_viewport"
         private const val KEY_LOCAL_BOOKMARKS_JSON = "local_bookmarks_json"
+        private const val KEY_RECENT_MARKS_JSON = "recent_marks_json_v1"
         private const val KEY_GRID_STYLE = "wall_grid_style"
 
         private const val DEFAULT_LOCAL_ARTIST_NAME = "Local Artist"
         private const val MAX_STORED_LOCAL_STROKES = 400
         private const val MAX_BOOKMARKS = 30
+        private const val MAX_RECENT_MARKS = 10
 
         fun sanitizeLocalArtistName(raw: String): String {
             val trimmed = raw.trim().replace(Regex("\\s+"), " ")
@@ -453,12 +455,18 @@ class LocalDeviceWallStore(context: Context) {
                 }
                 val xs = JSONArray()
                 val ys = JSONArray()
+                val extractedP = StrokeSimplifier.extractPressureList(s.points)
                 for (pt in s.points) {
                     xs.put(pt.x.toDouble())
                     ys.put(pt.y.toDouble())
                 }
                 obj.put("xs", xs)
                 obj.put("ys", ys)
+                if (extractedP != null) {
+                    val ps = JSONArray()
+                    for (pv in extractedP) ps.put(pv)
+                    obj.put("ps", ps)
+                }
                 array.put(obj)
             }
             return array.toString()
@@ -491,11 +499,13 @@ class LocalDeviceWallStore(context: Context) {
                     }
                     val xs = obj.optJSONArray("xs") ?: continue
                     val ys = obj.optJSONArray("ys") ?: continue
+                    val ps = obj.optJSONArray("ps")
                     val count = minOf(xs.length(), ys.length())
                     if (count < 2) continue
                     val points = ArrayList<StrokePoint>(count)
                     for (p in 0 until count) {
-                        points.add(StrokePoint(xs.optDouble(p, 0.0).toFloat(), ys.optDouble(p, 0.0).toFloat()))
+                        val pv = if (ps != null && ps.length() == count) ps.optDouble(p, -1.0).toFloat() else -1f
+                        points.add(StrokePoint(xs.optDouble(p, 0.0).toFloat(), ys.optDouble(p, 0.0).toFloat(), pv))
                     }
                     list.add(
                         PendingTrialStroke(
@@ -516,5 +526,99 @@ class LocalDeviceWallStore(context: Context) {
                 emptyList()
             }
         }
+    }
+
+    fun loadRecentMarks(spaceKey: String = "public"): List<RecentMarkSpot> {
+        val raw = prefs.getString(KEY_RECENT_MARKS_JSON, null) ?: return emptyList()
+        return try {
+            val root = JSONObject(raw)
+            val arr = root.optJSONArray(spaceKey) ?: return emptyList()
+            val out = ArrayList<RecentMarkSpot>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").takeIf { it.isNotBlank() } ?: continue
+                val x = obj.optDouble("x", 0.0).toFloat()
+                val y = obj.optDouble("y", 0.0).toFloat()
+                val zoom = obj.optDouble("zoom", 1.0).toFloat().coerceIn(0.25f, 3.0f)
+                val chunkId = obj.optString("chunkId", WallSectorMath.chunkIdFor(x, y))
+                val toolId = obj.optString("toolId", DrawingTool.GRAPHITE_PENCIL.id)
+                val strokeCount = obj.optInt("strokeCount", 1).coerceAtLeast(1)
+                val updatedAtMs = obj.optLong("updatedAtMs", 0L)
+                out.add(RecentMarkSpot(id, x, y, zoom, chunkId, toolId, strokeCount, updatedAtMs))
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun recordRecentMark(
+        spaceKey: String = "public",
+        x: Float,
+        y: Float,
+        zoom: Float,
+        toolId: String
+    ): List<RecentMarkSpot> {
+        val now = System.currentTimeMillis()
+        val current = loadRecentMarks(spaceKey).toMutableList()
+        val existingIdx = current.indexOfFirst {
+            kotlin.math.hypot((it.x - x).toDouble(), (it.y - y).toDouble()) <= 480.0
+        }
+        val clampedZoom = zoom.coerceIn(0.25f, 2.5f)
+        val chunkId = WallSectorMath.chunkIdFor(x, y)
+        if (existingIdx >= 0) {
+            val prev = current.removeAt(existingIdx)
+            current.add(
+                0,
+                prev.copy(
+                    x = x,
+                    y = y,
+                    zoom = clampedZoom,
+                    chunkId = chunkId,
+                    toolId = toolId,
+                    strokeCount = prev.strokeCount + 1,
+                    updatedAtMs = now
+                )
+            )
+        } else {
+            current.add(
+                0,
+                RecentMarkSpot(
+                    id = "mk_${now}_${(100..999).random()}",
+                    x = x,
+                    y = y,
+                    zoom = clampedZoom,
+                    chunkId = chunkId,
+                    toolId = toolId,
+                    strokeCount = 1,
+                    updatedAtMs = now
+                )
+            )
+        }
+        val trimmed = current.take(MAX_RECENT_MARKS)
+        try {
+            val raw = prefs.getString(KEY_RECENT_MARKS_JSON, null)
+            val root = if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+            val arr = JSONArray()
+            for (spot in trimmed) {
+                arr.put(
+                    JSONObject().apply {
+                        put("id", spot.id)
+                        put("x", spot.x.toDouble())
+                        put("y", spot.y.toDouble())
+                        put("zoom", spot.zoom.toDouble())
+                        put("chunkId", spot.chunkId)
+                        put("toolId", spot.toolId)
+                        put("strokeCount", spot.strokeCount)
+                        put("updatedAtMs", spot.updatedAtMs)
+                    }
+                )
+            }
+            root.put(spaceKey, arr)
+            prefs.edit().putString(KEY_RECENT_MARKS_JSON, root.toString()).apply()
+        } catch (_: Exception) {
+            // Ignore SharedPreferences write errors
+        }
+        return trimmed
     }
 }

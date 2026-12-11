@@ -621,6 +621,9 @@ export class CloudWallBridge {
       maxY: strokeData.maxY,
       createdAt: this.sdk.serverTimestamp()
     };
+    if (Array.isArray(strokeData.pointsP) && strokeData.pointsP.length === strokeData.pointsX.length) {
+      strokePayload.pointsP = strokeData.pointsP;
+    }
     if (strokeData.stencil && typeof strokeData.stencil === "object") {
       strokePayload.stencil = {
         shape: String(strokeData.stencil.shape || "circle"),
@@ -632,10 +635,7 @@ export class CloudWallBridge {
       };
     }
 
-    const batch = this.sdk.writeBatch(this.db);
-    batch.set(strokeRef, strokePayload);
-
-    batch.update(userRef, {
+    const userUpdate = {
       totalStrokes: Number(profile.totalStrokes || 0) + 1,
       activeDays: nextActiveDays,
       currentStreak: nextStreak,
@@ -644,9 +644,26 @@ export class CloudWallBridge {
       hourBucket,
       strokesThisHour: usedThisHour + 1,
       updatedAt: this.sdk.serverTimestamp()
-    });
+    };
 
-    await batch.commit();
+    const commitWithPayload = async (payloadToCommit) => {
+      const batch = this.sdk.writeBatch(this.db);
+      batch.set(strokeRef, payloadToCommit);
+      batch.update(userRef, userUpdate);
+      await batch.commit();
+    };
+
+    try {
+      await commitWithPayload(strokePayload);
+    } catch (err) {
+      if (strokePayload.pointsP && err?.code === "permission-denied") {
+        const fallbackPayload = { ...strokePayload };
+        delete fallbackPayload.pointsP;
+        await commitWithPayload(fallbackPayload);
+      } else {
+        throw err;
+      }
+    }
     return strokeId;
   }
 
@@ -1362,6 +1379,9 @@ export class CloudWallBridge {
       maxY: strokeData.maxY,
       createdAt: this.sdk.serverTimestamp()
     };
+    if (Array.isArray(strokeData.pointsP) && strokeData.pointsP.length === strokeData.pointsX.length) {
+      payload.pointsP = strokeData.pointsP;
+    }
     if (strokeData.stencil && typeof strokeData.stencil === "object") {
       payload.stencil = {
         shape: String(strokeData.stencil.shape || "circle"),
@@ -1372,7 +1392,17 @@ export class CloudWallBridge {
         invert: Boolean(strokeData.stencil.invert)
       };
     }
-    await this.sdk.setDoc(strokeRef, payload);
+    try {
+      await this.sdk.setDoc(strokeRef, payload);
+    } catch (err) {
+      if (payload.pointsP && err?.code === "permission-denied") {
+        const fallbackPayload = { ...payload };
+        delete fallbackPayload.pointsP;
+        await this.sdk.setDoc(strokeRef, fallbackPayload);
+        return { id: strokeId, ...fallbackPayload, createdAtMs: Date.now() };
+      }
+      throw err;
+    }
     return { id: strokeId, ...payload, createdAtMs: Date.now() };
   }
 

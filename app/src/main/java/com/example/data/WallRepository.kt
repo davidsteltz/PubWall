@@ -666,6 +666,7 @@ class WallRepository(
 
             val pointsX = points.map { it.x.toDouble() }
             val pointsY = points.map { it.y.toDouble() }
+            val pointsP = StrokeSimplifier.extractPressureList(points)
             var minX = Double.POSITIVE_INFINITY
             var minY = Double.POSITIVE_INFINITY
             var maxX = Double.NEGATIVE_INFINITY
@@ -710,6 +711,9 @@ class WallRepository(
                 put("chunkId", chunkId)
                 put("pointsX", pointsX)
                 put("pointsY", pointsY)
+                if (pointsP != null) {
+                    put("pointsP", pointsP)
+                }
                 put("minX", minX)
                 put("minY", minY)
                 put("maxX", maxX)
@@ -729,10 +733,21 @@ class WallRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
-            val batch = db.batch()
-            batch.set(strokeRef, strokePayload)
-            batch.update(userRef, profileUpdate)
-            batch.commit().await()
+            try {
+                val batch = db.batch()
+                batch.set(strokeRef, strokePayload)
+                batch.update(userRef, profileUpdate)
+                batch.commit().await()
+            } catch (err: FirebaseFirestoreException) {
+                if (pointsP != null && err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    val fallbackBatch = db.batch()
+                    fallbackBatch.set(strokeRef, strokePayload - "pointsP")
+                    fallbackBatch.update(userRef, profileUpdate)
+                    fallbackBatch.commit().await()
+                } else {
+                    throw err
+                }
+            }
 
             Result.success(strokeRef.id)
         } catch (e: CancellationException) {

@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -73,9 +75,11 @@ import com.example.data.DrawingTool
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PerformanceSettings
 import com.example.data.QuotaClock
+import com.example.data.RecentMarkSpot
 import com.example.data.SavedCorner
 import com.example.data.SectorSummary
 import com.example.data.WallSectorMath
+import kotlin.math.hypot
 import com.example.ui.canvas.MasterPigmentsStudioCard
 import com.example.ui.theme.EspressoInk
 import com.example.ui.theme.LimestoneBorder
@@ -802,6 +806,16 @@ fun ArtistStudioSheet(
                         testTag = "studio_shortcuts_tip"
                     )
                 }
+                if (onOpenShortcuts != null) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    KeyboardShortcutsTipBar(
+                        onClick = {
+                            onDismiss()
+                            onOpenShortcuts()
+                        },
+                        testTag = "studio_shortcuts_tip"
+                    )
+                }
                 Spacer(modifier = Modifier.height(14.dp))
                 StudioVersionFooter(
                     syncModeLabel = "Cloud",
@@ -928,7 +942,18 @@ private fun StudioMetricCard(
     }
 }
 
-private enum class AtlasPlaceTab { PINNED, SECTORS }
+private enum class AtlasPlaceTab { RECENT, PINNED, SECTORS }
+
+private fun formatRelativeMarkTime(updatedAtMs: Long, justNowLabel: String): String {
+    if (updatedAtMs <= 0L) return justNowLabel
+    val diffSec = ((System.currentTimeMillis() - updatedAtMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> justNowLabel
+        diffSec < 3600L -> "${diffSec / 60L}m ago"
+        diffSec < 86400L -> "${diffSec / 3600L}h ago"
+        else -> "${diffSec / 86400L}d ago"
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -941,11 +966,14 @@ fun WallAtlasSheet(
     loadedSectorCount: Int = 0,
     sectors: List<SectorSummary>,
     savedCorners: List<SavedCorner> = emptyList(),
+    recentMarks: List<RecentMarkSpot> = emptyList(),
     onDismiss: () -> Unit,
     onJumpOrigin: () -> Unit,
     onCenterArtwork: () -> Unit,
     onRandomArtwork: () -> Unit,
     onJumpSector: (Int, Int) -> Unit,
+    onJumpRecentMark: ((RecentMarkSpot) -> Unit)? = null,
+    onPinRecentMark: ((RecentMarkSpot) -> Unit)? = null,
     onPinCurrentCorner: ((String) -> Unit)? = null,
     onJumpCorner: ((SavedCorner) -> Unit)? = null,
     onDeleteCorner: ((String) -> Unit)? = null,
@@ -962,12 +990,22 @@ fun WallAtlasSheet(
     var pinLabelDraft by remember(currentSector) {
         mutableStateOf("Sector (${currentSector.first}, ${currentSector.second})")
     }
+    val canShowRecentTab = onJumpRecentMark != null || recentMarks.isNotEmpty()
     val canShowPinnedTab = onPinCurrentCorner != null || savedCorners.isNotEmpty()
     var activeTab by remember {
         mutableStateOf(
-            if (savedCorners.isNotEmpty()) AtlasPlaceTab.PINNED else AtlasPlaceTab.SECTORS
+            when {
+                recentMarks.isNotEmpty() -> AtlasPlaceTab.RECENT
+                savedCorners.isNotEmpty() -> AtlasPlaceTab.PINNED
+                else -> AtlasPlaceTab.SECTORS
+            }
         )
     }
+    val latestMark = recentMarks.firstOrNull()
+    val showReturnToLastSketch = latestMark != null &&
+        onJumpRecentMark != null &&
+        hypot((latestMark.x - cameraX).toDouble(), (latestMark.y - cameraY).toDouble()) > 600.0
+    val justNowLabel = stringResource(R.string.atlas_recent_just_now)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1104,34 +1142,96 @@ fun WallAtlasSheet(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+
+                        if (showReturnToLastSketch && latestMark != null && onJumpRecentMark != null) {
+                            val latestSec = WallSectorMath.parseSector(latestMark.chunkId)
+                            val latestSecText = if (latestSec != null) {
+                                "Sector (${latestSec.first}, ${latestSec.second})"
+                            } else {
+                                "Last spot"
+                            }
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(OchreGold.copy(alpha = 0.22f))
+                                    .minimumInteractiveComponentSize()
+                                    .clickable {
+                                        onJumpRecentMark(latestMark)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 11.dp)
+                                    .testTag("atlas_return_last_sketch"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = PubWallIcons.Brush,
+                                        contentDescription = null,
+                                        tint = OchreContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.atlas_return_last_sketch),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = OchreContainer
+                                    )
+                                }
+                                Text(
+                                    text = "$latestSecText · ${formatRelativeMarkTime(latestMark.updatedAtMs, justNowLabel)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LimestonePaperLight.copy(alpha = 0.85f),
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // 2. Segmented Places Header (Pinned | Sectors) + Inline Pin Button
+            // 2. Segmented Places Header (My Marks | Pinned | Sectors) + Inline Pin Button
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (canShowPinnedTab) {
+                        if (canShowPinnedTab || canShowRecentTab) {
                             Surface(
                                 color = LimestoneCanvas,
                                 shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, LimestoneBorder)
+                                border = BorderStroke(1.dp, LimestoneBorder),
+                                modifier = Modifier.weight(1f, fill = false)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(3.dp),
+                                    modifier = Modifier
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(3.dp),
                                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    AtlasSegmentTab(
-                                        label = "${stringResource(R.string.atlas_tab_pinned)} (${savedCorners.size})",
-                                        selected = activeTab == AtlasPlaceTab.PINNED,
-                                        testTag = "atlas_tab_pinned",
-                                        onClick = { activeTab = AtlasPlaceTab.PINNED }
-                                    )
+                                    if (canShowRecentTab) {
+                                        AtlasSegmentTab(
+                                            label = "${stringResource(R.string.atlas_tab_recent)} (${recentMarks.size})",
+                                            selected = activeTab == AtlasPlaceTab.RECENT,
+                                            testTag = "atlas_tab_recent",
+                                            onClick = { activeTab = AtlasPlaceTab.RECENT }
+                                        )
+                                    }
+                                    if (canShowPinnedTab) {
+                                        AtlasSegmentTab(
+                                            label = "${stringResource(R.string.atlas_tab_pinned)} (${savedCorners.size})",
+                                            selected = activeTab == AtlasPlaceTab.PINNED,
+                                            testTag = "atlas_tab_pinned",
+                                            onClick = { activeTab = AtlasPlaceTab.PINNED }
+                                        )
+                                    }
                                     AtlasSegmentTab(
                                         label = "${stringResource(R.string.atlas_tab_sectors)} (${sectors.size})",
                                         selected = activeTab == AtlasPlaceTab.SECTORS,
@@ -1144,7 +1244,8 @@ fun WallAtlasSheet(
                             Text(
                                 text = "${stringResource(R.string.explorer_active_sectors)} (${sectors.size})",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = EspressoInk
+                                color = EspressoInk,
+                                modifier = Modifier.weight(1f)
                             )
                         }
 
@@ -1168,9 +1269,9 @@ fun WallAtlasSheet(
                                     .testTag("atlas_pin_spot_toggle")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
                                         imageVector = PubWallIcons.BookmarkAdd,
@@ -1231,8 +1332,120 @@ fun WallAtlasSheet(
                 }
             }
 
-            // Tab Content: Pinned Corners OR Active Sectors
-            if (canShowPinnedTab && activeTab == AtlasPlaceTab.PINNED) {
+            // Tab Content: My Marks OR Pinned Corners OR Active Sectors
+            if (canShowRecentTab && activeTab == AtlasPlaceTab.RECENT) {
+                if (recentMarks.isEmpty()) {
+                    item {
+                        Surface(
+                            color = LimestoneCanvas,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, LimestoneBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = stringResource(R.string.atlas_recent_marks_empty),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                } else {
+                    items(recentMarks, key = { it.id }) { mark ->
+                        val sec = WallSectorMath.parseSector(mark.chunkId)
+                        val title = if (sec != null) {
+                            "Sector (${sec.first}, ${sec.second})"
+                        } else {
+                            "X ${mark.x.toInt()}, Y ${mark.y.toInt()}"
+                        }
+                        val tool = DrawingTool.fromId(mark.toolId)
+                        val relTime = formatRelativeMarkTime(mark.updatedAtMs, justNowLabel)
+                        val strokeLabel = if (mark.strokeCount == 1) "1 stroke" else "${mark.strokeCount} strokes"
+                        Surface(
+                            color = LimestoneCanvas,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, LimestoneBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onJumpRecentMark?.invoke(mark)
+                                    onDismiss()
+                                }
+                                .testTag("atlas_recent_mark_${mark.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(TerracottaContainer.copy(alpha = 0.45f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = toolIcon(tool),
+                                        contentDescription = null,
+                                        tint = TerracottaPrimary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = EspressoInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$relTime · $strokeLabel · ${tool.shortName}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (onPinRecentMark != null) {
+                                    Surface(
+                                        color = LimestonePaperLight,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.55f)),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onPinRecentMark(mark) }
+                                            .testTag("atlas_pin_recent_${mark.id}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = PubWallIcons.BookmarkAdd,
+                                                contentDescription = stringResource(R.string.atlas_recent_pin_action),
+                                                tint = OchreGold,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.atlas_recent_pin_action),
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.SemiBold
+                                                ),
+                                                color = EspressoInk
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (canShowPinnedTab && activeTab == AtlasPlaceTab.PINNED) {
                 if (savedCorners.isEmpty()) {
                     item {
                         Surface(

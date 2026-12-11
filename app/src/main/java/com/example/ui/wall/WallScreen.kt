@@ -59,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -125,6 +126,7 @@ import com.example.data.WallStrokeCacheStore
 import com.example.data.WallStrokeMerger
 import com.example.ui.canvas.CameraBoundPresenceOverlay
 import com.example.ui.canvas.FreshInkPulse
+import com.example.ui.canvas.GalleryStrollHelper
 import com.example.ui.canvas.InfiniteWallCanvas
 import com.example.ui.canvas.ActiveStencilControlBar
 import com.example.ui.canvas.ConfirmDeleteSelectedStrokesDialog
@@ -327,6 +329,13 @@ fun WallScreen(
     var directModDeleteStroke by remember { mutableStateOf<WallStroke?>(null) }
     val tipStore = remember(context) { LocalDeviceWallStore(context) }
     var showNavTip by remember(tipStore) { mutableStateOf(!tipStore.isNavTipDismissed()) }
+    var stylusDetected by remember { mutableStateOf(false) }
+    val recentMarksSpaceKey = uiState.activePrivateStudio?.id?.let { "studio:$it" } ?: "public"
+    var recentMarks by remember(tipStore, recentMarksSpaceKey) {
+        mutableStateOf(tipStore.loadRecentMarks(recentMarksSpaceKey))
+    }
+    var isStrolling by remember { mutableStateOf(false) }
+    val strollVisitedKeys = remember(recentMarksSpaceKey) { mutableSetOf<String>() }
     var gridStyle by remember(tipStore) {
         mutableStateOf(WallGridStyle.fromId(tipStore.loadGridStyleId()))
     }
@@ -443,6 +452,35 @@ fun WallScreen(
     LaunchedEffect(anyOverlayOpen, uiState.wallGazerMode) {
         if (anyOverlayOpen || uiState.wallGazerMode) {
             hudFade.wakeNow()
+        }
+        if (anyOverlayOpen || !uiState.wallGazerMode) {
+            isStrolling = false
+        }
+    }
+
+    val latestStrokesForStroll by rememberUpdatedState(strokes)
+    LaunchedEffect(isStrolling, uiState.wallGazerMode, recentMarksSpaceKey) {
+        if (!isStrolling || !uiState.wallGazerMode) return@LaunchedEffect
+        while (isStrolling && uiState.wallGazerMode) {
+            val cam = viewModel.cameraState.value
+            val stop = GalleryStrollHelper.pickNextStop(
+                strokes = latestStrokesForStroll,
+                currentX = cam.centerX,
+                currentY = cam.centerY,
+                visitedKeys = strollVisitedKeys
+            )
+            if (stop == null) {
+                isStrolling = false
+                break
+            }
+            viewModel.jumpToWorldPoint(
+                worldX = stop.worldX,
+                worldY = stop.worldY,
+                targetZoom = stop.zoom,
+                animate = true,
+                durationMs = 2200L
+            )
+            delay(7600L)
         }
     }
 
@@ -662,6 +700,23 @@ fun WallScreen(
             onExtendStroke = { viewModel.extendStroke(it) },
             onFinishStroke = {
                 hudFade.onStrokeEnd(cancelled = false)
+                val draftSnapshot = viewModel.draftPointsState
+                if (!uiState.wallGazerMode && !uiState.isCurrentSpaceReadOnly && draftSnapshot.size >= 2) {
+                    var sumX = 0f
+                    var sumY = 0f
+                    for (p in draftSnapshot) {
+                        sumX += p.x
+                        sumY += p.y
+                    }
+                    val inv = 1f / draftSnapshot.size.toFloat()
+                    recentMarks = tipStore.recordRecentMark(
+                        spaceKey = recentMarksSpaceKey,
+                        x = sumX * inv,
+                        y = sumY * inv,
+                        zoom = viewModel.cameraState.value.zoom,
+                        toolId = uiState.selectedTool.id
+                    )
+                }
                 viewModel.finishStroke()
             },
             onCancelDraft = {
@@ -686,11 +741,15 @@ fun WallScreen(
             onStrokeSoundEnd = { soundEngine.endStroke() },
             onPanDelta = { dx, dy -> viewModel.panCameraByScreenDelta(dx, dy) },
             onPanFling = { vx, vy -> viewModel.flingCamera(vx, vy) },
-            onCancelCameraMotion = { viewModel.cancelCameraGlide() },
+            onCancelCameraMotion = {
+                if (isStrolling) isStrolling = false
+                viewModel.cancelCameraGlide()
+            },
             onZoomGesture = { factor, fx, fy -> viewModel.zoomCameraAroundPoint(factor, fx, fy) },
             onZoomToWorldRect = { minX, minY, maxX, maxY, vw, vh ->
                 viewModel.zoomToWorldRect(minX, minY, maxX, maxY, vw, vh)
-            }
+            },
+            onStylusDetected = { stylusDetected = true }
         )
 
         // Zero-cost stroke-driven floating nibs & off-screen directional hints
@@ -1747,6 +1806,9 @@ fun WallScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1755,7 +1817,10 @@ fun WallScreen(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable { showStudioSheet = true }
+                                    .clickable {
+                                        isStrolling = false
+                                        showStudioSheet = true
+                                    }
                                     .minimumInteractiveComponentSize()
                                     .testTag("open_studio_button")
                             ) {
@@ -1774,25 +1839,84 @@ fun WallScreen(
                             ModeChip(
                                 label = stringResource(R.string.mode_pan),
                                 icon = PubWallIcons.PanTool,
-                                selected = uiState.interactionMode == InteractionMode.PAN,
+                                selected = !isStrolling && uiState.interactionMode == InteractionMode.PAN,
                                 testTag = "gazer_mode_pan_button",
-                                onClick = { viewModel.selectMode(InteractionMode.PAN) }
+                                onClick = {
+                                    isStrolling = false
+                                    viewModel.selectMode(InteractionMode.PAN)
+                                }
                             )
                             ModeChip(
                                 label = stringResource(R.string.mode_zoom_box),
                                 icon = PubWallIcons.ZoomIn,
-                                selected = uiState.interactionMode == InteractionMode.ZOOM_REGION,
+                                selected = !isStrolling && uiState.interactionMode == InteractionMode.ZOOM_REGION,
                                 testTag = "gazer_mode_zoom_box_button",
-                                onClick = { viewModel.selectMode(InteractionMode.ZOOM_REGION) }
+                                onClick = {
+                                    isStrolling = false
+                                    viewModel.selectMode(InteractionMode.ZOOM_REGION)
+                                }
                             )
+                            Surface(
+                                color = if (isStrolling) SageSync else CharcoalPanelElevated,
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isStrolling) LimestonePaperLight.copy(alpha = 0.5f) else SageSync.copy(alpha = 0.45f)
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        if (isStrolling) {
+                                            isStrolling = false
+                                            viewModel.cancelCameraGlide()
+                                        } else {
+                                            if (strokes.isEmpty()) {
+                                                gridNotice = "No artwork loaded to stroll through yet."
+                                            } else {
+                                                viewModel.selectMode(InteractionMode.PAN)
+                                                isStrolling = true
+                                            }
+                                        }
+                                    }
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("gazer_stroll_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isStrolling) PubWallIcons.Pause else PubWallIcons.PlayArrow,
+                                        contentDescription = stringResource(R.string.gazer_stroll_content_desc),
+                                        tint = if (isStrolling) EspressoInk else LimestonePaperLight,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            if (isStrolling) R.string.gazer_stroll_pause else R.string.gazer_stroll_start
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = if (isStrolling) EspressoInk else LimestonePaperLight,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
+
+                        Spacer(modifier = Modifier.width(6.dp))
 
                         Surface(
                             color = TerracottaPrimary,
                             shape = RoundedCornerShape(50),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .clickable { viewModel.setWallGazerMode(false) }
+                                .clickable {
+                                    isStrolling = false
+                                    viewModel.setWallGazerMode(false)
+                                }
                                 .minimumInteractiveComponentSize()
                                 .testTag("exit_wall_gazer_button")
                         ) {
@@ -1839,6 +1963,8 @@ fun WallScreen(
                     totalStrokes = uiState.profile.totalStrokes,
                     activeDays = uiState.profile.activeDays,
                     allToolsUnlocked = uiState.allToolsUnlockedInCurrentSpace,
+                    stylusDetected = stylusDetected,
+                    surfaceTone = uiState.activeSurfaceTone,
                     onSelectTool = { tool ->
                         val unlocked = uiState.allToolsUnlockedInCurrentSpace || tool.isUnlocked(
                             uiState.profile.totalStrokes,
@@ -2137,11 +2263,24 @@ fun WallScreen(
             loadedSectorCount = uiState.loadedSectorCount,
             sectors = viewModel.computeActiveSectors(strokes),
             savedCorners = uiState.activeBookmarks,
+            recentMarks = recentMarks,
             onDismiss = { showAtlasSheet = false },
             onJumpOrigin = { viewModel.jumpToWorldPoint(0f, 0f, 1f) },
             onCenterArtwork = { viewModel.centerOnArtwork(strokes) },
             onRandomArtwork = { viewModel.jumpToRandomArtwork(strokes) },
             onJumpSector = { cx, cy -> viewModel.jumpToSector(cx, cy) },
+            onJumpRecentMark = { mark ->
+                viewModel.jumpToWorldPoint(mark.x, mark.y, mark.zoom)
+            },
+            onPinRecentMark = if (!uiState.isInPrivateStudio || !uiState.isCurrentSpaceReadOnly) {
+                { mark ->
+                    val sec = WallSectorMath.parseSector(mark.chunkId)
+                    val label = if (sec != null) "Sector (${sec.first}, ${sec.second})" else "Saved Sketch"
+                    viewModel.pinCornerAt(label, mark.x, mark.y, mark.zoom)
+                }
+            } else {
+                null
+            },
             onPinCurrentCorner = if (!uiState.isInPrivateStudio || !uiState.isCurrentSpaceReadOnly) {
                 { label -> viewModel.pinCurrentCorner(label) }
             } else {
@@ -2635,7 +2774,8 @@ private fun CameraBoundWallCanvas(
     onPanFling: (Float, Float) -> Unit,
     onCancelCameraMotion: () -> Unit,
     onZoomGesture: (Float, Float, Float) -> Unit,
-    onZoomToWorldRect: (Float, Float, Float, Float, Float, Float) -> Unit
+    onZoomToWorldRect: (Float, Float, Float, Float, Float, Float) -> Unit,
+    onStylusDetected: (() -> Unit)? = null
 ) {
     val camera by cameraState.collectAsStateWithLifecycle()
     InfiniteWallCanvas(
@@ -2672,7 +2812,8 @@ private fun CameraBoundWallCanvas(
         onPanFling = onPanFling,
         onCancelCameraMotion = onCancelCameraMotion,
         onZoomGesture = onZoomGesture,
-        onZoomToWorldRect = onZoomToWorldRect
+        onZoomToWorldRect = onZoomToWorldRect,
+        onStylusDetected = onStylusDetected
     )
 }
 

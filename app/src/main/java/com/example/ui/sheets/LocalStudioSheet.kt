@@ -598,6 +598,16 @@ fun LocalArtistStudioSheet(
                         testTag = "local_studio_shortcuts_tip"
                     )
                 }
+                if (onOpenShortcuts != null) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    KeyboardShortcutsTipBar(
+                        onClick = {
+                            onDismiss()
+                            onOpenShortcuts()
+                        },
+                        testTag = "local_studio_shortcuts_tip"
+                    )
+                }
                 Spacer(modifier = Modifier.height(14.dp))
                 StudioVersionFooter(
                     syncModeLabel = "On-Device",

@@ -336,6 +336,23 @@
     <string name="shortcuts_toggle_guide">Show or hide this shortcuts guide</string>
     <string name="shortcuts_key_hold_space">Hold Space</string>
     <string name="shortcuts_key_undo">Ctrl / ⌘ + Z</string>
+
+    <!-- Live Nib Preview & Stylus Pressure -->
+    <string name="nib_preview_stylus_ready">Stylus ready</string>
+    <string name="nib_preview_stylus_active">Stylus pressure active</string>
+    <string name="nib_preview_canvas_desc">Live brush stroke preview</string>
+
+    <!-- My Marks Trail (Auto-Saved Recent Drawing Spots) -->
+    <string name="atlas_tab_recent">My Marks</string>
+    <string name="atlas_return_last_sketch">Return to Last Sketch →</string>
+    <string name="atlas_recent_marks_empty">Your last 10 drawing spots are saved automatically on this device so you never lose an unpinned sketch.</string>
+    <string name="atlas_recent_pin_action">Pin</string>
+    <string name="atlas_recent_just_now">Just now</string>
+
+    <!-- Gallery Stroll (Wall Gazer Ambient Drift) -->
+    <string name="gazer_stroll_start">Stroll</string>
+    <string name="gazer_stroll_pause">Pause</string>
+    <string name="gazer_stroll_content_desc">Toggle ambient gallery stroll</string>
 </resources>
 
 

@@ -1,4 +1,4 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=40";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=41";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
 import { StudioSoundEngine } from "./studio-audio.js?v=40";
 import { PresenceNibOverlay } from "./presence.js?v=2";
@@ -38,13 +38,14 @@ import {
   isToolUnlocked,
   masterPaletteProgress,
   parseSector,
+  renderNibPreview,
   sanitizeCustomArtistName,
   sanitizeStencil,
   sectorCoord,
   studioSurfaceToneById,
   toolById,
   toolProgress
-} from "./renderer.js?v=45";
+} from "./renderer.js?v=46";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -57,6 +58,7 @@ const WEB_BUNDLE_REV = (() => {
 const STORAGE_KEY = "pubwall_web_state_v1";
 const STROKE_CACHE_KEY = "pubwall_stroke_cache_v1";
 const STUDIO_CACHE_PREFIX = "pubwall_studio_cache_v1_";
+const RECENT_MARKS_KEY = "pubwall_recent_marks_v1";
 const WALL_SEED_URL = "./archive/wall-seed.json";
 const WALL_SEED_REFRESH_MS = 4 * 60 * 60 * 1000;
 const ADMIRES_REFRESH_MS = 5 * 60 * 1000;
@@ -207,7 +209,8 @@ function saveLocalStore(store) {
 function simplifyPoints(rawPts) {
   if (!rawPts.length) return [];
   const clampCoord = (v) => Math.max(-999000, Math.min(999000, Number(v) || 0));
-  const clamped = rawPts.map((pt) => ({ x: clampCoord(pt.x), y: clampCoord(pt.y) }));
+  const clampPressure = (p) => (typeof p === "number" && Number.isFinite(p) && p >= 0 ? Math.max(0.05, Math.min(1, p)) : -1);
+  const clamped = rawPts.map((pt) => ({ x: clampCoord(pt.x), y: clampCoord(pt.y), p: clampPressure(pt.p) }));
   const deduped = [clamped[0]];
   for (let i = 1; i < clamped.length; i++) {
     const prev = deduped[deduped.length - 1];
@@ -215,7 +218,7 @@ function simplifyPoints(rawPts) {
     if (Math.hypot(curr.x - prev.x, curr.y - prev.y) >= 1.4) deduped.push(curr);
   }
   if (deduped.length === 1) {
-    deduped.push({ x: clampCoord(deduped[0].x + 1.5), y: clampCoord(deduped[0].y + 0.8) });
+    deduped.push({ x: clampCoord(deduped[0].x + 1.5), y: clampCoord(deduped[0].y + 0.8), p: deduped[0].p });
   }
   if (deduped.length <= 240) return deduped;
   const out = [];
@@ -224,6 +227,102 @@ function simplifyPoints(rawPts) {
     out.push(deduped[Math.min(deduped.length - 1, Math.round(i * step))]);
   }
   return out;
+}
+
+/**
+ * Extracts a compact quantized pressure array ONLY when real varying stylus pressure was recorded.
+ * Mouse and finger strokes return null so Firestore documents stay zero-overhead.
+ */
+function extractPressureArray(preparedPts) {
+  if (!Array.isArray(preparedPts) || preparedPts.length < 2) return null;
+  let validCount = 0;
+  let minP = 1;
+  let maxP = 0;
+  for (const pt of preparedPts) {
+    if (typeof pt.p === "number" && pt.p >= 0) {
+      validCount += 1;
+      if (pt.p < minP) minP = pt.p;
+      if (pt.p > maxP) maxP = pt.p;
+    }
+  }
+  if (validCount < 2) return null;
+  const varies = (maxP - minP) >= 0.03 || (Math.abs(minP - 0.5) >= 0.04 && Math.abs(minP - 1.0) >= 0.04);
+  if (!varies) return null;
+  return preparedPts.map((pt) => Number((pt.p >= 0 ? pt.p : 0.5).toFixed(2)));
+}
+
+function loadAllRecentMarks() {
+  try {
+    const raw = localStorage.getItem(RECENT_MARKS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function currentMarksSpaceKey() {
+  return state.activeSpace === "private" && state.activeStudioId ? `studio:${state.activeStudioId}` : "public";
+}
+
+function activeRecentMarks() {
+  const all = loadAllRecentMarks();
+  const list = all[currentMarksSpaceKey()];
+  return Array.isArray(list) ? list : [];
+}
+
+function recordRecentMark(cx, cy, zoom, toolId) {
+  try {
+    const all = loadAllRecentMarks();
+    const key = currentMarksSpaceKey();
+    const list = Array.isArray(all[key]) ? [...all[key]] : [];
+    const now = Date.now();
+    const sx = sectorCoord(cx);
+    const sy = sectorCoord(cy);
+    const existingIdx = list.findIndex((m) => Math.hypot((m.x || 0) - cx, (m.y || 0) - cy) <= 480);
+    if (existingIdx >= 0) {
+      const prev = list[existingIdx];
+      list.splice(existingIdx, 1);
+      list.unshift({
+        ...prev,
+        x: Math.round(cx),
+        y: Math.round(cy),
+        zoom: Number(Math.max(0.25, Math.min(2.5, zoom || 1)).toFixed(2)),
+        chunkId: `c_${sx}_${sy}`,
+        toolId: toolId || prev.toolId || "graphite_pencil",
+        strokeCount: (prev.strokeCount || 1) + 1,
+        updatedAtMs: now
+      });
+    } else {
+      list.unshift({
+        id: `mk_${now}_${Math.floor(100 + Math.random() * 899)}`,
+        x: Math.round(cx),
+        y: Math.round(cy),
+        zoom: Number(Math.max(0.25, Math.min(2.5, zoom || 1)).toFixed(2)),
+        chunkId: `c_${sx}_${sy}`,
+        toolId: toolId || "graphite_pencil",
+        strokeCount: 1,
+        updatedAtMs: now
+      });
+    }
+    all[key] = list.slice(0, 10);
+    localStorage.setItem(RECENT_MARKS_KEY, JSON.stringify(all));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function formatRelativeMarkTime(tsMs) {
+  const diffSec = Math.max(0, Math.floor((Date.now() - (Number(tsMs) || 0)) / 1000));
+  if (diffSec < 45) return "Just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  return new Date(tsMs).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function escapeHtml(str) {
@@ -349,7 +448,11 @@ const state = {
   presenceRaf: null,
   presenceLastTickMs: 0,
   activeModal: null, // "studio" | "atlas" | "shortcuts" | "archive" | "safety" | "admin" | ...
-  atlasTab: "auto", // "auto" | "corners" | "sectors"
+  atlasTab: "auto", // "auto" | "marks" | "corners" | "sectors"
+  stylusDetected: false,
+  galleryStroll: false,
+  galleryStrollTimer: null,
+  galleryStrollVisited: [],
   reportTarget: null,
   blockTarget: null,
   modDeleteStrokeTarget: null,
@@ -1439,14 +1542,39 @@ const elTipSlider = document.getElementById("tip-slider");
 const elTipLabel = document.getElementById("tip-label");
 const elOpacitySlider = document.getElementById("opacity-slider");
 const elOpacityLabel = document.getElementById("opacity-label");
+const elNibPreviewCanvas = document.getElementById("nib-preview-canvas");
+const elNibPreviewTool = document.getElementById("nib-preview-tool");
+const elNibPressurePill = document.getElementById("nib-pressure-pill");
 const elBlendRow = document.getElementById("blend-row");
 const elDock = document.getElementById("atelier-dock");
 const elGazerBar = document.getElementById("gazer-bar");
+const elGazerStrollBtn = document.getElementById("btn-gazer-stroll");
+const elGazerStrollLabel = document.getElementById("gazer-stroll-label");
 const elToolRow = document.getElementById("tool-row");
 const elPigmentToggle = document.getElementById("btn-pigment-toggle");
 const elActiveToolIcon = document.getElementById("active-tool-icon");
 const elActiveToolLabel = document.getElementById("active-tool-label");
 const elPigmentDot = document.getElementById("pigment-dot");
+
+function updateNibPreview() {
+  if (!elNibPreviewCanvas || state.wallGazer || !state.showPigments) return;
+  renderNibPreview(elNibPreviewCanvas, {
+    toolId: state.selectedTool?.id || "graphite_pencil",
+    colorArgb: state.selectedColor,
+    strokeWidth: state.strokeWidth,
+    opacity: state.strokeOpacity,
+    blendMode: state.selectedBlendMode || "normal",
+    surfaceTone: activeSurfaceTone(),
+    simulatePressure: true
+  });
+  if (elNibPreviewTool) {
+    elNibPreviewTool.textContent = state.selectedTool?.displayName || "Pencil";
+  }
+  if (elNibPressurePill) {
+    elNibPressurePill.classList.toggle("active", Boolean(state.stylusDetected));
+    elNibPressurePill.textContent = state.stylusDetected ? "Stylus pressure active" : "Stylus ready";
+  }
+}
 
 function lockIconSvg(size = 14) {
   return `<svg class="tool-chip-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
@@ -1877,8 +2005,10 @@ function renderCanvas(options = null) {
   if (draftCount > 0) {
     const toolId = state.selectedTool.id;
     const isSprayDraft = toolId === "spray_fine" || toolId === "spray_mist" || toolId === "spray_fat";
+    const draftHasPressure = state.draftPoints.some((pt) => typeof pt.p === "number" && pt.p >= 0);
     const isOpaqueIncremental =
       !isSprayDraft &&
+      !draftHasPressure &&
       (toolId === "gouache_paint" || toolId === "stone_scratch") &&
       state.strokeOpacity >= 0.88 &&
       state.selectedBlendMode === "normal" &&
@@ -2016,6 +2146,9 @@ function renderCanvas(options = null) {
       resetDraftBuffer();
       const xs = state.draftPoints.map((p) => p.x);
       const ys = state.draftPoints.map((p) => p.y);
+      const ps = draftHasPressure
+        ? state.draftPoints.map((p) => (typeof p.p === "number" && p.p >= 0 ? p.p : 0.5))
+        : undefined;
       drawStrokeTactile(
         ctx,
         {
@@ -2028,6 +2161,7 @@ function renderCanvas(options = null) {
           seed: state.draftSeed,
           pointsX: xs,
           pointsY: ys,
+          ...(ps ? { pointsP: ps } : {}),
           minX: Math.min(...xs),
           maxX: Math.max(...xs),
           minY: Math.min(...ys),
@@ -2256,7 +2390,122 @@ function cancelWheelZoom() {
   wheelZoomTarget = null;
 }
 
-function cancelCameraGlide() {
+function stopGalleryStroll(announce = false) {
+  if (state.galleryStrollTimer != null) {
+    clearTimeout(state.galleryStrollTimer);
+    state.galleryStrollTimer = null;
+  }
+  const wasStrolling = state.galleryStroll;
+  state.galleryStroll = false;
+  if (wasStrolling) {
+    if (announce) showNotice("Gallery Stroll paused.", 1800);
+    renderHUD();
+  }
+}
+
+function buildGalleryStrollStops() {
+  const strokes = activeStrokes();
+  if (!strokes.length) return [];
+  const clusters = [];
+  for (const s of strokes) {
+    const cx = ((Number(s.minX) || 0) + (Number(s.maxX) || 0)) * 0.5;
+    const cy = ((Number(s.minY) || 0) + (Number(s.maxY) || 0)) * 0.5;
+    let found = null;
+    for (const cl of clusters) {
+      if (Math.hypot(cl.cx - cx, cl.cy - cy) <= 360) {
+        found = cl;
+        break;
+      }
+    }
+    if (found) {
+      found.count += 1;
+      found.minX = Math.min(found.minX, Number(s.minX) || cx);
+      found.maxX = Math.max(found.maxX, Number(s.maxX) || cx);
+      found.minY = Math.min(found.minY, Number(s.minY) || cy);
+      found.maxY = Math.max(found.maxY, Number(s.maxY) || cy);
+      found.cx = (found.minX + found.maxX) * 0.5;
+      found.cy = (found.minY + found.maxY) * 0.5;
+    } else {
+      clusters.push({
+        key: `${Math.round(cx / 180)}_${Math.round(cy / 180)}`,
+        cx,
+        cy,
+        minX: Number(s.minX) || cx,
+        maxX: Number(s.maxX) || cx,
+        minY: Number(s.minY) || cy,
+        maxY: Number(s.maxY) || cy,
+        count: 1
+      });
+    }
+  }
+  const rich = clusters.filter((c) => c.count >= 2);
+  return rich.length >= 2 ? rich : clusters;
+}
+
+function scheduleNextGalleryStrollStep(delayMs = 5400) {
+  if (!state.galleryStroll || !state.wallGazer) return;
+  if (state.galleryStrollTimer != null) clearTimeout(state.galleryStrollTimer);
+  state.galleryStrollTimer = setTimeout(() => {
+    state.galleryStrollTimer = null;
+    stepGalleryStroll();
+  }, delayMs);
+}
+
+function stepGalleryStroll() {
+  if (!state.galleryStroll || !state.wallGazer || state.activeModal) {
+    stopGalleryStroll(false);
+    return;
+  }
+  const stops = buildGalleryStrollStops();
+  if (!stops.length) {
+    stopGalleryStroll(false);
+    showNotice("No drawings loaded yet to stroll through.", 2200);
+    return;
+  }
+  const visited = new Set(state.galleryStrollVisited || []);
+  let candidates = stops.filter(
+    (s) => !visited.has(s.key) && Math.hypot(s.cx - state.camera.centerX, s.cy - state.camera.centerY) >= 220
+  );
+  if (!candidates.length) {
+    state.galleryStrollVisited = [];
+    candidates = stops.filter((s) => Math.hypot(s.cx - state.camera.centerX, s.cy - state.camera.centerY) >= 180);
+  }
+  if (!candidates.length) candidates = stops;
+  const target = candidates[Math.floor(Math.random() * candidates.length)];
+  state.galleryStrollVisited = [...(state.galleryStrollVisited || []), target.key].slice(-30);
+  const spanW = Math.max(240, target.maxX - target.minX + 180);
+  const spanH = Math.max(240, target.maxY - target.minY + 180);
+  const fitZ = Math.min((viewW * 0.72) / spanW, (viewH * 0.72) / spanH);
+  const targetZ = Math.max(0.52, Math.min(1.35, Number.isFinite(fitZ) ? fitZ : 0.92));
+  glideCameraTo(target.cx, target.cy, targetZ, 2200, () => {
+    if (state.galleryStroll && state.wallGazer) {
+      scheduleNextGalleryStrollStep(5400);
+    }
+  }, true);
+}
+
+function toggleGalleryStroll() {
+  if (!state.wallGazer) return;
+  if (state.galleryStroll) {
+    stopGalleryStroll(true);
+    return;
+  }
+  const stops = buildGalleryStrollStops();
+  if (!stops.length) {
+    showNotice("No drawings loaded yet to stroll through.", 2200);
+    return;
+  }
+  state.galleryStroll = true;
+  state.galleryStrollVisited = [];
+  renderHUD();
+  showNotice("Gallery Stroll started — touch or scroll anytime to pause.", 2600);
+  stepGalleryStroll();
+}
+
+function cancelCameraGlide(fromStroll = false) {
+  if (!fromStroll && state.galleryStroll) {
+    stopGalleryStroll(false);
+  }
   if (state.cameraGlideRaf != null) {
     cancelAnimationFrame(state.cameraGlideRaf);
     state.cameraGlideRaf = null;
@@ -2356,12 +2605,12 @@ function queueSmoothWheelZoom(factor, focalOffsetX = 0, focalOffsetY = 0) {
   wheelZoomRaf = requestAnimationFrame(step);
 }
 
-function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360) {
+function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360, onDone = null, fromStroll = false) {
   state.hasUserMovedCamera = true;
   const tx = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, targetX));
   const ty = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, targetY));
   const tz = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetZoom));
-  cancelCameraGlide();
+  cancelCameraGlide(fromStroll);
 
   const startX = state.camera.centerX;
   const startY = state.camera.centerY;
@@ -2371,6 +2620,7 @@ function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360) {
     scheduleViewportSave();
     renderCanvas();
     renderHUD();
+    if (typeof onDone === "function") onDone();
     return;
   }
 
@@ -2390,6 +2640,7 @@ function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360) {
     } else {
       state.cameraGlideRaf = null;
       scheduleViewportSave();
+      if (typeof onDone === "function") onDone();
     }
   };
   state.cameraGlideRaf = requestAnimationFrame(step);
@@ -2765,8 +3016,11 @@ async function finishDraftStroke() {
 
   const xs = prepared.map((p) => Number(p.x.toFixed(2)));
   const ys = prepared.map((p) => Number(p.y.toFixed(2)));
+  const ps = extractPressureArray(prepared);
   const minX = Math.min(...xs), maxX = Math.max(...xs);
   const minY = Math.min(...ys), maxY = Math.max(...ys);
+  const markCenterX = (minX + maxX) * 0.5;
+  const markCenterY = (minY + maxY) * 0.5;
   const bucket = currentHourBucket();
   const todayUtc = utcDateString();
   const yesterdayUtc = yesterdayUtcDateString();
@@ -2783,6 +3037,7 @@ async function finishDraftStroke() {
     seed,
     pointsX: xs,
     pointsY: ys,
+    ...(ps ? { pointsP: ps } : {}),
     minX,
     minY,
     maxX,
@@ -2802,6 +3057,7 @@ async function finishDraftStroke() {
     try {
       const authorName = sanitizeCustomArtistName(profile.artistName, "Wall Artist");
       const created = await cloud.commitPrivateStroke(activeStudio.id, state.user.uid, authorName, payload);
+      recordRecentMark(markCenterX, markCenterY, state.camera.zoom, payload.toolId);
       if (!state.studioStrokes.some((s) => s.id === created.id)) {
         state.studioStrokes = [...state.studioStrokes, created];
         state.studioWatermarkMs = computeWatermarkMs(state.studioStrokes, state.studioWatermarkMs);
@@ -2820,6 +3076,7 @@ async function finishDraftStroke() {
   if (state.user && state.cloudProfile) {
     try {
       const createdId = await cloud.commitStroke(state.user.uid, state.cloudProfile, payload, bucket, todayUtc, yesterdayUtc);
+      recordRecentMark(markCenterX, markCenterY, state.camera.zoom, payload.toolId);
       if (!perfSettings().liveWallStream) {
         state.cloudStrokes = [
           ...state.cloudStrokes,
@@ -2881,6 +3138,7 @@ async function finishDraftStroke() {
       localStore.strokes = localStore.strokes.slice(-MAX_LOCAL_STROKES);
     }
     saveLocalStore(localStore);
+    recordRecentMark(markCenterX, markCenterY, state.camera.zoom, payload.toolId);
 
     state.sessionLocalStrokes += 1;
     const shouldNudgeSignIn =
@@ -3062,9 +3320,18 @@ function getTouchPointers() {
   return touches;
 }
 
-function appendDraftSample(clientX, clientY) {
+function readEventPressure(evt) {
+  if (!evt || evt.pointerType !== "pen") return -1;
+  const p = Number(evt.pressure);
+  if (!Number.isFinite(p) || p <= 0) return -1;
+  if (!state.stylusDetected) state.stylusDetected = true;
+  return Math.max(0.05, Math.min(1, p));
+}
+
+function appendDraftSample(clientX, clientY, pressure = -1) {
   state.hasUserMovedCamera = true;
   const pt = screenToWorld(clientX, clientY);
+  if (typeof pressure === "number" && pressure >= 0) pt.p = pressure;
   const prev = state.draftPoints[state.draftPoints.length - 1];
   if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.2) {
     state.draftPoints.push(pt);
@@ -3186,6 +3453,8 @@ if (window.PointerEvent) {
       activeStrokePointerId = e.pointerId;
       state.draftSeed = Math.floor(1 + Math.random() * 99999999);
       const startWorld = screenToWorld(e.clientX, e.clientY);
+      const startP = readEventPressure(e);
+      if (startP >= 0) startWorld.p = startP;
       state.draftPoints = [startWorld];
       startSprayHoldDwell(startWorld);
       hudFade.beginStroke(e.clientX, e.clientY);
@@ -3265,11 +3534,12 @@ if (window.PointerEvent) {
       if (events && events.length > 0) {
         for (const ce of events) {
           if (Number.isFinite(ce.clientX) && Number.isFinite(ce.clientY)) {
-            if (appendDraftSample(ce.clientX, ce.clientY)) added = true;
+            const cp = readEventPressure(ce);
+            if (appendDraftSample(ce.clientX, ce.clientY, cp)) added = true;
           }
         }
       }
-      if (appendDraftSample(e.clientX, e.clientY)) added = true;
+      if (appendDraftSample(e.clientX, e.clientY, readEventPressure(e))) added = true;
       hudFade.updatePointer(e.clientX, e.clientY);
       studioAudio.updateStroke(e.clientX, e.clientY, viewW);
       if (state.selectedTool?.isSprayTool) {
@@ -4707,6 +4977,13 @@ function renderHUD() {
   // Bottom dock vs Wall Gazer bar
   elGazerBar.classList.toggle("hidden", !state.wallGazer);
   elDock.classList.toggle("hidden", state.wallGazer);
+  if (elGazerStrollBtn) {
+    elGazerStrollBtn.classList.toggle("strolling", Boolean(state.galleryStroll && state.wallGazer));
+    elGazerStrollBtn.setAttribute("aria-pressed", state.galleryStroll && state.wallGazer ? "true" : "false");
+    if (elGazerStrollLabel) {
+      elGazerStrollLabel.textContent = state.galleryStroll && state.wallGazer ? "Pause" : "Stroll";
+    }
+  }
   elPigmentDrawer.classList.toggle("hidden", state.wallGazer || !state.showPigments);
   elPigmentToggle.classList.toggle("open", state.showPigments);
   elPigmentToggle.setAttribute("aria-expanded", state.showPigments ? "true" : "false");
@@ -4739,6 +5016,7 @@ function renderHUD() {
     elOpacitySlider.value = String(state.strokeOpacity);
     elOpacityLabel.textContent = `OPACITY ${Math.round(state.strokeOpacity * 100)}%`;
   }
+  updateNibPreview();
 
   // Studio Pigment swatches
   elSwatchRow.innerHTML = ATELIER_PIGMENTS.map(
@@ -5017,9 +5295,9 @@ async function handleToggleAdmire(stroke) {
   }
 }
 
-async function pinCurrentCorner(label) {
-  const sx = sectorCoord(state.camera.centerX);
-  const sy = sectorCoord(state.camera.centerY);
+async function pinSpotAt(label, x, y, zoom) {
+  const sx = sectorCoord(x);
+  const sy = sectorCoord(y);
   const cleanLabel = String(label || "").trim().replace(/\s+/g, " ").slice(0, 32) || `Sector (${sx}, ${sy})`;
   const activeStudio = activePrivateStudio();
   if (activeStudio && state.user) {
@@ -5028,7 +5306,7 @@ async function pinCurrentCorner(label) {
       return;
     }
     try {
-      await cloud.addStudioBookmark(activeStudio.id, state.user.uid, cleanLabel, state.camera.centerX, state.camera.centerY, state.camera.zoom);
+      await cloud.addStudioBookmark(activeStudio.id, state.user.uid, cleanLabel, x, y, zoom);
       state.showPinComposer = false;
       showNotice(`Pinned studio corner "${cleanLabel}"`);
       if (state.activeModal === "atlas") renderModal();
@@ -5039,7 +5317,7 @@ async function pinCurrentCorner(label) {
   }
   if (state.user) {
     try {
-      await cloud.addBookmark(state.user.uid, cleanLabel, state.camera.centerX, state.camera.centerY, state.camera.zoom);
+      await cloud.addBookmark(state.user.uid, cleanLabel, x, y, zoom);
       state.showPinComposer = false;
       showNotice(`Pinned corner "${cleanLabel}"`);
       if (state.activeModal === "atlas") renderModal();
@@ -5050,10 +5328,10 @@ async function pinCurrentCorner(label) {
     const corner = {
       id: `bm_${Date.now()}_${Math.floor(1000 + Math.random() * 8999)}`,
       label: cleanLabel,
-      x: state.camera.centerX,
-      y: state.camera.centerY,
-      zoom: state.camera.zoom,
-      chunkId: chunkIdFor(state.camera.centerX, state.camera.centerY)
+      x,
+      y,
+      zoom,
+      chunkId: chunkIdFor(x, y)
     };
     localStore.bookmarks = [corner, ...localStore.bookmarks].slice(0, 30);
     saveLocalStore(localStore);
@@ -5061,6 +5339,10 @@ async function pinCurrentCorner(label) {
     showNotice(`Pinned corner "${cleanLabel}"`);
     if (state.activeModal === "atlas") renderModal();
   }
+}
+
+async function pinCurrentCorner(label) {
+  return pinSpotAt(label, state.camera.centerX, state.camera.centerY, state.camera.zoom);
 }
 
 async function deleteCornerById(bookmarkId) {
@@ -5503,8 +5785,10 @@ function exportViewportPostcard() {
   try {
     const cardW = 1600;
     const cardH = 1200;
-    const pad = 52;
-    const footerH = 112;
+    const outerPad = 54;
+    const bevelPad = 14;
+    const pad = outerPad + bevelPad;
+    const footerH = 132;
     const artW = cardW - pad * 2;
     const artH = cardH - pad - footerH;
 
@@ -5513,9 +5797,24 @@ function exportViewportPostcard() {
     off.height = cardH;
     const octx = off.getContext("2d");
 
-    // Gallery mat
-    octx.fillStyle = "#FBF8F2";
+    // Archival double-bevel museum mat
+    const matGrad = octx.createLinearGradient(0, 0, cardW, cardH);
+    matGrad.addColorStop(0, "#FAF6EE");
+    matGrad.addColorStop(1, "#F2EAE0");
+    octx.fillStyle = matGrad;
     octx.fillRect(0, 0, cardW, cardH);
+
+    // Outer archival framing rule
+    octx.strokeStyle = "rgba(110, 96, 82, 0.22)";
+    octx.lineWidth = 2;
+    octx.strokeRect(20, 20, cardW - 40, cardH - 40);
+
+    // Recessed inner mat step (simulated 45-degree museum mat cut)
+    octx.fillStyle = "#EFE7DA";
+    octx.fillRect(outerPad, outerPad, cardW - outerPad * 2, artH + bevelPad * 2);
+    octx.strokeStyle = "rgba(255, 253, 248, 0.85)";
+    octx.lineWidth = 2;
+    octx.strokeRect(outerPad + 1, outerPad + 1, cardW - outerPad * 2 - 2, artH + bevelPad * 2 - 2);
 
     // Clip & render exact current viewport view
     octx.save();
@@ -5540,36 +5839,44 @@ function exportViewportPostcard() {
     }
     octx.restore();
 
-    // Subtle gallery mat border
-    octx.strokeStyle = "#DDD4C3";
-    octx.lineWidth = 3;
-    octx.strokeRect(pad, pad, artW, artH);
+    // Inner recessed bevel shadow + crisp warm hairline frame around the artwork
+    octx.strokeStyle = "rgba(35, 29, 25, 0.24)";
+    octx.lineWidth = 2.5;
+    octx.strokeRect(pad - 1, pad - 1, artW + 2, artH + 2);
+    octx.strokeStyle = "rgba(201, 142, 52, 0.34)";
+    octx.lineWidth = 1.5;
+    octx.strokeRect(outerPad - 4, outerPad - 4, cardW - outerPad * 2 + 8, artH + bevelPad * 2 + 8);
 
-    // Bottom museum placard
+    // Bottom gallery museum placard
     const sx = sectorCoord(state.camera.centerX);
     const sy = sectorCoord(state.camera.centerY);
-    const baselineY = pad + artH + 66;
+    const placardTop = pad + artH + bevelPad + 22;
+    const baselineY = placardTop + 42;
+
+    // Warm ochre gallery bar accent
     octx.fillStyle = "#C98E34";
-    octx.beginPath();
-    octx.arc(pad + 10, baselineY - 10, 7, 0, Math.PI * 2);
-    octx.fill();
+    octx.fillRect(outerPad, placardTop + 14, 5, 36);
 
     const placardTitle = activeStudio ? activeStudio.name : "PubWall";
-    const placardSub = activeStudio ? "·  Private Studio · pubwall.art" : "·  pubwall.art";
+    const placardSub = activeStudio ? "PRIVATE STUDIO  ·  PUBWALL.ART" : "INFINITE SHARED WALL  ·  PUBWALL.ART";
     octx.fillStyle = "#231D19";
-    octx.font = "700 34px Georgia, serif";
-    octx.fillText(placardTitle, pad + 30, baselineY);
-    const titleW = octx.measureText(placardTitle).width;
+    octx.font = "700 33px Georgia, serif";
+    octx.fillText(placardTitle, outerPad + 20, baselineY - 4);
     octx.fillStyle = "#8C7F72";
-    octx.font = "500 22px system-ui, -apple-system, sans-serif";
-    octx.fillText(placardSub, pad + 30 + titleW + 14, baselineY - 2);
+    octx.font = "700 15px system-ui, -apple-system, sans-serif";
+    octx.fillText(placardSub, outerPad + 20, baselineY + 19);
 
     const dateLabel = new Date().toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-    const rightText = `Sector (${sx}, ${sy})  ·  X ${Math.round(state.camera.centerX)}, Y ${Math.round(state.camera.centerY)}  ·  ${dateLabel}`;
-    octx.fillStyle = "#6B6056";
-    octx.font = "500 24px system-ui, -apple-system, sans-serif";
-    const rightW = octx.measureText(rightText).width;
-    octx.fillText(rightText, pad + artW - rightW, baselineY - 2);
+    const rightTop = `Sector (${sx}, ${sy})  ·  X ${Math.round(state.camera.centerX)}, Y ${Math.round(state.camera.centerY)}`;
+    const rightBottom = `Archival Postcard  ·  ${dateLabel}`;
+    octx.fillStyle = "#4A4038";
+    octx.font = "600 21px system-ui, -apple-system, sans-serif";
+    const rightTopW = octx.measureText(rightTop).width;
+    octx.fillText(rightTop, cardW - outerPad - rightTopW, baselineY - 6);
+    octx.fillStyle = "#8C7F72";
+    octx.font = "500 16px system-ui, -apple-system, sans-serif";
+    const rightBottomW = octx.measureText(rightBottom).width;
+    octx.fillText(rightBottom, cardW - outerPad - rightBottomW, baselineY + 18);
 
     const safeSlug = activeStudio
       ? activeStudio.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 28) || "studio"
@@ -5738,6 +6045,7 @@ function syncAdminConsoleListeners(isOpen) {
 function openModal(name) {
   hudFade.wakeNow();
   stopTimelapse();
+  stopGalleryStroll(false);
   const prev = state.activeModal;
   if (!prev && document.activeElement instanceof HTMLElement && !modalRoot.contains(document.activeElement)) {
     modalTriggerEl = document.activeElement;
@@ -6059,8 +6367,13 @@ function renderModal(options = {}) {
     const sy = sectorCoord(state.camera.centerY);
     const currentChunkKey = `c_${sx}_${sy}`;
     const corners = activeBookmarks();
+    const recentMarks = activeRecentMarks();
+    const latestMark = recentMarks[0] || null;
+    const showReturnToLastMark =
+      Boolean(latestMark) &&
+      Math.hypot((latestMark.x || 0) - state.camera.centerX, (latestMark.y || 0) - state.camera.centerY) > 600;
     const resolvedTab = state.atlasTab === "auto"
-      ? (corners.length > 0 ? "corners" : "sectors")
+      ? (recentMarks.length > 0 ? "marks" : corners.length > 0 ? "corners" : "sectors")
       : state.atlasTab;
     const isPrivate = isInPrivateStudio();
 
@@ -6093,6 +6406,15 @@ function renderModal(options = {}) {
             ${state.sectorCache.size > 0 ? `<span class="atlas-stat-sub">${state.sectorCache.size} sectors loaded</span>` : ""}
           </div>
         </div>
+        ${showReturnToLastMark ? `
+          <button type="button" class="atlas-return-pill" id="atlas-return-last-mark">
+            <span>
+              <div>Return to Last Sketch</div>
+              <div class="atlas-return-pill-sub">Sector (${sectorCoord(latestMark.x)}, ${sectorCoord(latestMark.y)}) · ${formatRelativeMarkTime(latestMark.updatedAtMs)}</div>
+            </span>
+            <span>→</span>
+          </button>
+        ` : ""}
         <div class="atlas-jump-row">
           <button type="button" class="atlas-jump-btn" id="atlas-origin">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
@@ -6111,6 +6433,7 @@ function renderModal(options = {}) {
 
       <div class="atlas-places-head">
         <div class="atlas-tabs" role="tablist" aria-label="Wall locations">
+          <button type="button" class="atlas-tab ${resolvedTab === "marks" ? "active" : ""}" id="atlas-tab-marks" role="tab" aria-selected="${resolvedTab === "marks"}">My Marks (${recentMarks.length})</button>
           <button type="button" class="atlas-tab ${resolvedTab === "corners" ? "active" : ""}" id="atlas-tab-corners" role="tab" aria-selected="${resolvedTab === "corners"}">Pinned (${corners.length})</button>
           <button type="button" class="atlas-tab ${resolvedTab === "sectors" ? "active" : ""}" id="atlas-tab-sectors" role="tab" aria-selected="${resolvedTab === "sectors"}">Sectors (${sectors.length})</button>
         </div>
@@ -6125,39 +6448,56 @@ function renderModal(options = {}) {
       ` : ""}
 
       <div class="atlas-places-list">
-        ${resolvedTab === "corners"
-          ? (corners.length === 0
-              ? `<div class="metric-card"><span class="metric-foot">No pinned spots yet. Tap <strong>+ Pin Spot</strong> to save favorite neighborhoods for one-tap travel.</span></div>`
-              : corners.map((c) => {
-                  const p = parseSector(c.chunkId) || [sectorCoord(c.x), sectorCoord(c.y)];
+        ${resolvedTab === "marks"
+          ? (recentMarks.length === 0
+              ? `<div class="metric-card"><span class="metric-foot">Your recent drawing spots appear here automatically — so you can always jump right back even if you forget to pin.</span></div>`
+              : recentMarks.map((m) => {
+                  const mx = sectorCoord(m.x);
+                  const my = sectorCoord(m.y);
+                  const tool = toolById(m.toolId);
                   return `
                     <div class="corner-card">
-                      <div class="corner-main" data-jump-corner="${escapeHtml(c.id)}" tabindex="0" role="button">
-                        <div class="medium-name">${escapeHtml(c.label)}</div>
-                        <div class="medium-desc">Sector (${p[0]}, ${p[1]}) · ${Math.round((c.zoom || 1) * 100)}% zoom</div>
+                      <div class="corner-main" data-jump-mark="${escapeHtml(m.id)}" tabindex="0" role="button">
+                        <div class="medium-name">Sector (${mx}, ${my}) · ${formatRelativeMarkTime(m.updatedAtMs)}</div>
+                        <div class="medium-desc">${m.strokeCount || 1} stroke${(m.strokeCount || 1) === 1 ? "" : "s"} · ${escapeHtml(tool?.shortName || "Sketch")} · X ${Math.round(m.x)}, Y ${Math.round(m.y)}</div>
                       </div>
-                      ${!isCurrentSpaceReadOnly() ? `<button type="button" class="corner-delete" data-delete-corner="${escapeHtml(c.id)}" title="Remove corner" aria-label="Remove corner ${escapeHtml(c.label)}">✕</button>` : ""}
+                      ${!isCurrentSpaceReadOnly() ? `<button type="button" class="recent-mark-pin-btn" data-pin-mark="${escapeHtml(m.id)}" title="Save this spot permanently">Pin</button>` : ""}
                     </div>
                   `;
                 }).join(""))
-          : (sectors.length === 0
-              ? `<div class="metric-card"><span class="metric-foot">No sectors etched yet. Make the first mark on Sector (0, 0).</span></div>`
-              : sectors.map((sec) => {
-                  const p = parseSector(sec.chunkId) || [0, 0];
-                  const isCurrent = sec.chunkId === currentChunkKey;
-                  return `
-                    <div class="atlas-sector-row ${isCurrent ? "is-current" : ""}" data-jump-sector="${p[0]},${p[1]}" tabindex="0" role="button">
-                      <div class="atlas-sector-left">
-                        <span class="atlas-sector-badge">${p[0]}, ${p[1]}</span>
-                        <div>
-                          <div class="medium-name">Sector (${p[0]}, ${p[1]})</div>
-                          <div class="medium-desc">${sec.count} stroke${sec.count === 1 ? "" : "s"} · ${sec.artists.size} artist${sec.artists.size === 1 ? "" : "s"}</div>
+          : resolvedTab === "corners"
+            ? (corners.length === 0
+                ? `<div class="metric-card"><span class="metric-foot">No pinned spots yet. Tap <strong>+ Pin Spot</strong> to save favorite neighborhoods for one-tap travel.</span></div>`
+                : corners.map((c) => {
+                    const p = parseSector(c.chunkId) || [sectorCoord(c.x), sectorCoord(c.y)];
+                    return `
+                      <div class="corner-card">
+                        <div class="corner-main" data-jump-corner="${escapeHtml(c.id)}" tabindex="0" role="button">
+                          <div class="medium-name">${escapeHtml(c.label)}</div>
+                          <div class="medium-desc">Sector (${p[0]}, ${p[1]}) · ${Math.round((c.zoom || 1) * 100)}% zoom</div>
                         </div>
+                        ${!isCurrentSpaceReadOnly() ? `<button type="button" class="corner-delete" data-delete-corner="${escapeHtml(c.id)}" title="Remove corner" aria-label="Remove corner ${escapeHtml(c.label)}">✕</button>` : ""}
                       </div>
-                      <span style="font-size:11.5px;font-weight:800;letter-spacing:0.06em;color:var(--terracotta);">${isCurrent ? "HERE" : "WARP →"}</span>
-                    </div>
-                  `;
-                }).join(""))}
+                    `;
+                  }).join(""))
+            : (sectors.length === 0
+                ? `<div class="metric-card"><span class="metric-foot">No sectors etched yet. Make the first mark on Sector (0, 0).</span></div>`
+                : sectors.map((sec) => {
+                    const p = parseSector(sec.chunkId) || [0, 0];
+                    const isCurrent = sec.chunkId === currentChunkKey;
+                    return `
+                      <div class="atlas-sector-row ${isCurrent ? "is-current" : ""}" data-jump-sector="${p[0]},${p[1]}" tabindex="0" role="button">
+                        <div class="atlas-sector-left">
+                          <span class="atlas-sector-badge">${p[0]}, ${p[1]}</span>
+                          <div>
+                            <div class="medium-name">Sector (${p[0]}, ${p[1]})</div>
+                            <div class="medium-desc">${sec.count} stroke${sec.count === 1 ? "" : "s"} · ${sec.artists.size} artist${sec.artists.size === 1 ? "" : "s"}</div>
+                          </div>
+                        </div>
+                        <span style="font-size:11.5px;font-weight:800;letter-spacing:0.06em;color:var(--terracotta);">${isCurrent ? "HERE" : "WARP →"}</span>
+                      </div>
+                    `;
+                  }).join(""))}
       </div>
 
       <div class="atlas-eyebrow">Capture &amp; Tools</div>
@@ -7166,6 +7506,18 @@ function renderModal(options = {}) {
     };
     document.getElementById("atlas-center").onclick = () => { closeModal(); centerOnArtwork(); };
     document.getElementById("atlas-random").onclick = () => { closeModal(); jumpToRandomArtwork(); };
+    const returnLastBtn = document.getElementById("atlas-return-last-mark");
+    if (returnLastBtn) {
+      returnLastBtn.onclick = () => {
+        const latest = activeRecentMarks()[0];
+        if (!latest) return;
+        closeModal();
+        glideCameraTo(latest.x, latest.y, latest.zoom || 1);
+        showNotice("Returned to your last sketch spot.");
+      };
+    }
+    const tabMarks = document.getElementById("atlas-tab-marks");
+    if (tabMarks) tabMarks.onclick = () => { state.atlasTab = "marks"; renderModal(); };
     const tabCorners = document.getElementById("atlas-tab-corners");
     if (tabCorners) tabCorners.onclick = () => { state.atlasTab = "corners"; renderModal(); };
     const tabSectors = document.getElementById("atlas-tab-sectors");
@@ -7202,6 +7554,33 @@ function renderModal(options = {}) {
         pinCurrentCorner(inp ? inp.value : "");
       };
     }
+    const marksById = new Map(activeRecentMarks().map((m) => [m.id, m]));
+    modalRoot.querySelectorAll("[data-jump-mark]").forEach((el) => {
+      const activate = () => {
+        const mark = marksById.get(el.dataset.jumpMark);
+        if (!mark) return;
+        closeModal();
+        glideCameraTo(mark.x, mark.y, mark.zoom || 1);
+        showNotice(`Returned to Sector (${sectorCoord(mark.x)}, ${sectorCoord(mark.y)})`);
+      };
+      el.onclick = activate;
+      el.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          activate();
+        }
+      };
+    });
+    modalRoot.querySelectorAll("[data-pin-mark]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const mark = marksById.get(btn.dataset.pinMark);
+        if (!mark) return;
+        const label = `Sketch (${sectorCoord(mark.x)}, ${sectorCoord(mark.y)})`;
+        state.atlasTab = "corners";
+        pinSpotAt(label, mark.x, mark.y, mark.zoom || 1);
+      };
+    });
     const cornersById = new Map(activeBookmarks().map((c) => [c.id, c]));
     modalRoot.querySelectorAll("[data-jump-corner]").forEach((el) => {
       const activate = () => {
@@ -8362,15 +8741,20 @@ elGazerBtn.onclick = () => {
     state.draftPoints = [];
     state.showPigments = false;
     state.mode = "pan";
-    showNotice("Wall Gazer active — roam freely & tap any drawing to inspect.");
+    showNotice("Wall Gazer active — roam freely, tap Stroll to drift, or tap any drawing to inspect.");
   } else {
+    stopGalleryStroll(false);
     state.mode = "draw";
     showNotice("Back to Draw mode — sketch on the wall.");
   }
   renderCanvas();
   renderHUD();
 };
+if (elGazerStrollBtn) {
+  elGazerStrollBtn.onclick = () => toggleGalleryStroll();
+}
 document.getElementById("btn-exit-gazer").onclick = () => {
+  stopGalleryStroll(false);
   state.wallGazer = false;
   state.mode = "draw";
   showNotice("Back to Draw mode — sketch on the wall.");
@@ -8450,6 +8834,7 @@ elPigmentToggle.onclick = () => {
 elTipSlider.oninput = (e) => {
   state.strokeWidth = Number(e.target.value);
   elTipLabel.textContent = `TIP ${Math.round(state.strokeWidth)}pt`;
+  updateNibPreview();
 };
 if (elOpacitySlider && elOpacityLabel) {
   elOpacitySlider.oninput = (e) => {
@@ -8466,6 +8851,7 @@ if (elOpacitySlider && elOpacityLabel) {
         oldSvg.outerHTML = toolSwatchSvg(btn.dataset.tool, state.selectedColor, state.strokeOpacity);
       }
     });
+    updateNibPreview();
   };
 }
 function setInteractionMode(nextMode, announce = true) {

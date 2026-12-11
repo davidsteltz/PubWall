@@ -920,8 +920,12 @@ class WallViewModel(
     }
 
     fun pinCurrentCorner(label: String) {
-        val state = _uiState.value
         val cam = _cameraState.value
+        pinCornerAt(label = label, x = cam.centerX, y = cam.centerY, zoom = cam.zoom)
+    }
+
+    fun pinCornerAt(label: String, x: Float, y: Float, zoom: Float) {
+        val state = _uiState.value
         val studioSpace = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace
         if (studioSpace != null) {
             if (state.isCurrentSpaceReadOnly) {
@@ -933,9 +937,9 @@ class WallViewModel(
                 val res = studioRepo.saveStudioBookmark(
                     studioId = studioSpace.studioId,
                     label = label,
-                    x = cam.centerX,
-                    y = cam.centerY,
-                    zoom = cam.zoom
+                    x = x,
+                    y = y,
+                    zoom = zoom
                 )
                 res.onSuccess {
                     showNotice("Pinned spot in Private Studio.")
@@ -949,9 +953,9 @@ class WallViewModel(
             val res = repository.addSavedCorner(
                 userId = currentUserId,
                 label = label,
-                x = cam.centerX,
-                y = cam.centerY,
-                zoom = cam.zoom
+                x = x,
+                y = y,
+                zoom = zoom
             )
             res.onSuccess {
                 showNotice("Corner pinned in Wall Atlas.")
@@ -1665,7 +1669,8 @@ class WallViewModel(
         worldX: Float,
         worldY: Float,
         targetZoom: Float = 1f,
-        animate: Boolean = true
+        animate: Boolean = true,
+        durationMs: Long? = null
     ) {
         hasUserMovedCamera = true
         val clampedX = worldX.coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
@@ -1686,12 +1691,17 @@ class WallViewModel(
         }
 
         cameraGlideJob = viewModelScope.launch {
-            val durationMs = if (delta < 2.0) 220L else 360L
+            val glideDurationMs = durationMs ?: if (delta < 2.0) 220L else 360L
+            val useSmoothInOut = glideDurationMs >= 1000L
             val startTime = System.currentTimeMillis()
             while (true) {
                 val elapsed = System.currentTimeMillis() - startTime
-                val t = (elapsed.toFloat() / durationMs).coerceIn(0f, 1f)
-                val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+                val t = (elapsed.toFloat() / glideDurationMs).coerceIn(0f, 1f)
+                val eased = if (useSmoothInOut) {
+                    if (t < 0.5f) 4f * t * t * t else 1f - (-2f * t + 2f) * (-2f * t + 2f) * (-2f * t + 2f) / 2f
+                } else {
+                    1f - (1f - t) * (1f - t) * (1f - t)
+                }
                 val cx = start.centerX + (clampedX - start.centerX) * eased
                 val cy = start.centerY + (clampedY - start.centerY) * eased
                 val cz = start.zoom + (clampedZ - start.zoom) * eased

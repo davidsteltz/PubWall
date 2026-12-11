@@ -57,6 +57,7 @@ import com.example.data.DrawingTool
 import com.example.data.StencilMask
 import com.example.data.StencilShape
 import com.example.data.StrokeBlendMode
+import com.example.data.StudioSurfaceTone
 import com.example.ui.theme.CharcoalPanel
 import com.example.ui.theme.CharcoalPanelElevated
 import com.example.ui.theme.EspressoInk
@@ -97,7 +98,9 @@ fun PigmentCraftDrawer(
     onSelectTool: ((DrawingTool) -> Unit)? = null,
     activeStencil: StencilMask? = null,
     onSelectStencilShape: ((StencilShape?) -> Unit)? = null,
-    allToolsUnlocked: Boolean = false
+    allToolsUnlocked: Boolean = false,
+    stylusDetected: Boolean = false,
+    surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE
 ) {
     val streetKitUnlocked = allToolsUnlocked || DrawingTool.isStreetKitUnlocked(totalStrokes)
     var showingStreetTab by remember(streetKitUnlocked, selectedTool.isSecretKit) {
@@ -376,6 +379,17 @@ fun PigmentCraftDrawer(
             }
 
             HorizontalDivider(color = CharcoalPanelElevated)
+
+            // Live tactile nib & pressure preview
+            LiveNibPreviewCard(
+                selectedTool = selectedTool,
+                selectedColorArgb = selectedColorArgb,
+                strokeWidth = strokeWidth,
+                strokeOpacity = strokeOpacity,
+                selectedBlendMode = selectedBlendMode,
+                stylusDetected = stylusDetected,
+                surfaceTone = surfaceTone
+            )
 
             // Row 3: Tip Size Slider
             Row(

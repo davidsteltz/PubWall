@@ -888,8 +888,13 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
+  const rawPressures = Array.isArray(stroke.pointsP) && stroke.pointsP.length === count && count >= 2
+    ? stroke.pointsP
+    : null;
+  const hasPressure = Boolean(rawPressures);
   const isSpray = toolId === "spray_fine" || toolId === "spray_mist" || toolId === "spray_fat";
   const useWorldPath =
+    !hasPressure &&
     !isSpray &&
     toolId !== "sumi_brush" &&
     count >= 2 &&
@@ -1002,7 +1007,7 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
     }
   }
 
-  // Zoom-adaptive LOD decimation in screen space while preserving endpoints (drafts, sumi, spray)
+  // Zoom-adaptive LOD decimation in screen space while preserving endpoints (drafts, sumi, spray, pressured)
   const lodMinDistSq = zoom < 0.35 ? 2.8 * 2.8 : zoom < 0.65 ? 1.6 * 1.6 : 0;
   const pts = [];
   let lastX = 0;
@@ -1010,15 +1015,16 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
   for (let i = 0; i < count; i++) {
     const sx = halfW + (xs[i] - camera.centerX) * zoom;
     const sy = halfH + (ys[i] - camera.centerY) * zoom;
+    const p = rawPressures ? Math.max(0.05, Math.min(1, Number(rawPressures[i]) || 0.5)) : -1;
     if (i === 0 || i === count - 1 || lodMinDistSq === 0) {
-      pts.push([sx, sy]);
+      pts.push([sx, sy, p]);
       lastX = sx;
       lastY = sy;
     } else {
       const dx = sx - lastX;
       const dy = sy - lastY;
       if (dx * dx + dy * dy >= lodMinDistSq) {
-        pts.push([sx, sy]);
+        pts.push([sx, sy, p]);
         lastX = sx;
         lastY = sy;
       }
@@ -1030,11 +1036,40 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
     return;
   }
 
+  const pressureWidthScale = (p) => 0.30 + 1.05 * Math.pow(Math.max(0.05, Math.min(1, p)), 0.85);
+  const pressureAlphaScale = (p) =>
+    toolId === "graphite_pencil" || toolId === "vine_charcoal" || toolId === "stone_scratch"
+      ? 0.56 + 0.44 * p
+      : 0.78 + 0.22 * p;
+
   const tracePath = (dx = 0, dy = 0) => {
     ctx.beginPath();
     ctx.moveTo(pts[0][0] + dx, pts[0][1] + dy);
     for (let i = 1; i < ptCount; i++) {
       ctx.lineTo(pts[i][0] + dx, pts[i][1] + dy);
+    }
+  };
+
+  const drawPressuredPass = (dx, dy, widthMul, alphaMul, fixedRgba = null) => {
+    if (ptCount === 1) {
+      const p0 = pts[0][2] >= 0 ? pts[0][2] : 0.6;
+      const r = Math.max(0.8, sw * widthMul * pressureWidthScale(p0) * 0.5);
+      ctx.fillStyle = fixedRgba || argbToRgba(stroke.colorArgb, opacity * alphaMul * pressureAlphaScale(p0));
+      ctx.beginPath();
+      ctx.arc(pts[0][0] + dx, pts[0][1] + dy, r, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+    for (let i = 0; i < ptCount - 1; i++) {
+      const p0 = pts[i][2] >= 0 ? pts[i][2] : 0.6;
+      const p1 = pts[i + 1][2] >= 0 ? pts[i + 1][2] : 0.6;
+      const avgP = (p0 + p1) * 0.5;
+      ctx.strokeStyle = fixedRgba || argbToRgba(stroke.colorArgb, opacity * alphaMul * pressureAlphaScale(avgP));
+      ctx.lineWidth = Math.max(0.9, sw * widthMul * pressureWidthScale(avgP));
+      ctx.beginPath();
+      ctx.moveTo(pts[i][0] + dx, pts[i][1] + dy);
+      ctx.lineTo(pts[i + 1][0] + dx, pts[i + 1][1] + dy);
+      ctx.stroke();
     }
   };
 
@@ -1051,54 +1086,72 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
   }
 
   if (!richSurfaceGrain || zoom < 0.32) {
-    // Lightweight single-pass rendering when Paper & Brush Grain is off or zoomed far out
     if (toolId === "felt_marker") ctx.lineCap = "square";
-    tracePath(0, 0);
-    ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
-    ctx.lineWidth = sw;
-    ctx.stroke();
+    if (hasPressure) {
+      drawPressuredPass(0, 0, 1, 1);
+    } else {
+      tracePath(0, 0);
+      ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
+      ctx.lineWidth = sw;
+      ctx.stroke();
+    }
     ctx.restore();
     return;
   }
 
   if (toolId === "stone_scratch") {
-    tracePath(sw * 0.45, sw * 0.45);
-    ctx.strokeStyle = "rgba(255, 253, 248, 0.72)";
-    ctx.lineWidth = sw * 0.9;
-    ctx.stroke();
+    if (hasPressure) {
+      drawPressuredPass(sw * 0.45, sw * 0.45, 0.9, 1, "rgba(255, 253, 248, 0.72)");
+      drawPressuredPass(0, 0, 0.78, 1);
+    } else {
+      tracePath(sw * 0.45, sw * 0.45);
+      ctx.strokeStyle = "rgba(255, 253, 248, 0.72)";
+      ctx.lineWidth = sw * 0.9;
+      ctx.stroke();
 
-    tracePath(0, 0);
-    ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
-    ctx.lineWidth = sw * 0.78;
-    ctx.stroke();
+      tracePath(0, 0);
+      ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
+      ctx.lineWidth = sw * 0.78;
+      ctx.stroke();
+    }
   } else if (toolId === "graphite_pencil") {
     for (let p = 0; p < 3; p++) {
       const ox = (rand() - 0.5) * sw * 0.38;
       const oy = (rand() - 0.5) * sw * 0.38;
-      tracePath(ox, oy);
-      ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * (p === 0 ? 0.58 : 0.32));
-      ctx.lineWidth = sw * (p === 0 ? 0.92 : 0.56);
-      ctx.stroke();
+      if (hasPressure) {
+        drawPressuredPass(ox, oy, p === 0 ? 0.92 : 0.56, p === 0 ? 0.58 : 0.32);
+      } else {
+        tracePath(ox, oy);
+        ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * (p === 0 ? 0.58 : 0.32));
+        ctx.lineWidth = sw * (p === 0 ? 0.92 : 0.56);
+        ctx.stroke();
+      }
     }
   } else if (toolId === "vine_charcoal") {
-    tracePath(0, 0);
-    ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * 0.55);
-    ctx.lineWidth = sw * 1.12;
-    ctx.stroke();
+    if (hasPressure) {
+      drawPressuredPass(0, 0, 1.12, 0.55);
+      drawPressuredPass(0, 0, 0.65, 0.4);
+    } else {
+      tracePath(0, 0);
+      ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * 0.55);
+      ctx.lineWidth = sw * 1.12;
+      ctx.stroke();
 
-    tracePath(0, 0);
-    ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * 0.4);
-    ctx.lineWidth = sw * 0.65;
-    ctx.stroke();
+      tracePath(0, 0);
+      ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * 0.4);
+      ctx.lineWidth = sw * 0.65;
+      ctx.stroke();
+    }
 
     ctx.fillStyle = argbToRgba(stroke.colorArgb, opacity * 0.45);
     const step = Math.max(1, Math.floor(ptCount / 45));
     ctx.beginPath();
     for (let i = 0; i < ptCount; i += step) {
+      const pScale = hasPressure ? pressureWidthScale(pts[i][2]) : 1;
       for (let d = 0; d < 3; d++) {
-        const rx = pts[i][0] + (rand() - 0.5) * sw * 1.35;
-        const ry = pts[i][1] + (rand() - 0.5) * sw * 1.35;
-        const r = Math.max(0.7, rand() * sw * 0.22);
+        const rx = pts[i][0] + (rand() - 0.5) * sw * 1.35 * pScale;
+        const ry = pts[i][1] + (rand() - 0.5) * sw * 1.35 * pScale;
+        const r = Math.max(0.7, rand() * sw * 0.22 * pScale);
         ctx.moveTo(rx + r, ry);
         ctx.arc(rx, ry, r, 0, Math.PI * 2);
       }
@@ -1106,10 +1159,14 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
     ctx.fill();
   } else if (toolId === "felt_marker") {
     ctx.lineCap = "square";
-    tracePath(0, 0);
-    ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
-    ctx.lineWidth = sw;
-    ctx.stroke();
+    if (hasPressure) {
+      drawPressuredPass(0, 0, 1, 1);
+    } else {
+      tracePath(0, 0);
+      ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
+      ctx.lineWidth = sw;
+      ctx.stroke();
+    }
   } else if (toolId === "sumi_brush") {
     ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
     for (let i = 0; i < ptCount - 1; i++) {
@@ -1119,22 +1176,35 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
       const t = i / Math.max(1, ptCount - 1);
       const endTaper = Math.sin(Math.min(1, t * 4) * Math.PI * 0.5) * Math.sin(Math.min(1, (1 - t) * 4) * Math.PI * 0.5);
       const speedFactor = Math.max(0.35, 1.15 - dist / (sw * 3.5 + 14));
-      ctx.lineWidth = Math.max(1.2, sw * speedFactor * (0.35 + 0.75 * endTaper));
+      if (hasPressure) {
+        const avgP = (pts[i][2] + pts[i + 1][2]) * 0.5;
+        const pScale = pressureWidthScale(avgP);
+        const blended = pScale * 0.72 + speedFactor * (0.45 + 0.55 * endTaper) * 0.28;
+        ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * (0.76 + 0.24 * avgP));
+        ctx.lineWidth = Math.max(1.0, sw * blended);
+      } else {
+        ctx.lineWidth = Math.max(1.2, sw * speedFactor * (0.35 + 0.75 * endTaper));
+      }
       ctx.beginPath();
       ctx.moveTo(pts[i][0], pts[i][1]);
       ctx.lineTo(pts[i + 1][0], pts[i + 1][1]);
       ctx.stroke();
     }
   } else {
-    tracePath(0, 0);
-    ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
-    ctx.lineWidth = sw;
-    ctx.stroke();
+    if (hasPressure) {
+      drawPressuredPass(0, 0, 1, 1);
+      drawPressuredPass(-sw * 0.14, -sw * 0.14, 0.34, 1, "rgba(255, 252, 245, 0.22)");
+    } else {
+      tracePath(0, 0);
+      ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
+      ctx.lineWidth = sw;
+      ctx.stroke();
 
-    tracePath(-sw * 0.14, -sw * 0.14);
-    ctx.strokeStyle = "rgba(255, 252, 245, 0.22)";
-    ctx.lineWidth = sw * 0.34;
-    ctx.stroke();
+      tracePath(-sw * 0.14, -sw * 0.14);
+      ctx.strokeStyle = "rgba(255, 252, 245, 0.22)";
+      ctx.lineWidth = sw * 0.34;
+      ctx.stroke();
+    }
   }
 
   ctx.restore();
@@ -1144,22 +1214,26 @@ function drawSprayAerosol(ctx, pts, toolId, colorArgb, sw, opacity, rand, zoom, 
   const radius = Math.max(3, sw * 0.55);
   const stepPx = Math.max(3, radius * 0.42);
   const maxSamples = richDetail ? 220 : 95;
-  const samples = [pts[0]];
+  const pAt = (pt) => (pt.length >= 3 && pt[2] >= 0 ? pt[2] : -1);
+  const samples = [[pts[0][0], pts[0][1], pAt(pts[0])]];
   let accum = 0;
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1];
     const b = pts[i];
+    const pa = pAt(a);
+    const pb = pAt(b);
     const dx = b[0] - a[0];
     const dy = b[1] - a[1];
     const dist = Math.hypot(dx, dy);
     if (dist < 0.8) {
-      if (samples.length < maxSamples) samples.push(b);
+      if (samples.length < maxSamples) samples.push([b[0], b[1], pb]);
       continue;
     }
     let d = stepPx - accum;
     while (d <= dist && samples.length < maxSamples) {
       const t = d / dist;
-      samples.push([a[0] + dx * t, a[1] + dy * t]);
+      const sp = pa >= 0 && pb >= 0 ? pa + (pb - pa) * t : -1;
+      samples.push([a[0] + dx * t, a[1] + dy * t, sp]);
       d += stepPx;
     }
     accum = Math.max(0, dist - (d - stepPx));
@@ -1169,11 +1243,14 @@ function drawSprayAerosol(ctx, pts, toolId, colorArgb, sw, opacity, rand, zoom, 
   if (variants && variants.length > 0) {
     const drawR = (radius * cfg.haloSpread) / 0.88;
     const prevAlpha = ctx.globalAlpha;
-    ctx.globalAlpha = prevAlpha * Math.max(0.12, Math.min(1, opacity));
+    const baseAlpha = prevAlpha * Math.max(0.12, Math.min(1, opacity));
+    ctx.globalAlpha = baseAlpha;
     for (let i = 0; i < samples.length; i++) {
       const s = samples[i];
       const sprite = variants[Math.floor(rand() * variants.length)];
-      const jitterScale = 0.92 + rand() * 0.16;
+      const pMul = s[2] >= 0 ? 0.48 + 0.72 * s[2] : 1;
+      if (s[2] >= 0) ctx.globalAlpha = baseAlpha * (0.52 + 0.48 * s[2]);
+      const jitterScale = (0.92 + rand() * 0.16) * pMul;
       const r = drawR * jitterScale;
       ctx.drawImage(sprite, s[0] - r, s[1] - r, r * 2, r * 2);
     }
@@ -1189,15 +1266,19 @@ function drawSprayAerosol(ctx, pts, toolId, colorArgb, sw, opacity, rand, zoom, 
   ctx.fillStyle = argbToRgba(colorArgb, outerAlpha);
   ctx.beginPath();
   for (const s of samples) {
-    ctx.moveTo(s[0] + puffOuterR, s[1]);
-    ctx.arc(s[0], s[1], puffOuterR, 0, Math.PI * 2);
+    const pm = s[2] >= 0 ? 0.5 + 0.7 * s[2] : 1;
+    const ro = puffOuterR * pm;
+    ctx.moveTo(s[0] + ro, s[1]);
+    ctx.arc(s[0], s[1], ro, 0, Math.PI * 2);
   }
   ctx.fill();
   ctx.fillStyle = argbToRgba(colorArgb, innerAlpha);
   ctx.beginPath();
   for (const s of samples) {
-    ctx.moveTo(s[0] + puffInnerR, s[1]);
-    ctx.arc(s[0], s[1], puffInnerR, 0, Math.PI * 2);
+    const pm = s[2] >= 0 ? 0.5 + 0.7 * s[2] : 1;
+    const ri = puffInnerR * pm;
+    ctx.moveTo(s[0] + ri, s[1]);
+    ctx.arc(s[0], s[1], ri, 0, Math.PI * 2);
   }
   ctx.fill();
 }
@@ -1432,13 +1513,15 @@ export function drawDraftSpraySlice(ctx, points, startIndex, endIndex, style, w,
 
   const pts = [];
   for (let i = startIndex; i <= endIndex; i++) {
+    const pt = points[i];
     pts.push([
-      halfW + (points[i].x - camera.centerX) * zoom,
-      halfH + (points[i].y - camera.centerY) * zoom
+      halfW + (pt.x - camera.centerX) * zoom,
+      halfH + (pt.y - camera.centerY) * zoom,
+      typeof pt.p === "number" && pt.p >= 0 ? pt.p : -1
     ]);
   }
   if (pts.length === 1) {
-    pts.push([pts[0][0] + 1.2, pts[0][1] + 0.6]);
+    pts.push([pts[0][0] + 1.2, pts[0][1] + 0.6, pts[0][2]]);
   }
   const rand = mulberry32(((Number(style.seed || 1) ^ Math.imul(startIndex + 1, 2654435761)) >>> 0) || 1);
 
@@ -2406,3 +2489,85 @@ export function drawArtistThumbnail(canvas, strokes) {
     ctx.stroke();
   }
 }
+
+/**
+ * Renders a live, tactile miniature brush stroke preview onto a small canvas inside the Pigment Drawer.
+ * Uses the real tactile stroke renderer with a subtle light -> firm -> light pressure curve so the user
+ * immediately feels tool texture, tip size, pigment, opacity, and blend mode before touching the wall.
+ */
+export function renderNibPreview(canvas, opts = {}) {
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(120, Math.round(canvas.clientWidth || 220));
+  const h = Math.max(36, Math.round(canvas.clientHeight || 44));
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const toneBg = {
+    limestone: "#F5F0E6",
+    parchment: "#F3E8D2",
+    plaster: "#F8F6F1",
+    slate: "#32302E"
+  }[opts.surfaceTone || "limestone"] || "#F5F0E6";
+  ctx.fillStyle = toneBg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle reference rule line so light pigments & multiply/screen blend modes stay legible
+  ctx.strokeStyle = opts.surfaceTone === "slate" ? "rgba(247,241,232,0.12)" : "rgba(46,36,31,0.08)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(12, h * 0.5);
+  ctx.lineTo(w - 12, h * 0.5);
+  ctx.stroke();
+
+  const steps = 28;
+  const padX = Math.max(18, Math.min(30, (Number(opts.strokeWidth) || 6) * 0.8 + 14));
+  const spanX = Math.max(40, w - padX * 2);
+  const ampY = Math.max(5, Math.min(11, h * 0.22));
+  const pointsX = [];
+  const pointsY = [];
+  const pointsP = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const x = padX + t * spanX;
+    const y = h * 0.5 + Math.sin(t * Math.PI * 2 - Math.PI * 0.15) * ampY;
+    const p = 0.24 + 0.72 * Math.sin(t * Math.PI);
+    pointsX.push(x);
+    pointsY.push(y);
+    pointsP.push(Number(p.toFixed(2)));
+  }
+
+  const previewStrokeWidth = Math.max(1.5, Math.min(26, (Number(opts.strokeWidth) || 5) * 0.72));
+  const sampleStroke = {
+    id: null,
+    toolId: opts.toolId || "graphite_pencil",
+    colorArgb: Number(opts.colorArgb ?? 0xff2e241f),
+    strokeWidth: previewStrokeWidth,
+    opacity: Math.max(0.12, Math.min(1, Number(opts.opacity ?? 0.85))),
+    blendMode: opts.blendMode || "normal",
+    seed: 1337,
+    pointsX,
+    pointsY,
+    pointsP: opts.simulatePressure ? pointsP : undefined,
+    minX: 0,
+    minY: 0,
+    maxX: w,
+    maxY: h
+  };
+
+  drawStrokeTactile(
+    ctx,
+    sampleStroke,
+    w,
+    h,
+    { centerX: w * 0.5, centerY: h * 0.5, zoom: 1 },
+    1.0,
+    true
+  );
+}
+

@@ -616,6 +616,7 @@ class PrivateStudioRepository(
 
             val pointsX = prepared.map { it.x.toDouble() }
             val pointsY = prepared.map { it.y.toDouble() }
+            val pointsP = StrokeSimplifier.extractPressureList(prepared)
             val minX = pointsX.minOrNull() ?: 0.0
             val maxX = pointsX.maxOrNull() ?: 0.0
             val minY = pointsY.minOrNull() ?: 0.0
@@ -649,10 +650,24 @@ class PrivateStudioRepository(
                 "maxY" to maxY,
                 "createdAt" to FieldValue.serverTimestamp()
             )
+            if (pointsP != null) {
+                payload["pointsP"] = pointsP
+            }
             if (cleanStencil != null) {
                 payload["stencil"] = cleanStencil.toFirestoreMap()
             }
-            strokeRef.set(payload).await()
+            var savedPointsP = pointsP.orEmpty()
+            try {
+                strokeRef.set(payload).await()
+            } catch (err: FirebaseFirestoreException) {
+                if (pointsP != null && err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    payload.remove("pointsP")
+                    savedPointsP = emptyList()
+                    strokeRef.set(payload).await()
+                } else {
+                    throw err
+                }
+            }
 
             Result.success(
                 WallStroke(
@@ -670,6 +685,7 @@ class PrivateStudioRepository(
                     chunkId = chunkId,
                     pointsX = pointsX,
                     pointsY = pointsY,
+                    pointsP = savedPointsP,
                     minX = minX,
                     minY = minY,
                     maxX = maxX,

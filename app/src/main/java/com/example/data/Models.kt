@@ -318,6 +318,7 @@ data class WallStroke(
     val chunkId: String = "c_0_0",
     val pointsX: List<Double> = emptyList(),
     val pointsY: List<Double> = emptyList(),
+    val pointsP: List<Double> = emptyList(),
     val minX: Double = 0.0,
     val minY: Double = 0.0,
     val maxX: Double = 0.0,
@@ -404,7 +405,19 @@ const val MAX_TRIAL_STROKES = 15
 
 data class StrokePoint(
     val x: Float,
-    val y: Float
+    val y: Float,
+    val pressure: Float = -1f
+)
+
+data class RecentMarkSpot(
+    val id: String,
+    val x: Float,
+    val y: Float,
+    val zoom: Float,
+    val chunkId: String,
+    val toolId: String,
+    val strokeCount: Int,
+    val updatedAtMs: Long
 )
 
 data class PendingTrialStroke(
@@ -421,6 +434,7 @@ data class PendingTrialStroke(
     fun toLocalWallStroke(): WallStroke {
         val xs = points.map { it.x.toDouble() }
         val ys = points.map { it.y.toDouble() }
+        val ps = StrokeSimplifier.extractPressureList(points).orEmpty()
         val minX = xs.minOrNull() ?: 0.0
         val maxX = xs.maxOrNull() ?: 0.0
         val minY = ys.minOrNull() ?: 0.0
@@ -441,6 +455,7 @@ data class PendingTrialStroke(
             chunkId = WallSectorMath.chunkIdFor(first.x, first.y),
             pointsX = xs,
             pointsY = ys,
+            pointsP = ps,
             minX = minX,
             minY = minY,
             maxX = maxX,
@@ -1147,12 +1162,13 @@ object StrokeSimplifier {
         val clamped = rawPoints.map {
             StrokePoint(
                 x = it.x.coerceIn(-WORLD_BOUND, WORLD_BOUND),
-                y = it.y.coerceIn(-WORLD_BOUND, WORLD_BOUND)
+                y = it.y.coerceIn(-WORLD_BOUND, WORLD_BOUND),
+                pressure = if (it.pressure >= 0f && it.pressure.isFinite()) it.pressure.coerceIn(0.05f, 1f) else -1f
             )
         }
         if (clamped.size == 1) {
             val p = clamped.first()
-            return listOf(p, StrokePoint(p.x + 1.5f, p.y + 0.8f))
+            return listOf(p, StrokePoint(p.x + 1.5f, p.y + 0.8f, p.pressure))
         }
 
         // First deduplicate very close points
@@ -1167,7 +1183,7 @@ object StrokeSimplifier {
         }
         if (deduped.size == 1) {
             val p = deduped.first()
-            deduped.add(StrokePoint(p.x + 1.5f, p.y + 0.8f))
+            deduped.add(StrokePoint(p.x + 1.5f, p.y + 0.8f, p.pressure))
         }
 
         if (deduped.size <= MAX_POINTS) return deduped
@@ -1189,6 +1205,31 @@ object StrokeSimplifier {
             result.add(simplified[idx])
         }
         return result
+    }
+
+    /**
+     * Extracts a compact quantized pressure list ONLY when real varying stylus pressure was captured.
+     * Touch/mouse strokes return null so Firestore documents incur zero extra bytes.
+     */
+    fun extractPressureList(points: List<StrokePoint>): List<Double>? {
+        if (points.size < 2) return null
+        var validCount = 0
+        var minP = 1f
+        var maxP = 0f
+        for (pt in points) {
+            if (pt.pressure >= 0f && pt.pressure.isFinite()) {
+                validCount++
+                if (pt.pressure < minP) minP = pt.pressure
+                if (pt.pressure > maxP) maxP = pt.pressure
+            }
+        }
+        if (validCount < 2) return null
+        val varies = (maxP - minP) >= 0.03f || (abs(minP - 0.5f) >= 0.04f && abs(minP - 1.0f) >= 0.04f)
+        if (!varies) return null
+        return points.map { pt ->
+            val p = if (pt.pressure >= 0f && pt.pressure.isFinite()) pt.pressure.coerceIn(0.05f, 1f) else 0.5f
+            kotlin.math.round(p * 100.0) / 100.0
+        }
     }
 
     private fun rdp(points: List<StrokePoint>, epsilon: Float): List<StrokePoint> {

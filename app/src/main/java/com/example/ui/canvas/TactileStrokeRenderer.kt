@@ -48,6 +48,7 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -95,7 +96,9 @@ object TactileStrokeRenderer {
 
     private class RenderScratch {
         val screenPts = ArrayList<Offset>(256)
+        val screenPressures = ArrayList<Float>(256)
         val spraySamples = ArrayList<Offset>(224)
+        val spraySamplePressures = ArrayList<Float>(224)
         val basePath = Path()
         val auxPath = Path()
         val stencilPath = Path()
@@ -550,8 +553,10 @@ object TactileStrokeRenderer {
 
         val sc = scratch()
         val tool = stroke.tool
+        val hasPressure = stroke.pointsP.size == count && count >= 2
         val richDetail = richSurfaceGrain && zoom >= 0.32f
-        val canUseCachedWorldPath = stroke.id.isNotEmpty() &&
+        val canUseCachedWorldPath = !hasPressure &&
+            stroke.id.isNotEmpty() &&
             !tool.isSprayTool &&
             (!richDetail || tool == DrawingTool.FELT_MARKER || tool == DrawingTool.GOUACHE_PAINT || tool == DrawingTool.GRAPHITE_PENCIL || tool == DrawingTool.VINE_CHARCOAL)
 
@@ -594,8 +599,11 @@ object TactileStrokeRenderer {
             val minStepSq = minStepPx * minStepPx
 
             val screenPts = sc.screenPts
+            val screenPressures = sc.screenPressures
             screenPts.clear()
+            screenPressures.clear()
             screenPts.ensureCapacity(count)
+            if (hasPressure) screenPressures.ensureCapacity(count)
             var lastAddedX = Float.NaN
             var lastAddedY = Float.NaN
             for (i in 0 until count) {
@@ -604,6 +612,7 @@ object TactileStrokeRenderer {
                 val isEndpoint = i == 0 || i == count - 1
                 if (isEndpoint || minStepSq <= 0f) {
                     screenPts.add(Offset(sx, sy))
+                    if (hasPressure) screenPressures.add(stroke.pointsP[i].toFloat().coerceIn(0.05f, 1f))
                     lastAddedX = sx
                     lastAddedY = sy
                 } else {
@@ -611,12 +620,14 @@ object TactileStrokeRenderer {
                     val dy = sy - lastAddedY
                     if (dx * dx + dy * dy >= minStepSq) {
                         screenPts.add(Offset(sx, sy))
+                        if (hasPressure) screenPressures.add(stroke.pointsP[i].toFloat().coerceIn(0.05f, 1f))
                         lastAddedX = sx
                         lastAddedY = sy
                     }
                 }
             }
             if (screenPts.size < 2) return
+            val activePressures: List<Float>? = if (hasPressure && screenPressures.size == screenPts.size) screenPressures else null
             {
                 drawTactilePath(
                     points = screenPts,
@@ -629,7 +640,8 @@ object TactileStrokeRenderer {
                     zoom = zoom,
                     blendMode = stroke.strokeBlendMode,
                     richDetail = richDetail,
-                    scratch = sc
+                    scratch = sc,
+                    pressures = activePressures
                 )
             }
         }
@@ -852,9 +864,13 @@ object TactileStrokeRenderer {
         val zoom = camera.zoom
 
         val sc = scratch()
+        val hasPressure = worldPoints.any { it.pressure >= 0f }
         val screenPts = sc.screenPts
+        val screenPressures = sc.screenPressures
         screenPts.clear()
+        screenPressures.clear()
         screenPts.ensureCapacity(worldPoints.size + 1)
+        if (hasPressure) screenPressures.ensureCapacity(worldPoints.size + 1)
         for (p in worldPoints) {
             screenPts.add(
                 Offset(
@@ -862,11 +878,16 @@ object TactileStrokeRenderer {
                     (p.y - camera.centerY) * zoom + halfH
                 )
             )
+            if (hasPressure) {
+                screenPressures.add(if (p.pressure >= 0f) p.pressure.coerceIn(0.05f, 1f) else 0.5f)
+            }
         }
         if (screenPts.size == 1) {
             val p = screenPts.first()
             screenPts.add(Offset(p.x + 1.2f, p.y + 0.6f))
+            if (hasPressure) screenPressures.add(screenPressures.first())
         }
+        val activePressures: List<Float>? = if (hasPressure && screenPressures.size == screenPts.size) screenPressures else null
 
         val drawBody: DrawScope.() -> Unit = {
             drawTactilePath(
@@ -880,7 +901,8 @@ object TactileStrokeRenderer {
                 zoom = zoom,
                 blendMode = blendMode,
                 richDetail = richSurfaceGrain,
-                scratch = sc
+                scratch = sc,
+                pressures = activePressures
             )
         }
         if (stencil != null) {
@@ -918,10 +940,14 @@ object TactileStrokeRenderer {
         val halfH = size.height * 0.5f
         val zoom = camera.zoom
         val sc = scratch()
+        val hasPressure = (startIndex..endIndex).any { worldPoints[it].pressure >= 0f }
         val screenPts = sc.screenPts
+        val screenPressures = sc.screenPressures
         screenPts.clear()
+        screenPressures.clear()
         val count = endIndex - startIndex + 1
         screenPts.ensureCapacity(count + 1)
+        if (hasPressure) screenPressures.ensureCapacity(count + 1)
         for (i in startIndex..endIndex) {
             val p = worldPoints[i]
             screenPts.add(
@@ -930,11 +956,16 @@ object TactileStrokeRenderer {
                     (p.y - camera.centerY) * zoom + halfH
                 )
             )
+            if (hasPressure) {
+                screenPressures.add(if (p.pressure >= 0f) p.pressure.coerceIn(0.05f, 1f) else 0.5f)
+            }
         }
         if (screenPts.size == 1) {
             val p = screenPts.first()
             screenPts.add(Offset(p.x + 1.2f, p.y + 0.6f))
+            if (hasPressure) screenPressures.add(screenPressures.first())
         }
+        val activePressures: List<Float>? = if (hasPressure && screenPressures.size == screenPts.size) screenPressures else null
         val sliceSeed = seed xor (startIndex.toLong() * 2654435761L)
         val drawBody: DrawScope.() -> Unit = {
             drawTactilePath(
@@ -948,7 +979,8 @@ object TactileStrokeRenderer {
                 zoom = zoom,
                 blendMode = StrokeBlendMode.NORMAL,
                 richDetail = richSurfaceGrain,
-                scratch = sc
+                scratch = sc,
+                pressures = activePressures
             )
         }
         if (stencil != null) {
@@ -1312,6 +1344,50 @@ object TactileStrokeRenderer {
         )
     }
 
+    private fun pressureWidthScale(p: Float): Float {
+        val clamped = p.coerceIn(0.05f, 1f)
+        return 0.30f + 1.05f * clamped.pow(0.85f)
+    }
+
+    private fun pressureAlphaScale(p: Float, tool: DrawingTool): Float {
+        val clamped = p.coerceIn(0.05f, 1f)
+        return when (tool) {
+            DrawingTool.GRAPHITE_PENCIL, DrawingTool.VINE_CHARCOAL, DrawingTool.STONE_SCRATCH ->
+                0.56f + 0.44f * clamped
+            else -> 0.78f + 0.22f * clamped
+        }
+    }
+
+    private fun DrawScope.drawPressuredSegments(
+        points: List<Offset>,
+        pressures: List<Float>,
+        offsetX: Float,
+        offsetY: Float,
+        widthMul: Float,
+        baseScreenWidth: Float,
+        baseColor: Color,
+        baseAlpha: Float,
+        tool: DrawingTool,
+        cap: StrokeCap,
+        bm: BlendMode,
+        modulateAlpha: Boolean = true
+    ) {
+        val shift = Offset(offsetX, offsetY)
+        for (i in 0 until points.lastIndex) {
+            val avgP = (pressures[i] + pressures[i + 1]) * 0.5f
+            val w = max(0.9f, baseScreenWidth * widthMul * pressureWidthScale(avgP))
+            val alpha = (baseAlpha * if (modulateAlpha) pressureAlphaScale(avgP, tool) else 1f).coerceIn(0.04f, 1f)
+            drawLine(
+                color = baseColor.copy(alpha = alpha),
+                start = points[i] + shift,
+                end = points[i + 1] + shift,
+                strokeWidth = w,
+                cap = cap,
+                blendMode = bm
+            )
+        }
+    }
+
     private fun DrawScope.drawTactilePath(
         points: List<Offset>,
         tool: DrawingTool,
@@ -1323,8 +1399,10 @@ object TactileStrokeRenderer {
         zoom: Float,
         blendMode: StrokeBlendMode = StrokeBlendMode.NORMAL,
         richDetail: Boolean = true,
-        scratch: RenderScratch = scratch()
+        scratch: RenderScratch = scratch(),
+        pressures: List<Float>? = null
     ) {
+        val hasPressure = pressures != null && pressures.size == points.size && points.size >= 2
         val basePath = buildSmoothPath(points, 0f, 0f, scratch.basePath)
         val phase = ((seed and 0xFFL).toFloat() / 255f) * 14f
         val bm: BlendMode = blendMode.composeBlendMode
@@ -1332,85 +1410,54 @@ object TactileStrokeRenderer {
         when (tool) {
             DrawingTool.STONE_SCRATCH -> {
                 val bevel = max(1.1f, screenWidth * 0.34f)
-                // Sunlit carved highlight lip
-                if (richDetail) {
-                    val highlightPath = buildSmoothPath(points, bevel, bevel, scratch.auxPath)
-                    drawPath(
-                        path = highlightPath,
-                        color = Color(0xFFFFFDF8).copy(alpha = 0.78f * opacity),
-                        style = Stroke(
-                            width = screenWidth * 0.78f,
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round
-                        ),
-                        blendMode = bm
+                if (hasPressure && pressures != null) {
+                    if (richDetail) {
+                        drawPressuredSegments(
+                            points, pressures, bevel, bevel, 0.78f, screenWidth,
+                            Color(0xFFFFFDF8), 0.78f * opacity, tool, StrokeCap.Round, bm, modulateAlpha = false
+                        )
+                    }
+                    drawPressuredSegments(
+                        points, pressures, 0f, 0f, 0.85f, screenWidth,
+                        color, 0.76f * opacity, tool, StrokeCap.Round, bm
                     )
-                }
-                // Deep incised shadow groove
-                drawPath(
-                    path = basePath,
-                    color = color.copy(alpha = 0.68f * opacity),
-                    style = Stroke(
-                        width = screenWidth * 0.85f,
-                        cap = StrokeCap.Butt,
-                        join = StrokeJoin.Bevel
-                    ),
-                    blendMode = bm
-                )
-                // Micro-chatter scratched grain score line
-                if (richDetail) {
-                    val jitterPath = buildJitteredScratchPath(points, seed, screenWidth * 0.28f, scratch.auxPath)
-                    drawPath(
-                        path = jitterPath,
-                        color = color.copy(alpha = 0.92f * opacity),
-                        style = Stroke(
-                            width = max(0.9f, screenWidth * 0.45f),
-                            cap = StrokeCap.Square,
-                            join = StrokeJoin.Miter,
-                            pathEffect = PathEffect.dashPathEffect(
-                                floatArrayOf(max(3f, 7f * zoom), max(1.2f, 2.5f * zoom), max(2f, 4f * zoom), max(1f, 2f * zoom)),
-                                phase
-                            )
-                        ),
-                        blendMode = bm
-                    )
-                }
-            }
-
-            DrawingTool.GRAPHITE_PENCIL -> {
-                // Soft dry core catching paper tooth
-                drawPath(
-                    path = basePath,
-                    color = color.copy(alpha = (if (richDetail) 0.42f else 0.74f) * opacity),
-                    style = Stroke(
-                        width = screenWidth,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    ),
-                    blendMode = bm
-                )
-                if (richDetail) {
-                    // Three deterministic multi-grain graphite strands
-                    val offsets = arrayOf(
-                        Offset(-screenWidth * 0.24f, screenWidth * 0.16f),
-                        Offset(screenWidth * 0.22f, -screenWidth * 0.18f),
-                        Offset(0f, screenWidth * 0.08f)
-                    )
-                    val dashes = arrayOf(
-                        floatArrayOf(max(2f, 4.5f * zoom), max(1.2f, 2.2f * zoom)),
-                        floatArrayOf(max(1.5f, 3.0f * zoom), max(1.5f, 3.0f * zoom)),
-                        floatArrayOf(max(3f, 6.0f * zoom), max(1.0f, 1.8f * zoom))
-                    )
-                    for (idx in offsets.indices) {
-                        val strand = buildSmoothPath(points, offsets[idx].x, offsets[idx].y, scratch.auxPath)
+                } else {
+                    if (richDetail) {
+                        val highlightPath = buildSmoothPath(points, bevel, bevel, scratch.auxPath)
                         drawPath(
-                            path = strand,
-                            color = color.copy(alpha = (0.36f + idx * 0.1f) * opacity),
+                            path = highlightPath,
+                            color = Color(0xFFFFFDF8).copy(alpha = 0.78f * opacity),
                             style = Stroke(
-                                width = max(0.8f, screenWidth * 0.44f),
+                                width = screenWidth * 0.78f,
                                 cap = StrokeCap.Round,
-                                join = StrokeJoin.Round,
-                                pathEffect = PathEffect.dashPathEffect(dashes[idx], phase + idx * 3.7f)
+                                join = StrokeJoin.Round
+                            ),
+                            blendMode = bm
+                        )
+                    }
+                    drawPath(
+                        path = basePath,
+                        color = color.copy(alpha = 0.68f * opacity),
+                        style = Stroke(
+                            width = screenWidth * 0.85f,
+                            cap = StrokeCap.Butt,
+                            join = StrokeJoin.Bevel
+                        ),
+                        blendMode = bm
+                    )
+                    if (richDetail) {
+                        val jitterPath = buildJitteredScratchPath(points, seed, screenWidth * 0.28f, scratch.auxPath)
+                        drawPath(
+                            path = jitterPath,
+                            color = color.copy(alpha = 0.92f * opacity),
+                            style = Stroke(
+                                width = max(0.9f, screenWidth * 0.45f),
+                                cap = StrokeCap.Square,
+                                join = StrokeJoin.Miter,
+                                pathEffect = PathEffect.dashPathEffect(
+                                    floatArrayOf(max(3f, 7f * zoom), max(1.2f, 2.5f * zoom), max(2f, 4f * zoom), max(1f, 2f * zoom)),
+                                    phase
+                                )
                             ),
                             blendMode = bm
                         )
@@ -1418,94 +1465,183 @@ object TactileStrokeRenderer {
                 }
             }
 
-            DrawingTool.VINE_CHARCOAL -> {
-                // Dusty velvety halo
-                drawPath(
-                    path = basePath,
-                    color = color.copy(alpha = 0.18f * opacity),
-                    style = Stroke(
-                        width = screenWidth * 1.65f,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    ),
-                    blendMode = bm
-                )
-                // Broken grainy charcoal body
-                drawPath(
-                    path = basePath,
-                    color = color.copy(alpha = (if (richDetail) 0.48f else 0.72f) * opacity),
-                    style = Stroke(
-                        width = screenWidth * 1.05f,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round,
-                        pathEffect = if (richDetail) {
-                            PathEffect.dashPathEffect(
-                                floatArrayOf(max(3f, 5f * zoom), max(1.5f, 2.4f * zoom)),
-                                phase
-                            )
-                        } else null
-                    ),
-                    blendMode = bm
-                )
-                if (richDetail) {
-                    // Second offset textured fiber
-                    val fiber = buildSmoothPath(points, screenWidth * 0.2f, -screenWidth * 0.15f, scratch.auxPath)
+            DrawingTool.GRAPHITE_PENCIL -> {
+                if (hasPressure && pressures != null) {
+                    drawPressuredSegments(
+                        points, pressures, 0f, 0f, 1.0f, screenWidth,
+                        color, (if (richDetail) 0.48f else 0.76f) * opacity, tool, StrokeCap.Round, bm
+                    )
+                    if (richDetail) {
+                        drawPressuredSegments(
+                            points, pressures, -screenWidth * 0.22f, screenWidth * 0.14f, 0.54f, screenWidth,
+                            color, 0.36f * opacity, tool, StrokeCap.Round, bm
+                        )
+                        drawPressuredSegments(
+                            points, pressures, screenWidth * 0.20f, -screenWidth * 0.16f, 0.48f, screenWidth,
+                            color, 0.44f * opacity, tool, StrokeCap.Round, bm
+                        )
+                    }
+                } else {
                     drawPath(
-                        path = fiber,
-                        color = color.copy(alpha = 0.56f * opacity),
+                        path = basePath,
+                        color = color.copy(alpha = (if (richDetail) 0.42f else 0.74f) * opacity),
                         style = Stroke(
-                            width = screenWidth * 0.62f,
+                            width = screenWidth,
                             cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                            pathEffect = PathEffect.dashPathEffect(
-                                floatArrayOf(max(2f, 3.2f * zoom), max(2f, 3.2f * zoom)),
-                                phase + 5f
-                            )
+                            join = StrokeJoin.Round
                         ),
                         blendMode = bm
                     )
-                    // Scattered organic charcoal dust speckles
-                    drawCharcoalDust(points, color.copy(alpha = 0.34f * opacity), screenWidth, seed, bm)
+                    if (richDetail) {
+                        val offsets = arrayOf(
+                            Offset(-screenWidth * 0.24f, screenWidth * 0.16f),
+                            Offset(screenWidth * 0.22f, -screenWidth * 0.18f),
+                            Offset(0f, screenWidth * 0.08f)
+                        )
+                        val dashes = arrayOf(
+                            floatArrayOf(max(2f, 4.5f * zoom), max(1.2f, 2.2f * zoom)),
+                            floatArrayOf(max(1.5f, 3.0f * zoom), max(1.5f, 3.0f * zoom)),
+                            floatArrayOf(max(3f, 6.0f * zoom), max(1.0f, 1.8f * zoom))
+                        )
+                        for (idx in offsets.indices) {
+                            val strand = buildSmoothPath(points, offsets[idx].x, offsets[idx].y, scratch.auxPath)
+                            drawPath(
+                                path = strand,
+                                color = color.copy(alpha = (0.36f + idx * 0.1f) * opacity),
+                                style = Stroke(
+                                    width = max(0.8f, screenWidth * 0.44f),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round,
+                                    pathEffect = PathEffect.dashPathEffect(dashes[idx], phase + idx * 3.7f)
+                                ),
+                                blendMode = bm
+                            )
+                        }
+                    }
+                }
+            }
+
+            DrawingTool.VINE_CHARCOAL -> {
+                if (hasPressure && pressures != null) {
+                    drawPressuredSegments(
+                        points, pressures, 0f, 0f, 1.55f, screenWidth,
+                        color, 0.20f * opacity, tool, StrokeCap.Round, bm
+                    )
+                    drawPressuredSegments(
+                        points, pressures, 0f, 0f, 1.04f, screenWidth,
+                        color, 0.56f * opacity, tool, StrokeCap.Round, bm
+                    )
+                    if (richDetail) {
+                        drawPressuredSegments(
+                            points, pressures, screenWidth * 0.18f, -screenWidth * 0.14f, 0.62f, screenWidth,
+                            color, 0.48f * opacity, tool, StrokeCap.Round, bm
+                        )
+                        drawCharcoalDust(points, color.copy(alpha = 0.34f * opacity), screenWidth, seed, bm)
+                    }
+                } else {
+                    drawPath(
+                        path = basePath,
+                        color = color.copy(alpha = 0.18f * opacity),
+                        style = Stroke(
+                            width = screenWidth * 1.65f,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        ),
+                        blendMode = bm
+                    )
+                    drawPath(
+                        path = basePath,
+                        color = color.copy(alpha = (if (richDetail) 0.48f else 0.72f) * opacity),
+                        style = Stroke(
+                            width = screenWidth * 1.05f,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = if (richDetail) {
+                                PathEffect.dashPathEffect(
+                                    floatArrayOf(max(3f, 5f * zoom), max(1.5f, 2.4f * zoom)),
+                                    phase
+                                )
+                            } else null
+                        ),
+                        blendMode = bm
+                    )
+                    if (richDetail) {
+                        val fiber = buildSmoothPath(points, screenWidth * 0.2f, -screenWidth * 0.15f, scratch.auxPath)
+                        drawPath(
+                            path = fiber,
+                            color = color.copy(alpha = 0.56f * opacity),
+                            style = Stroke(
+                                width = screenWidth * 0.62f,
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round,
+                                pathEffect = PathEffect.dashPathEffect(
+                                    floatArrayOf(max(2f, 3.2f * zoom), max(2f, 3.2f * zoom)),
+                                    phase + 5f
+                                )
+                            ),
+                            blendMode = bm
+                        )
+                        drawCharcoalDust(points, color.copy(alpha = 0.34f * opacity), screenWidth, seed, bm)
+                    }
                 }
             }
 
             DrawingTool.FELT_MARKER -> {
-                // Translucent layered alcohol marker pass
-                drawPath(
-                    path = basePath,
-                    color = color.copy(alpha = 0.54f * opacity),
-                    style = Stroke(
-                        width = screenWidth,
-                        cap = StrokeCap.Square,
-                        join = StrokeJoin.Round
-                    ),
-                    blendMode = bm
-                )
-                // Saturated center ink channel
-                drawPath(
-                    path = basePath,
-                    color = color.copy(alpha = 0.34f * opacity),
-                    style = Stroke(
-                        width = screenWidth * 0.72f,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    ),
-                    blendMode = bm
-                )
+                if (hasPressure && pressures != null) {
+                    drawPressuredSegments(
+                        points, pressures, 0f, 0f, 1.0f, screenWidth,
+                        color, 0.56f * opacity, tool, StrokeCap.Square, bm
+                    )
+                    drawPressuredSegments(
+                        points, pressures, 0f, 0f, 0.72f, screenWidth,
+                        color, 0.36f * opacity, tool, StrokeCap.Round, bm
+                    )
+                } else {
+                    drawPath(
+                        path = basePath,
+                        color = color.copy(alpha = 0.54f * opacity),
+                        style = Stroke(
+                            width = screenWidth,
+                            cap = StrokeCap.Square,
+                            join = StrokeJoin.Round
+                        ),
+                        blendMode = bm
+                    )
+                    drawPath(
+                        path = basePath,
+                        color = color.copy(alpha = 0.34f * opacity),
+                        style = Stroke(
+                            width = screenWidth * 0.72f,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        ),
+                        blendMode = bm
+                    )
+                }
             }
 
             DrawingTool.SUMI_BRUSH -> {
-                if (richDetail) {
-                    // Expressive velocity-sensitive calligraphic segments
+                if (richDetail || hasPressure) {
                     for (i in 0 until points.lastIndex) {
                         val a = points[i]
                         val b = points[i + 1]
                         val dist = hypot((b.x - a.x).toDouble(), (b.y - a.y).toDouble()).toFloat()
                         val velocityFactor = (1.32f - (dist / (32f * zoom.coerceAtLeast(0.5f)))).coerceIn(0.38f, 1.32f)
                         val endTaper = if (i == 0 || i == points.lastIndex - 1) 0.65f else 1f
-                        val segWidth = max(1.2f, screenWidth * velocityFactor * endTaper)
+                        val segWidth: Float
+                        val segAlpha: Float
+                        if (hasPressure && pressures != null) {
+                            val avgP = (pressures[i] + pressures[i + 1]) * 0.5f
+                            val pScale = pressureWidthScale(avgP)
+                            val blended = pScale * 0.72f + (velocityFactor * endTaper) * 0.28f
+                            segWidth = max(1.0f, screenWidth * blended)
+                            segAlpha = (opacity * (0.76f + 0.24f * avgP)).coerceIn(0.08f, 1f)
+                        } else {
+                            segWidth = max(1.2f, screenWidth * velocityFactor * endTaper)
+                            segAlpha = opacity
+                        }
                         drawLine(
-                            color = color.copy(alpha = opacity),
+                            color = color.copy(alpha = segAlpha),
                             start = a,
                             end = b,
                             strokeWidth = segWidth,
@@ -1513,21 +1649,22 @@ object TactileStrokeRenderer {
                             blendMode = bm
                         )
                     }
-                    // Delicate dry-brush outer bristle streak
-                    val bristle = buildSmoothPath(points, screenWidth * 0.28f, screenWidth * 0.2f, scratch.auxPath)
-                    drawPath(
-                        path = bristle,
-                        color = color.copy(alpha = 0.32f * opacity),
-                        style = Stroke(
-                            width = max(0.8f, screenWidth * 0.22f),
-                            cap = StrokeCap.Round,
-                            pathEffect = PathEffect.dashPathEffect(
-                                floatArrayOf(max(4f, 9f * zoom), max(3f, 6f * zoom)),
-                                phase
-                            )
-                        ),
-                        blendMode = bm
-                    )
+                    if (richDetail) {
+                        val bristle = buildSmoothPath(points, screenWidth * 0.28f, screenWidth * 0.2f, scratch.auxPath)
+                        drawPath(
+                            path = bristle,
+                            color = color.copy(alpha = 0.32f * opacity),
+                            style = Stroke(
+                                width = max(0.8f, screenWidth * 0.22f),
+                                cap = StrokeCap.Round,
+                                pathEffect = PathEffect.dashPathEffect(
+                                    floatArrayOf(max(4f, 9f * zoom), max(3f, 6f * zoom)),
+                                    phase
+                                )
+                            ),
+                            blendMode = bm
+                        )
+                    }
                 } else {
                     drawPath(
                         path = basePath,
@@ -1543,42 +1680,56 @@ object TactileStrokeRenderer {
             }
 
             DrawingTool.GOUACHE_PAINT -> {
-                // Opaque creamy matte gouache pigment
-                drawPath(
-                    path = basePath,
-                    color = color.copy(alpha = opacity),
-                    style = Stroke(
-                        width = screenWidth,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    ),
-                    blendMode = bm
-                )
-                if (richDetail) {
-                    // Tactile impasto highlight ridge along upper left lip
-                    val ridge = buildSmoothPath(points, -screenWidth * 0.18f, -screenWidth * 0.18f, scratch.auxPath)
+                if (hasPressure && pressures != null) {
+                    drawPressuredSegments(
+                        points, pressures, 0f, 0f, 1.0f, screenWidth,
+                        color, opacity, tool, StrokeCap.Round, bm
+                    )
+                    if (richDetail) {
+                        drawPressuredSegments(
+                            points, pressures, -screenWidth * 0.16f, -screenWidth * 0.16f, 0.26f, screenWidth,
+                            Color.White, 0.24f * opacity, tool, StrokeCap.Round, bm, modulateAlpha = false
+                        )
+                        drawPressuredSegments(
+                            points, pressures, screenWidth * 0.14f, screenWidth * 0.12f, 0.15f, screenWidth,
+                            Color.Black, 0.12f * opacity, tool, StrokeCap.Round, bm, modulateAlpha = false
+                        )
+                    }
+                } else {
                     drawPath(
-                        path = ridge,
-                        color = Color.White.copy(alpha = 0.24f * opacity),
+                        path = basePath,
+                        color = color.copy(alpha = opacity),
                         style = Stroke(
-                            width = max(1.2f, screenWidth * 0.24f),
+                            width = screenWidth,
                             cap = StrokeCap.Round,
                             join = StrokeJoin.Round
                         ),
                         blendMode = bm
                     )
-                    // Subtle paint bristle groove
-                    val groove = buildSmoothPath(points, screenWidth * 0.16f, screenWidth * 0.14f, scratch.auxPath)
-                    drawPath(
-                        path = groove,
-                        color = Color.Black.copy(alpha = 0.12f * opacity),
-                        style = Stroke(
-                            width = max(1.0f, screenWidth * 0.14f),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round
-                        ),
-                        blendMode = bm
-                    )
+                    if (richDetail) {
+                        val ridge = buildSmoothPath(points, -screenWidth * 0.18f, -screenWidth * 0.18f, scratch.auxPath)
+                        drawPath(
+                            path = ridge,
+                            color = Color.White.copy(alpha = 0.24f * opacity),
+                            style = Stroke(
+                                width = max(1.2f, screenWidth * 0.24f),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            ),
+                            blendMode = bm
+                        )
+                        val groove = buildSmoothPath(points, screenWidth * 0.16f, screenWidth * 0.14f, scratch.auxPath)
+                        drawPath(
+                            path = groove,
+                            color = Color.Black.copy(alpha = 0.12f * opacity),
+                            style = Stroke(
+                                width = max(1.0f, screenWidth * 0.14f),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            ),
+                            blendMode = bm
+                        )
+                    }
                 }
             }
 
@@ -1597,7 +1748,8 @@ object TactileStrokeRenderer {
                     haloSpread = 1.15f,
                     dropletsPerSample = 11,
                     spatterChance = 0.06f,
-                    scratch = scratch
+                    scratch = scratch,
+                    pressures = pressures
                 )
             }
 
@@ -1616,7 +1768,8 @@ object TactileStrokeRenderer {
                     haloSpread = 1.65f,
                     dropletsPerSample = 14,
                     spatterChance = 0.02f,
-                    scratch = scratch
+                    scratch = scratch,
+                    pressures = pressures
                 )
             }
 
@@ -1635,7 +1788,8 @@ object TactileStrokeRenderer {
                     haloSpread = 1.48f,
                     dropletsPerSample = 16,
                     spatterChance = 0.14f,
-                    scratch = scratch
+                    scratch = scratch,
+                    pressures = pressures
                 )
             }
         }
@@ -1655,36 +1809,45 @@ object TactileStrokeRenderer {
         haloSpread: Float,
         dropletsPerSample: Int,
         spatterChance: Float,
-        scratch: RenderScratch
+        scratch: RenderScratch,
+        pressures: List<Float>? = null
     ) {
         val radius = max(3f, screenWidth * 0.55f)
         val stepPx = max(3.0f, radius * 0.42f)
         val maxSamples = if (richDetail) 220 else 95
+        val hasPressure = pressures != null && pressures.size == points.size
         val samples = scratch.spraySamples
+        val samplePressures = scratch.spraySamplePressures
         samples.clear()
+        samplePressures.clear()
         samples.add(points.first())
+        if (hasPressure && pressures != null) samplePressures.add(pressures.first())
         var accum = 0f
         for (i in 1 until points.size) {
             val a = points[i - 1]
             val b = points[i]
+            val pa = if (hasPressure && pressures != null) pressures[i - 1] else -1f
+            val pb = if (hasPressure && pressures != null) pressures[i] else -1f
             val dx = b.x - a.x
             val dy = b.y - a.y
             val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
             if (dist < 0.8f) {
-                // Dwell sample (hold-and-spray builds density right under the nozzle!)
-                if (samples.size < maxSamples) samples.add(b)
+                if (samples.size < maxSamples) {
+                    samples.add(b)
+                    if (hasPressure) samplePressures.add(pb)
+                }
                 continue
             }
             var d = stepPx - accum
             while (d <= dist && samples.size < maxSamples) {
                 val t = d / dist
                 samples.add(Offset(a.x + dx * t, a.y + dy * t))
+                if (hasPressure) samplePressures.add(pa + (pb - pa) * t)
                 d += stepPx
             }
             accum = (dist - (d - stepPx)).coerceAtLeast(0f)
         }
 
-        // Stamp pre-baked feathered aerosol + droplet sprites (15–20× faster than per-droplet drawCircle loops)
         val variants = getOrBuildSprayStamps(
             tool = tool,
             colorArgb = colorArgb,
@@ -1703,17 +1866,20 @@ object TactileStrokeRenderer {
         var h = seed xor 0x517CC1B727220A95L
         for (i in 0 until samples.size) {
             val s = samples[i]
+            val p = if (hasPressure && i < samplePressures.size) samplePressures[i].coerceIn(0.05f, 1f) else -1f
+            val pRadiusMul = if (p >= 0f) 0.48f + 0.72f * p else 1f
+            val pAlphaMul = if (p >= 0f) 0.52f + 0.48f * p else 1f
             h = nextHash(h)
             val sprite = variants[((h ushr 8) and 0x7FFFFFFFL).toInt() % variants.size]
             h = nextHash(h)
-            val jitterScale = 0.92f + ((h and 0xFFL).toFloat() / 255f) * 0.16f
+            val jitterScale = (0.92f + ((h and 0xFFL).toFloat() / 255f) * 0.16f) * pRadiusMul
             val r = drawR * jitterScale
             val diam = (r * 2f).roundToInt().coerceAtLeast(2)
             drawImage(
                 image = sprite,
                 dstOffset = IntOffset((s.x - r).roundToInt(), (s.y - r).roundToInt()),
                 dstSize = IntSize(diam, diam),
-                alpha = safeAlpha,
+                alpha = (safeAlpha * pAlphaMul).coerceIn(0.06f, 1f),
                 blendMode = blendMode
             )
         }

@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -35,6 +36,9 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -386,6 +390,7 @@ private class IncrementalDraftBuffer {
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun InfiniteWallCanvas(
     strokes: List<WallStroke>,
@@ -422,7 +427,8 @@ fun InfiniteWallCanvas(
     onStrokeSoundMove: ((screenX: Float, screenY: Float, viewportWidth: Float) -> Unit)? = null,
     onStrokeSoundEnd: (() -> Unit)? = null,
     onPanFling: ((vxScreenPxPerSec: Float, vyScreenPxPerSec: Float) -> Unit)? = null,
-    onCancelCameraMotion: (() -> Unit)? = null
+    onCancelCameraMotion: (() -> Unit)? = null,
+    onStylusDetected: (() -> Unit)? = null
 ) {
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var zoomBoxStart by remember { mutableStateOf<Offset?>(null) }
@@ -502,6 +508,7 @@ fun InfiniteWallCanvas(
     val latestOnStrokeSoundEnd by rememberUpdatedState(onStrokeSoundEnd)
     val latestOnPanFling by rememberUpdatedState(onPanFling)
     val latestOnCancelCameraMotion by rememberUpdatedState(onCancelCameraMotion)
+    val latestOnStylusDetected by rememberUpdatedState(onStylusDetected)
 
     // Hold-and-spray dwell accumulation: holding a spray can steadily builds up aerosol paint density
     LaunchedEffect(sprayHoldWorldPos != null && selectedTool.isSprayTool) {
@@ -513,17 +520,26 @@ fun InfiniteWallCanvas(
             tick += 1
             val sign = if (tick % 2 == 0) 1f else -1f
             val alt = if ((tick / 2) % 2 == 0) 1f else -1f
-            latestOnExtendStroke(StrokePoint(anchor.x + sign * 1.45f, anchor.y + alt * 1.15f))
+            latestOnExtendStroke(StrokePoint(anchor.x + sign * 1.45f, anchor.y + alt * 1.15f, anchor.pressure))
         }
     }
 
-    fun screenToWorld(offset: Offset): StrokePoint {
+    fun readStylusPressure(change: PointerInputChange): Float {
+        if (change.type != PointerType.Stylus) return -1f
+        val p = change.pressure
+        if (!p.isFinite() || p <= 0f) return -1f
+        latestOnStylusDetected?.invoke()
+        return p.coerceIn(0.05f, 1f)
+    }
+
+    fun screenToWorld(offset: Offset, pressure: Float = -1f): StrokePoint {
         val halfW = latestSize.width * 0.5f
         val halfH = latestSize.height * 0.5f
         val cam = latestCamera
         return StrokePoint(
             x = cam.centerX + (offset.x - halfW) / cam.zoom,
-            y = cam.centerY + (offset.y - halfH) / cam.zoom
+            y = cam.centerY + (offset.y - halfH) / cam.zoom,
+            pressure = pressure
         )
     }
 
@@ -568,6 +584,11 @@ fun InfiniteWallCanvas(
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
                     latestOnCancelCameraMotion?.invoke()
                     val modeAtStart = latestMode
+                    val activeStylusId: PointerId? =
+                        if (firstDown.type == PointerType.Stylus) firstDown.id else null
+                    if (activeStylusId != null) {
+                        latestOnStylusDetected?.invoke()
+                    }
                     var inMultiTouch = false
                     var strokeStarted = false
                     var lastSinglePos = firstDown.position
@@ -614,7 +635,7 @@ fun InfiniteWallCanvas(
                     if (activeStencilHandle == 0) {
                         when (modeAtStart) {
                             InteractionMode.DRAW -> {
-                                val worldStart = screenToWorld(firstDown.position)
+                                val worldStart = screenToWorld(firstDown.position, readStylusPressure(firstDown))
                                 onBeginStroke(worldStart)
                                 latestOnStrokeSoundBegin?.invoke(
                                     firstDown.position.x,
@@ -640,7 +661,12 @@ fun InfiniteWallCanvas(
 
                     while (true) {
                         val event = awaitPointerEvent()
-                        val pressedChanges = event.changes.filter { it.pressed }
+                        // Smart palm rejection: while a hardware stylus is active, ignore incidental palm/finger contacts
+                        val pressedChanges = if (activeStylusId != null) {
+                            event.changes.filter { it.pressed && it.id == activeStylusId }
+                        } else {
+                            event.changes.filter { it.pressed }
+                        }
 
                         if (pressedChanges.isEmpty()) {
                             sprayHoldWorldPos = null
@@ -773,7 +799,11 @@ fun InfiniteWallCanvas(
                                 when (modeAtStart) {
                                     InteractionMode.DRAW -> {
                                         if (strokeStarted && active.positionChanged()) {
-                                            val worldPos = screenToWorld(pos)
+                                            val pressure = readStylusPressure(active)
+                                            for (hist in active.historical) {
+                                                onExtendStroke(screenToWorld(hist.position, pressure))
+                                            }
+                                            val worldPos = screenToWorld(pos, pressure)
                                             onExtendStroke(worldPos)
                                             latestOnStrokeSoundMove?.invoke(
                                                 pos.x,
@@ -990,9 +1020,11 @@ fun InfiniteWallCanvas(
         // 4. Zero-latency active in-progress stroke with O(1) incremental buffer for Spray & opaque strokes
         val draftCount = draftPoints.size
         if (draftCount > 0) {
+            val draftHasPressure = draftPoints.any { it.pressure >= 0f }
             val useIncrementalSpray = selectedTool.isSprayTool &&
                 bmpW > 0 && bmpH > 0 && bmpW <= 4096 && bmpH <= 4096
             val useIncrementalOpaque = !selectedTool.isSprayTool &&
+                !draftHasPressure &&
                 (selectedTool == DrawingTool.GOUACHE_PAINT || selectedTool == DrawingTool.STONE_SCRATCH) &&
                 strokeOpacity >= 0.88f &&
                 strokeBlendMode == StrokeBlendMode.NORMAL &&
