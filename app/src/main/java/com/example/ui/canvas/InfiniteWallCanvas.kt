@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -17,8 +18,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Canvas as ComposeCanvas
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -27,6 +31,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -42,6 +48,8 @@ import com.example.data.StrokeBlendMode
 import com.example.data.StrokeHitTester
 import com.example.data.StrokePoint
 import com.example.data.StudioSurfaceTone
+import com.example.data.WALL_SECTOR_SIZE
+import com.example.data.WallSectorMath
 import com.example.data.WallStroke
 import com.example.ui.canvas.TactileStrokeRenderer.drawActiveStencilOverlay
 import com.example.ui.canvas.TactileStrokeRenderer.drawDraftStroke
@@ -106,6 +114,135 @@ private class StaticWallSnapshotCache {
     }
 }
 
+private data class SectorTileKey(
+    val cx: Int,
+    val cy: Int,
+    val tilePx: Int,
+    val richDetail: Boolean
+)
+
+private class SectorTileEntry(
+    var bitmap: ImageBitmap?,
+    var signature: Long,
+    var isEmpty: Boolean,
+    var hasSpecialBlend: Boolean
+)
+
+/**
+ * LRU offscreen sector tile cache: rasterizes each 1200x1200 world sector into a transparent
+ * offscreen ImageBitmap once per sector signature so panning/flinging dense murals blits 4-9
+ * cached GPU textures per frame instead of re-tesselating hundreds of tactile brush strokes.
+ */
+private class WallSectorTileCache(private val maxEntries: Int = 20) {
+    private val tileDrawScope = CanvasDrawScope()
+    private val cache = object : LinkedHashMap<SectorTileKey, SectorTileEntry>(maxEntries + 2, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SectorTileKey, SectorTileEntry>?): Boolean {
+            return size > maxEntries
+        }
+    }
+
+    fun quantizedTilePx(zoom: Float): Int {
+        val target = WALL_SECTOR_SIZE * zoom
+        return when {
+            target <= 384f -> 384
+            target <= 560f -> 512
+            else -> 768
+        }
+    }
+
+    fun drawSector(
+        scope: DrawScope,
+        cx: Int,
+        cy: Int,
+        tilePx: Int,
+        richDetail: Boolean,
+        camera: CameraState,
+        spatialIndex: SpatialStrokeIndex
+    ) {
+        val halfW = scope.size.width * 0.5f
+        val halfH = scope.size.height * 0.5f
+        val worldLeft = cx * WALL_SECTOR_SIZE
+        val worldTop = cy * WALL_SECTOR_SIZE
+        val sx0 = halfW + (worldLeft - camera.centerX) * camera.zoom
+        val sy0 = halfH + (worldTop - camera.centerY) * camera.zoom
+        val sx1 = halfW + (worldLeft + WALL_SECTOR_SIZE - camera.centerX) * camera.zoom
+        val sy1 = halfH + (worldTop + WALL_SECTOR_SIZE - camera.centerY) * camera.zoom
+        if (sx1 < -2f || sy1 < -2f || sx0 > scope.size.width + 2f || sy0 > scope.size.height + 2f) {
+            return
+        }
+
+        val sig = spatialIndex.sectorSignature(cx, cy)
+        val key = SectorTileKey(cx = cx, cy = cy, tilePx = tilePx, richDetail = richDetail)
+        var entry = cache[key]
+        if (entry == null || entry.signature != sig) {
+            val sectorStrokes = spatialIndex.querySector(cx, cy)
+            if (sectorStrokes.isEmpty()) {
+                entry = SectorTileEntry(bitmap = null, signature = sig, isEmpty = true, hasSpecialBlend = false)
+                cache[key] = entry
+                return
+            }
+            val specialBlend = sectorStrokes.any { it.strokeBlendMode != StrokeBlendMode.NORMAL }
+            if (specialBlend) {
+                entry = SectorTileEntry(bitmap = null, signature = sig, isEmpty = false, hasSpecialBlend = true)
+                cache[key] = entry
+            } else {
+                val bmp = entry?.bitmap?.takeIf { it.width == tilePx && it.height == tilePx }
+                    ?: ImageBitmap(tilePx, tilePx)
+                val targetCanvas = ComposeCanvas(bmp)
+                val tileCamera = CameraState(
+                    centerX = worldLeft + WALL_SECTOR_SIZE * 0.5f,
+                    centerY = worldTop + WALL_SECTOR_SIZE * 0.5f,
+                    zoom = tilePx.toFloat() / WALL_SECTOR_SIZE
+                )
+                tileDrawScope.draw(
+                    density = scope,
+                    layoutDirection = scope.layoutDirection,
+                    canvas = targetCanvas,
+                    size = Size(tilePx.toFloat(), tilePx.toFloat())
+                ) {
+                    drawRect(color = Color.Transparent, blendMode = BlendMode.Clear)
+                    for (stroke in sectorStrokes) {
+                        drawWallStroke(stroke, tileCamera, richSurfaceGrain = richDetail)
+                    }
+                }
+                entry = SectorTileEntry(bitmap = bmp, signature = sig, isEmpty = false, hasSpecialBlend = false)
+                cache[key] = entry
+            }
+        }
+
+        if (entry.isEmpty) return
+
+        if (entry.hasSpecialBlend || entry.bitmap == null) {
+            val sectorStrokes = spatialIndex.querySector(cx, cy)
+            if (sectorStrokes.isEmpty()) return
+            scope.clipRect(left = sx0, top = sy0, right = sx1, bottom = sy1) {
+                for (stroke in sectorStrokes) {
+                    drawWallStroke(stroke, camera, richSurfaceGrain = richDetail)
+                }
+            }
+            return
+        }
+
+        val bmp = entry.bitmap ?: return
+        val drawW = sx1 - sx0
+        val drawH = sy1 - sy0
+        if (drawW <= 0.5f || drawH <= 0.5f) return
+        scope.withTransform({
+            translate(left = sx0, top = sy0)
+            scale(
+                scaleX = drawW / bmp.width.toFloat(),
+                scaleY = drawH / bmp.height.toFloat(),
+                pivot = Offset.Zero
+            )
+        }) {
+            drawImage(
+                image = bmp,
+                filterQuality = FilterQuality.Low
+            )
+        }
+    }
+}
+
 @Composable
 fun InfiniteWallCanvas(
     strokes: List<WallStroke>,
@@ -150,14 +287,21 @@ fun InfiniteWallCanvas(
     var selectBoxStart by remember { mutableStateOf<Offset?>(null) }
     var selectBoxCurrent by remember { mutableStateOf<Offset?>(null) }
     var sprayHoldWorldPos by remember { mutableStateOf<StrokePoint?>(null) }
-    val resolvedSpatialIndex = spatialIndex ?: remember(strokes) { SpatialStrokeIndex.build(strokes) }
+    val fallbackSpatialIndexRef = remember { arrayOfNulls<SpatialStrokeIndex>(1) }
+    val resolvedSpatialIndex = spatialIndex ?: remember(strokes) {
+        SpatialStrokeIndex.updateFrom(fallbackSpatialIndexRef[0], strokes).also {
+            fallbackSpatialIndexRef[0] = it
+        }
+    }
     val staticCache = remember { StaticWallSnapshotCache() }
+    val sectorTileCache = remember { WallSectorTileCache(maxEntries = 20) }
     val scratchHaloPath = remember { Path() }
     val dashEffect10 = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f) }
     val dashEffect12 = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f) }
 
-    val needsOffscreenBlend = remember(strokes, strokeBlendMode, draftPoints.isNotEmpty()) {
-        (draftPoints.isNotEmpty() && strokeBlendMode != StrokeBlendMode.NORMAL) ||
+    val hasDraftPoints by remember(draftPoints) { derivedStateOf { draftPoints.isNotEmpty() } }
+    val needsOffscreenBlend = remember(strokes, strokeBlendMode, hasDraftPoints) {
+        (hasDraftPoints && strokeBlendMode != StrokeBlendMode.NORMAL) ||
             strokes.any { it.strokeBlendMode != StrokeBlendMode.NORMAL }
     }
 
@@ -525,53 +669,86 @@ fun InfiniteWallCanvas(
                 surfaceTone = surfaceTone
             )
 
-            // Query only strokes belonging to visible spatial sectors for O(visible) scaling
-            val worldPad = 140f / camera.zoom.coerceAtLeast(0.15f)
-            val visibleStrokes = resolvedSpatialIndex.queryVisible(
-                worldLeft = camera.centerX - halfW / camera.zoom - worldPad,
-                worldTop = camera.centerY - halfH / camera.zoom - worldPad,
-                worldRight = camera.centerX + halfW / camera.zoom + worldPad,
-                worldBottom = camera.centerY + halfH / camera.zoom + worldPad
-            )
+            // Fast path: LRU offscreen sector tile blitting for dense walls when no strokes are highlighted
+            val worldLeft = camera.centerX - halfW / camera.zoom
+            val worldTop = camera.centerY - halfH / camera.zoom
+            val worldRight = camera.centerX + halfW / camera.zoom
+            val worldBottom = camera.centerY + halfH / camera.zoom
+            val minCx = WallSectorMath.sectorCoord(worldLeft)
+            val maxCx = WallSectorMath.sectorCoord(worldRight)
+            val minCy = WallSectorMath.sectorCoord(worldTop)
+            val maxCy = WallSectorMath.sectorCoord(worldBottom)
+            val visibleSectorCount = (maxCx - minCx + 1).coerceAtLeast(0) * (maxCy - minCy + 1).coerceAtLeast(0)
 
-            // 2. Highlight glow underlay for inspected stroke, selected area, or live drag marquee
-            if (effectiveHighlightIds.isNotEmpty()) {
-                for (stroke in visibleStrokes) {
-                    if (stroke.id !in effectiveHighlightIds) continue
-                    val count = min(stroke.pointsX.size, stroke.pointsY.size)
-                    if (count == 0) continue
-                    val screenW = (stroke.strokeWidth.toFloat() * camera.zoom).coerceAtLeast(3f)
-                    if (count == 1) {
-                        val sx = halfW + (stroke.pointsX[0].toFloat() - camera.centerX) * camera.zoom
-                        val sy = halfH + (stroke.pointsY[0].toFloat() - camera.centerY) * camera.zoom
-                        drawCircle(
-                            color = OchreGold.copy(alpha = 0.42f),
-                            radius = screenW + 8f,
-                            center = Offset(sx, sy)
-                        )
-                    } else {
-                        scratchHaloPath.rewind()
-                        for (i in 0 until count) {
-                            val sx = halfW + (stroke.pointsX[i].toFloat() - camera.centerX) * camera.zoom
-                            val sy = halfH + (stroke.pointsY[i].toFloat() - camera.centerY) * camera.zoom
-                            if (i == 0) scratchHaloPath.moveTo(sx, sy) else scratchHaloPath.lineTo(sx, sy)
-                        }
-                        drawPath(
-                            path = scratchHaloPath,
-                            color = OchreGold.copy(alpha = 0.42f),
-                            style = Stroke(
-                                width = screenW + 12f,
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round
-                            )
+            val canUseSectorTiles = strokes.size >= 48 &&
+                effectiveHighlightIds.isEmpty() &&
+                camera.zoom in 0.14f..1.85f &&
+                visibleSectorCount in 1..20
+
+            if (canUseSectorTiles) {
+                val tilePx = sectorTileCache.quantizedTilePx(camera.zoom)
+                for (cx in minCx..maxCx) {
+                    for (cy in minCy..maxCy) {
+                        sectorTileCache.drawSector(
+                            scope = this,
+                            cx = cx,
+                            cy = cy,
+                            tilePx = tilePx,
+                            richDetail = richSurfaceGrain,
+                            camera = camera,
+                            spatialIndex = resolvedSpatialIndex
                         )
                     }
                 }
-            }
+            } else {
+                // Direct vector fallback: small walls, extreme zoom, or active highlight overlays
+                val worldPad = 140f / camera.zoom.coerceAtLeast(0.15f)
+                val visibleStrokes = resolvedSpatialIndex.queryVisible(
+                    worldLeft = worldLeft - worldPad,
+                    worldTop = worldTop - worldPad,
+                    worldRight = worldRight + worldPad,
+                    worldBottom = worldBottom + worldPad
+                )
 
-            // 3. Real-time shared strokes from visible sectors across the infinite wall
-            for (stroke in visibleStrokes) {
-                drawWallStroke(stroke, camera, richSurfaceGrain = richSurfaceGrain)
+                // 2. Highlight glow underlay for inspected stroke, selected area, or live drag marquee
+                if (effectiveHighlightIds.isNotEmpty()) {
+                    for (stroke in visibleStrokes) {
+                        if (stroke.id !in effectiveHighlightIds) continue
+                        val count = min(stroke.pointsX.size, stroke.pointsY.size)
+                        if (count == 0) continue
+                        val screenW = (stroke.strokeWidth.toFloat() * camera.zoom).coerceAtLeast(3f)
+                        if (count == 1) {
+                            val sx = halfW + (stroke.pointsX[0].toFloat() - camera.centerX) * camera.zoom
+                            val sy = halfH + (stroke.pointsY[0].toFloat() - camera.centerY) * camera.zoom
+                            drawCircle(
+                                color = OchreGold.copy(alpha = 0.42f),
+                                radius = screenW + 8f,
+                                center = Offset(sx, sy)
+                            )
+                        } else {
+                            scratchHaloPath.rewind()
+                            for (i in 0 until count) {
+                                val sx = halfW + (stroke.pointsX[i].toFloat() - camera.centerX) * camera.zoom
+                                val sy = halfH + (stroke.pointsY[i].toFloat() - camera.centerY) * camera.zoom
+                                if (i == 0) scratchHaloPath.moveTo(sx, sy) else scratchHaloPath.lineTo(sx, sy)
+                            }
+                            drawPath(
+                                path = scratchHaloPath,
+                                color = OchreGold.copy(alpha = 0.42f),
+                                style = Stroke(
+                                    width = screenW + 12f,
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round
+                                )
+                            )
+                        }
+                    }
+                }
+
+                // 3. Real-time shared strokes from visible sectors across the infinite wall
+                for (stroke in visibleStrokes) {
+                    drawWallStroke(stroke, camera, richSurfaceGrain = richSurfaceGrain)
+                }
             }
         }
 

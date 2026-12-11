@@ -15,6 +15,7 @@ import {
   STUDIO_SURFACE_TONES,
   SpatialStrokeIndex,
   WALL_SECTOR_SIZE,
+  WallTileCache,
   argbToRgba,
   chunkIdFor,
   computeMinimapFitBounds,
@@ -40,7 +41,7 @@ import {
   studioSurfaceToneById,
   toolById,
   toolProgress
-} from "./renderer.js?v=43";
+} from "./renderer.js?v=44";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -1107,6 +1108,7 @@ function activeStrokes() {
   return cloudCombined.length ? [...cloudCombined, ...pendingLocal] : localStore.strokes;
 }
 
+const wallTileCache = new WallTileCache(48);
 let spatialIndexCache = { len: -1, firstId: "", lastId: "", midId: "", index: null };
 function getSpatialIndex(strokes) {
   const len = strokes.length;
@@ -1121,6 +1123,19 @@ function getSpatialIndex(strokes) {
     spatialIndexCache.midId === midId
   ) {
     return spatialIndexCache.index;
+  }
+  // O(k) incremental append when new strokes arrive at the tail of the current space
+  const prevLen = spatialIndexCache.len;
+  if (
+    spatialIndexCache.index &&
+    prevLen > 0 &&
+    len > prevLen &&
+    firstId === spatialIndexCache.firstId &&
+    strokes[prevLen - 1]?.id === spatialIndexCache.lastId
+  ) {
+    const idx = spatialIndexCache.index.appendFrom(strokes, prevLen);
+    spatialIndexCache = { len, firstId, lastId, midId, index: idx };
+    return idx;
   }
   const idx = new SpatialStrokeIndex(strokes);
   spatialIndexCache = { len, firstId, lastId, midId, index: idx };
@@ -1667,24 +1682,37 @@ function renderCanvas(options = null) {
     }
     drawInfiniteWallSurface(targetCtx, viewW, viewH, state.camera, richGrain, state.gridStyle, true, surfaceTone);
     const spatialIndex = getSpatialIndex(strokes);
+    const highlightedIds = getHighlightedStrokeIds(strokes, spatialIndex);
 
-    const halfWorldW = (viewW * 0.5) / state.camera.zoom;
-    const halfWorldH = (viewH * 0.5) / state.camera.zoom;
-    const worldPad = Math.max(48, 36 / state.camera.zoom);
-    const visibleStrokes = spatialIndex.queryVisible(
-      state.camera.centerX - halfWorldW - worldPad,
-      state.camera.centerY - halfWorldH - worldPad,
-      state.camera.centerX + halfWorldW + worldPad,
-      state.camera.centerY + halfWorldH + worldPad
+    const renderedViaTiles = wallTileCache.renderVisibleSectors(
+      targetCtx,
+      spatialIndex,
+      viewW,
+      viewH,
+      state.camera,
+      viewDpr,
+      richGrain,
+      highlightedIds
     );
 
-    const highlightedIds = getHighlightedStrokeIds(strokes, spatialIndex);
-    if (highlightedIds && highlightedIds.size > 0) {
-      drawHighlightHalo(targetCtx, visibleStrokes, highlightedIds, viewW, viewH, state.camera);
-    }
+    if (!renderedViaTiles) {
+      const halfWorldW = (viewW * 0.5) / state.camera.zoom;
+      const halfWorldH = (viewH * 0.5) / state.camera.zoom;
+      const worldPad = Math.max(48, 36 / state.camera.zoom);
+      const visibleStrokes = spatialIndex.queryVisible(
+        state.camera.centerX - halfWorldW - worldPad,
+        state.camera.centerY - halfWorldH - worldPad,
+        state.camera.centerX + halfWorldW + worldPad,
+        state.camera.centerY + halfWorldH + worldPad
+      );
 
-    for (const s of visibleStrokes) {
-      drawStrokeTactile(targetCtx, s, viewW, viewH, state.camera, 1.2, richGrain);
+      if (highlightedIds && highlightedIds.size > 0) {
+        drawHighlightHalo(targetCtx, visibleStrokes, highlightedIds, viewW, viewH, state.camera);
+      }
+
+      for (const s of visibleStrokes) {
+        drawStrokeTactile(targetCtx, s, viewW, viewH, state.camera, 1.2, richGrain);
+      }
     }
 
     if (canUseStaticCache) {
@@ -1848,7 +1876,8 @@ function renderCanvas(options = null) {
     ].join("|");
     if (minimapSig !== lastMinimapRenderSig || pulses.length > 0) {
       lastMinimapRenderSig = minimapSig;
-      state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, pulses, bounds, interaction);
+      const miniSpatial = getSpatialIndex(strokes);
+      state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, pulses, bounds, interaction, miniSpatial);
       updateMinimapZoomBadge();
     }
   }
@@ -2232,7 +2261,8 @@ function ensureFreshPulseLoop() {
         draggingViewport: minimapDrag.active && (minimapDrag.mode === "drag-viewport" || minimapDrag.mode === "scrub-viewport"),
         panningMap: minimapDrag.active && (minimapDrag.mode === "pan-map" || minimapDrag.mode === "pinch")
       };
-      state.minimapTransform = drawMinimap(minimapCanvas, activeStrokes(), state.camera, viewW, viewH, state.freshPulses, bounds, interaction);
+      const curStrokes = activeStrokes();
+      state.minimapTransform = drawMinimap(minimapCanvas, curStrokes, state.camera, viewW, viewH, state.freshPulses, bounds, interaction, getSpatialIndex(curStrokes));
     }
     if (state.freshPulses.length > 0) {
       state.freshPulseRaf = requestAnimationFrame(tick);

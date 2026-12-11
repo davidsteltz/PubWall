@@ -162,6 +162,7 @@ import com.example.ui.theme.OchreGold
 import com.example.ui.theme.SageSync
 import com.example.ui.theme.TerracottaContainer
 import com.example.ui.theme.TerracottaPrimary
+import com.example.viewmodel.CameraState
 import com.example.viewmodel.InteractionMode
 import com.example.viewmodel.WallFeedState
 import com.example.viewmodel.WallUiState
@@ -170,6 +171,9 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -333,7 +337,12 @@ fun WallScreen(
         is WallFeedState.Ready -> state.strokes
         else -> emptyList()
     }
-    val spatialIndex = remember(strokes) { SpatialStrokeIndex.build(strokes) }
+    val spatialIndexRef = remember { arrayOfNulls<SpatialStrokeIndex>(1) }
+    val spatialIndex = remember(strokes) {
+        SpatialStrokeIndex.updateFrom(spatialIndexRef[0], strokes).also {
+            spatialIndexRef[0] = it
+        }
+    }
 
     val animationsOn = uiState.performanceSettings.animationsEnabled
     val liveWallOn = uiState.performanceSettings.liveWallStream
@@ -409,7 +418,7 @@ fun WallScreen(
         }
     }
 
-    val zoomPercent = (uiState.camera.zoom * 100f).roundToInt()
+    val hasDraftPoints by viewModel.hasDraftPointsState
 
     val highlightedStrokeIds = remember(selectedArea, inspectedStroke?.id, strokes.size) {
         selectedArea?.strokeIds
@@ -523,10 +532,11 @@ fun WallScreen(
     ) {
         val isWideScreen = maxWidth >= 680.dp
 
-        // Full-bleed infinite shared drawing canvas
-        InfiniteWallCanvas(
+        // Full-bleed infinite shared drawing canvas (camera & draft state isolated from WallScreen)
+        CameraBoundWallCanvas(
+            cameraState = viewModel.cameraState,
             strokes = strokes,
-            draftPoints = if (uiState.wallGazerMode) emptyList() else uiState.activeDraftPoints,
+            draftPoints = if (uiState.wallGazerMode) emptyList() else viewModel.draftPointsState,
             draftSeed = uiState.activeDraftSeed,
             selectedTool = uiState.selectedTool,
             selectedColorArgb = uiState.selectedColorArgb,
@@ -534,7 +544,6 @@ fun WallScreen(
             strokeOpacity = uiState.strokeOpacity,
             strokeBlendMode = uiState.selectedBlendMode,
             spatialIndex = spatialIndex,
-            camera = uiState.camera,
             interactionMode = if (uiState.wallGazerMode && uiState.interactionMode == InteractionMode.DRAW) {
                 InteractionMode.PAN
             } else {
@@ -553,7 +562,7 @@ fun WallScreen(
                 val hit = StrokeHitTester.findNearestStroke(
                     strokes = strokes,
                     worldPoint = worldPoint,
-                    toleranceWorld = (26f / uiState.camera.zoom).coerceIn(6f, 90f),
+                    toleranceWorld = (26f / viewModel.cameraState.value.zoom).coerceIn(6f, 90f),
                     spatialIndex = spatialIndex
                 )
                 if (hit == null) {
@@ -671,7 +680,7 @@ fun WallScreen(
         )
 
         // Subtle first-stroke onboarding whisper when wall is empty
-        if (feedState is WallFeedState.Ready && strokes.isEmpty() && uiState.activeDraftPoints.isEmpty()) {
+        if (feedState is WallFeedState.Ready && strokes.isEmpty() && !hasDraftPoints) {
             val activeStudio = uiState.activePrivateStudio
             Surface(
                 color = LimestonePaperLight.copy(alpha = 0.9f),
@@ -854,11 +863,7 @@ fun WallScreen(
                                 tint = EspressoInk,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Text(
-                                text = "S(${uiState.currentSector.first},${uiState.currentSector.second}) · $zoomPercent%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = EspressoInk
-                            )
+                            LiveSectorZoomText(cameraState = viewModel.cameraState)
                         }
                     }
                 }
@@ -905,7 +910,7 @@ fun WallScreen(
                                 PostcardExporter.shareViewportPostcard(
                                     context = context,
                                     strokes = strokes,
-                                    camera = uiState.camera,
+                                    camera = viewModel.cameraState.value,
                                     viewportSizePx = viewportSize,
                                     surfaceTone = uiState.activeSurfaceTone,
                                     studioTitle = activeStudioForBanner.name
@@ -1072,15 +1077,16 @@ fun WallScreen(
             }
         }
 
-        // Top-End Interactive Infinite Wall Minimap (draggable via its header bar)
-        WallMinimap(
+        // Top-End Interactive Infinite Wall Minimap (isolated camera subscription, zero work when hidden)
+        CameraBoundWallMinimap(
+            cameraState = viewModel.cameraState,
             visible = showMinimap,
             strokes = strokes,
-            camera = uiState.camera,
+            spatialIndex = spatialIndex,
             viewportSizePx = viewportSize,
             isWideScreen = isWideScreen,
             onNavigateToWorld = { wx, wy -> viewModel.panCameraToWorldPoint(wx, wy) },
-            onGlideToWorld = { wx, wy -> viewModel.jumpToWorldPoint(wx, wy, uiState.camera.zoom) },
+            onGlideToWorld = { wx, wy -> viewModel.jumpToWorldPoint(wx, wy, viewModel.cameraState.value.zoom) },
             onJumpOrigin = { viewModel.jumpToWorldPoint(0f, 0f, 1f) },
             onCenterArtwork = { viewModel.centerOnArtwork(strokes) },
             onRandomArtwork = { viewModel.jumpToRandomArtwork(strokes) },
@@ -1186,17 +1192,9 @@ fun WallScreen(
                             tint = EspressoInk
                         )
                     }
-                    Text(
-                        text = "$zoomPercent%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TerracottaPrimary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(role = Role.Button) { viewModel.resetZoomTo100() }
-                            .minimumInteractiveComponentSize()
-                            .semantics { contentDescription = "Reset zoom to 100%, currently $zoomPercent%" }
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
-                            .testTag("zoom_reset_button")
+                    LiveZoomPercentChip(
+                        cameraState = viewModel.cameraState,
+                        onClick = { viewModel.resetZoomTo100() }
                     )
                     IconButton(
                         onClick = { viewModel.stepZoom(0.74f) },
@@ -2144,11 +2142,14 @@ fun WallScreen(
     }
 
     if (showAtlasSheet) {
+        val atlasCamera by viewModel.cameraState.collectAsStateWithLifecycle()
+        val atlasSector = WallSectorMath.sectorCoord(atlasCamera.centerX) to WallSectorMath.sectorCoord(atlasCamera.centerY)
+        val atlasZoomPercent = (atlasCamera.zoom * 100f).roundToInt()
         WallAtlasSheet(
-            currentSector = uiState.currentSector,
-            cameraX = uiState.camera.centerX,
-            cameraY = uiState.camera.centerY,
-            zoomPercent = zoomPercent,
+            currentSector = atlasSector,
+            cameraX = atlasCamera.centerX,
+            cameraY = atlasCamera.centerY,
+            zoomPercent = atlasZoomPercent,
             totalWallStrokes = strokes.size,
             loadedSectorCount = uiState.loadedSectorCount,
             sectors = viewModel.computeActiveSectors(strokes),
@@ -2172,7 +2173,7 @@ fun WallScreen(
                 null
             },
             onShareSpot = if (!uiState.isInPrivateStudio) {
-                { PostcardExporter.copyAndShareSpotLink(context, uiState.camera) }
+                { PostcardExporter.copyAndShareSpotLink(context, viewModel.cameraState.value) }
             } else {
                 null
             },
@@ -2180,7 +2181,7 @@ fun WallScreen(
                 PostcardExporter.shareViewportPostcard(
                     context = context,
                     strokes = strokes,
-                    camera = uiState.camera,
+                    camera = viewModel.cameraState.value,
                     viewportSizePx = viewportSize,
                     surfaceTone = uiState.activeSurfaceTone,
                     studioTitle = uiState.activePrivateStudio?.name
@@ -2317,7 +2318,7 @@ fun WallScreen(
                 PostcardExporter.shareViewportPostcard(
                     context = context,
                     strokes = strokes,
-                    camera = uiState.camera,
+                    camera = viewModel.cameraState.value,
                     viewportSizePx = viewportSize,
                     surfaceTone = uiState.activeSurfaceTone,
                     studioTitle = uiState.activePrivateStudio?.name
@@ -2563,4 +2564,167 @@ private fun ToolDockItem(
             )
         }
     }
+}
+
+@Composable
+private fun LiveSectorZoomText(cameraState: StateFlow<CameraState>) {
+    val labelFlow = remember(cameraState) {
+        cameraState.map { cam ->
+            val sx = WallSectorMath.sectorCoord(cam.centerX)
+            val sy = WallSectorMath.sectorCoord(cam.centerY)
+            val pct = (cam.zoom * 100f).roundToInt()
+            "S($sx,$sy) · $pct%"
+        }.distinctUntilChanged()
+    }
+    val initialCam = remember(cameraState) { cameraState.value }
+    val label by labelFlow.collectAsStateWithLifecycle(
+        initialValue = "S(${WallSectorMath.sectorCoord(initialCam.centerX)},${WallSectorMath.sectorCoord(initialCam.centerY)}) · ${(initialCam.zoom * 100f).roundToInt()}%"
+    )
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        color = EspressoInk
+    )
+}
+
+@Composable
+private fun LiveZoomPercentChip(
+    cameraState: StateFlow<CameraState>,
+    onClick: () -> Unit
+) {
+    val pctFlow = remember(cameraState) {
+        cameraState.map { (it.zoom * 100f).roundToInt() }.distinctUntilChanged()
+    }
+    val zoomPercent by pctFlow.collectAsStateWithLifecycle(
+        initialValue = (cameraState.value.zoom * 100f).roundToInt()
+    )
+    Text(
+        text = "$zoomPercent%",
+        style = MaterialTheme.typography.labelSmall,
+        color = TerracottaPrimary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .minimumInteractiveComponentSize()
+            .semantics { contentDescription = "Reset zoom to 100%, currently $zoomPercent%" }
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .testTag("zoom_reset_button")
+    )
+}
+
+@Composable
+private fun CameraBoundWallCanvas(
+    cameraState: StateFlow<CameraState>,
+    strokes: List<WallStroke>,
+    draftPoints: List<com.example.data.StrokePoint>,
+    draftSeed: Long,
+    selectedTool: DrawingTool,
+    selectedColorArgb: Long,
+    strokeWidth: Float,
+    strokeOpacity: Float,
+    strokeBlendMode: com.example.data.StrokeBlendMode,
+    spatialIndex: SpatialStrokeIndex,
+    interactionMode: InteractionMode,
+    highlightedStrokeIds: Set<String>,
+    selectedAreaWorldBounds: FloatArray?,
+    allowInspectInPan: Boolean,
+    richSurfaceGrain: Boolean,
+    gridStyle: WallGridStyle,
+    surfaceTone: com.example.data.StudioSurfaceTone,
+    activeStencil: com.example.data.StencilMask?,
+    onUpdateStencil: (com.example.data.StencilMask) -> Unit,
+    onInspectTap: (com.example.data.StrokePoint) -> Unit,
+    onSelectWorldRect: (Float, Float, Float, Float) -> Unit,
+    onViewportSizeChanged: (IntSize) -> Unit,
+    onBeginStroke: (com.example.data.StrokePoint) -> Unit,
+    onExtendStroke: (com.example.data.StrokePoint) -> Unit,
+    onFinishStroke: () -> Unit,
+    onCancelDraft: () -> Unit,
+    onStrokeSoundBegin: (Float, Float, Float) -> Unit,
+    onStrokeSoundMove: (Float, Float, Float) -> Unit,
+    onStrokeSoundEnd: () -> Unit,
+    onPanDelta: (Float, Float) -> Unit,
+    onPanFling: (Float, Float) -> Unit,
+    onCancelCameraMotion: () -> Unit,
+    onZoomGesture: (Float, Float, Float) -> Unit,
+    onZoomToWorldRect: (Float, Float, Float, Float, Float, Float) -> Unit
+) {
+    val camera by cameraState.collectAsStateWithLifecycle()
+    InfiniteWallCanvas(
+        strokes = strokes,
+        draftPoints = draftPoints,
+        draftSeed = draftSeed,
+        selectedTool = selectedTool,
+        selectedColorArgb = selectedColorArgb,
+        strokeWidth = strokeWidth,
+        strokeOpacity = strokeOpacity,
+        strokeBlendMode = strokeBlendMode,
+        spatialIndex = spatialIndex,
+        camera = camera,
+        interactionMode = interactionMode,
+        highlightedStrokeIds = highlightedStrokeIds,
+        selectedAreaWorldBounds = selectedAreaWorldBounds,
+        allowInspectInPan = allowInspectInPan,
+        richSurfaceGrain = richSurfaceGrain,
+        gridStyle = gridStyle,
+        surfaceTone = surfaceTone,
+        activeStencil = activeStencil,
+        onUpdateStencil = onUpdateStencil,
+        onInspectTap = onInspectTap,
+        onSelectWorldRect = onSelectWorldRect,
+        onViewportSizeChanged = onViewportSizeChanged,
+        onBeginStroke = onBeginStroke,
+        onExtendStroke = onExtendStroke,
+        onFinishStroke = onFinishStroke,
+        onCancelDraft = onCancelDraft,
+        onStrokeSoundBegin = onStrokeSoundBegin,
+        onStrokeSoundMove = onStrokeSoundMove,
+        onStrokeSoundEnd = onStrokeSoundEnd,
+        onPanDelta = onPanDelta,
+        onPanFling = onPanFling,
+        onCancelCameraMotion = onCancelCameraMotion,
+        onZoomGesture = onZoomGesture,
+        onZoomToWorldRect = onZoomToWorldRect
+    )
+}
+
+@Composable
+private fun CameraBoundWallMinimap(
+    cameraState: StateFlow<CameraState>,
+    visible: Boolean,
+    strokes: List<WallStroke>,
+    spatialIndex: SpatialStrokeIndex,
+    viewportSizePx: IntSize,
+    isWideScreen: Boolean,
+    onNavigateToWorld: (Float, Float) -> Unit,
+    onGlideToWorld: (Float, Float) -> Unit,
+    onJumpOrigin: () -> Unit,
+    onCenterArtwork: () -> Unit,
+    onRandomArtwork: () -> Unit,
+    onDismiss: () -> Unit,
+    freshInkPulses: List<FreshInkPulse>,
+    modifier: Modifier = Modifier
+) {
+    var observedCamera by remember { mutableStateOf(cameraState.value) }
+    LaunchedEffect(visible, cameraState) {
+        if (visible) {
+            cameraState.collect { observedCamera = it }
+        }
+    }
+    WallMinimap(
+        visible = visible,
+        strokes = strokes,
+        camera = observedCamera,
+        viewportSizePx = viewportSizePx,
+        isWideScreen = isWideScreen,
+        onNavigateToWorld = onNavigateToWorld,
+        onGlideToWorld = onGlideToWorld,
+        onJumpOrigin = onJumpOrigin,
+        onCenterArtwork = onCenterArtwork,
+        onRandomArtwork = onRandomArtwork,
+        onDismiss = onDismiss,
+        freshInkPulses = freshInkPulses,
+        spatialIndex = spatialIndex,
+        modifier = modifier
+    )
 }

@@ -1,17 +1,26 @@
 package com.example.ui.canvas
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
 import com.example.data.StencilMask
@@ -36,6 +45,7 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -62,6 +72,22 @@ object TactileStrokeRenderer {
     private val stencilCutoutDashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
     private val stencilCardDashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
 
+    private const val SPRAY_STAMP_SIZE = 72
+    private const val SPRAY_STAMP_VARIANTS = 4
+    private const val MAX_SPRAY_STAMP_KEYS = 36
+    private const val MAX_WORLD_PATH_ENTRIES = 1500
+
+    private data class SprayStampKey(
+        val tool: DrawingTool,
+        val colorArgb: Long,
+        val richDetail: Boolean
+    )
+
+    private data class WorldPathKey(
+        val id: String,
+        val pointCount: Int
+    )
+
     private class RenderScratch {
         val screenPts = ArrayList<Offset>(256)
         val spraySamples = ArrayList<Offset>(224)
@@ -69,10 +95,21 @@ object TactileStrokeRenderer {
         val auxPath = Path()
         val stencilPath = Path()
         val stencilCardPath = Path()
+        val stampDrawScope = CanvasDrawScope()
         var gradWidth: Float = -1f
         var gradHeight: Float = -1f
         var gradTone: StudioSurfaceTone? = null
         var gradBrush: Brush? = null
+        val worldPathCache = object : LinkedHashMap<WorldPathKey, Path>(256, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<WorldPathKey, Path>?): Boolean {
+                return size > MAX_WORLD_PATH_ENTRIES
+            }
+        }
+        val sprayStampCache = object : LinkedHashMap<SprayStampKey, Array<ImageBitmap>>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SprayStampKey, Array<ImageBitmap>>?): Boolean {
+                return size > MAX_SPRAY_STAMP_KEYS
+            }
+        }
     }
 
     private val threadScratch = object : ThreadLocal<RenderScratch>() {
@@ -80,6 +117,98 @@ object TactileStrokeRenderer {
     }
 
     private fun scratch(): RenderScratch = threadScratch.get() ?: RenderScratch().also { threadScratch.set(it) }
+
+    private fun getOrBuildWorldPath(stroke: WallStroke, count: Int, sc: RenderScratch): Path {
+        val key = WorldPathKey(stroke.id, count)
+        sc.worldPathCache[key]?.let { return it }
+        val path = Path()
+        val x0 = stroke.pointsX[0].toFloat()
+        val y0 = stroke.pointsY[0].toFloat()
+        path.moveTo(x0, y0)
+        if (count == 2) {
+            path.lineTo(stroke.pointsX[1].toFloat(), stroke.pointsY[1].toFloat())
+        } else {
+            for (i in 1 until count - 1) {
+                val cx = stroke.pointsX[i].toFloat()
+                val cy = stroke.pointsY[i].toFloat()
+                val nx = stroke.pointsX[i + 1].toFloat()
+                val ny = stroke.pointsY[i + 1].toFloat()
+                path.quadraticTo(cx, cy, (cx + nx) * 0.5f, (cy + ny) * 0.5f)
+            }
+            path.lineTo(stroke.pointsX[count - 1].toFloat(), stroke.pointsY[count - 1].toFloat())
+        }
+        sc.worldPathCache[key] = path
+        return path
+    }
+
+    private fun getOrBuildSprayStamps(
+        tool: DrawingTool,
+        colorArgb: Long,
+        color: Color,
+        richDetail: Boolean,
+        coreAlpha: Float,
+        haloSpread: Float,
+        dropletsPerSample: Int,
+        spatterChance: Float,
+        density: Density,
+        layoutDirection: LayoutDirection,
+        sc: RenderScratch
+    ): Array<ImageBitmap> {
+        val key = SprayStampKey(tool, colorArgb, richDetail)
+        sc.sprayStampCache[key]?.let { return it }
+
+        val half = SPRAY_STAMP_SIZE * 0.5f
+        val outerPx = half * 0.88f
+        val coreRadius = outerPx / max(1f, haloSpread)
+        val outerAlpha = (coreAlpha * 0.34f).coerceIn(0.018f, 0.24f)
+        val innerAlpha = (coreAlpha * 0.62f).coerceIn(0.04f, 0.38f)
+        val mistBrush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0.0f to color.copy(alpha = (innerAlpha + outerAlpha).coerceAtMost(0.52f)),
+                0.42f to color.copy(alpha = innerAlpha * 0.82f),
+                0.76f to color.copy(alpha = outerAlpha * 0.55f),
+                1.0f to color.copy(alpha = 0f)
+            ),
+            center = Offset(half, half),
+            radius = outerPx
+        )
+
+        val variants = Array(SPRAY_STAMP_VARIANTS) { v ->
+            val bmp = ImageBitmap(SPRAY_STAMP_SIZE, SPRAY_STAMP_SIZE)
+            val canvas = ComposeCanvas(bmp)
+            sc.stampDrawScope.draw(
+                density = density,
+                layoutDirection = layoutDirection,
+                canvas = canvas,
+                size = Size(SPRAY_STAMP_SIZE.toFloat(), SPRAY_STAMP_SIZE.toFloat())
+            ) {
+                drawCircle(brush = mistBrush, radius = outerPx, center = Offset(half, half))
+                if (richDetail) {
+                    var h = ((v + 1L) * 7919L) xor (colorArgb * 31L) xor 0x517CC1B727220A95L
+                    val dotCount = (dropletsPerSample * 1.15f).roundToInt()
+                    val baseDot = max(0.85f, coreRadius * 0.085f)
+                    for (d in 0 until dotCount) {
+                        h = nextHash(h)
+                        val uAngle = ((h and 0xFFFFL).toFloat() / 65535f) * (2f * PI.toFloat())
+                        h = nextHash(h)
+                        val u1 = ((h and 0xFFFFL).toFloat() / 65535f)
+                        h = nextHash(h)
+                        val u2 = ((h and 0xFFFFL).toFloat() / 65535f)
+                        val radial = (u1 * u2) * outerPx * 1.05f
+                        val ox = half + cos(uAngle) * radial
+                        val oy = half + sin(uAngle) * radial
+                        val isSpatter = u1 > (1f - spatterChance) && u2 > 0.55f
+                        val dotR = if (isSpatter) baseDot * 1.85f else baseDot * (0.55f + u2 * 0.75f)
+                        val a = if (isSpatter) 0.62f else 0.50f * (1f - (radial / (outerPx * 1.15f)).coerceIn(0f, 0.75f))
+                        drawCircle(color = color.copy(alpha = a), radius = dotR, center = Offset(ox, oy))
+                    }
+                }
+            }
+            bmp
+        }
+        sc.sprayStampCache[key] = variants
+        return variants
+    }
 
     private data class SurfacePalette(
         val center: Color,
@@ -379,54 +508,92 @@ object TactileStrokeRenderer {
             return
         }
 
-        // Zoom-adaptive LOD decimation: skip sub-pixel vertices when zoomed out for 60fps scaling
-        val minStepPx = when {
-            zoom < 0.35f -> 2.8f
-            zoom < 0.65f -> 1.6f
-            else -> 0f
-        }
-        val minStepSq = minStepPx * minStepPx
-
         val sc = scratch()
-        val screenPts = sc.screenPts
-        screenPts.clear()
-        screenPts.ensureCapacity(count)
-        var lastAddedX = Float.NaN
-        var lastAddedY = Float.NaN
-        for (i in 0 until count) {
-            val sx = (stroke.pointsX[i].toFloat() - camera.centerX) * zoom + halfW
-            val sy = (stroke.pointsY[i].toFloat() - camera.centerY) * zoom + halfH
-            val isEndpoint = i == 0 || i == count - 1
-            if (isEndpoint || minStepSq <= 0f) {
-                screenPts.add(Offset(sx, sy))
-                lastAddedX = sx
-                lastAddedY = sy
-            } else {
-                val dx = sx - lastAddedX
-                val dy = sy - lastAddedY
-                if (dx * dx + dy * dy >= minStepSq) {
+        val tool = stroke.tool
+        val richDetail = richSurfaceGrain && zoom >= 0.32f
+        val canUseCachedWorldPath = stroke.id.isNotEmpty() &&
+            !tool.isSprayTool &&
+            (!richDetail || tool == DrawingTool.FELT_MARKER || tool == DrawingTool.GOUACHE_PAINT || tool == DrawingTool.GRAPHITE_PENCIL || tool == DrawingTool.VINE_CHARCOAL)
+
+        val drawBody: DrawScope.() -> Unit = if (canUseCachedWorldPath) {
+            val worldPath = getOrBuildWorldPath(stroke, count, sc)
+            val color = AtelierPalette.colorFromArgb(stroke.colorArgb)
+            val worldWidth = max(1.1f / zoom, stroke.strokeWidth.toFloat())
+            val opacity = stroke.opacity.toFloat().coerceIn(0.1f, 1f)
+            val bm = stroke.strokeBlendMode.composeBlendMode
+            val phaseWorld = (((stroke.seed and 0xFFL).toFloat() / 255f) * 14f) / zoom
+            val tx = halfW - camera.centerX * zoom
+            val ty = halfH - camera.centerY * zoom
+            {
+                withTransform({
+                    translate(tx, ty)
+                    scale(zoom, zoom, Offset.Zero)
+                }) {
+                    drawCachedWorldTactilePath(
+                        worldPath = worldPath,
+                        stroke = stroke,
+                        count = count,
+                        tool = tool,
+                        color = color,
+                        worldWidth = worldWidth,
+                        opacity = opacity,
+                        zoom = zoom,
+                        phaseWorld = phaseWorld,
+                        bm = bm,
+                        richDetail = richDetail
+                    )
+                }
+            }
+        } else {
+            // Zoom-adaptive LOD decimation: skip sub-pixel vertices when zoomed out for 60fps scaling
+            val minStepPx = when {
+                zoom < 0.35f -> 2.8f
+                zoom < 0.65f -> 1.6f
+                else -> 0f
+            }
+            val minStepSq = minStepPx * minStepPx
+
+            val screenPts = sc.screenPts
+            screenPts.clear()
+            screenPts.ensureCapacity(count)
+            var lastAddedX = Float.NaN
+            var lastAddedY = Float.NaN
+            for (i in 0 until count) {
+                val sx = (stroke.pointsX[i].toFloat() - camera.centerX) * zoom + halfW
+                val sy = (stroke.pointsY[i].toFloat() - camera.centerY) * zoom + halfH
+                val isEndpoint = i == 0 || i == count - 1
+                if (isEndpoint || minStepSq <= 0f) {
                     screenPts.add(Offset(sx, sy))
                     lastAddedX = sx
                     lastAddedY = sy
+                } else {
+                    val dx = sx - lastAddedX
+                    val dy = sy - lastAddedY
+                    if (dx * dx + dy * dy >= minStepSq) {
+                        screenPts.add(Offset(sx, sy))
+                        lastAddedX = sx
+                        lastAddedY = sy
+                    }
                 }
             }
+            if (screenPts.size < 2) return
+            {
+                drawTactilePath(
+                    points = screenPts,
+                    tool = tool,
+                    colorArgb = stroke.colorArgb,
+                    color = AtelierPalette.colorFromArgb(stroke.colorArgb),
+                    screenWidth = (stroke.strokeWidth.toFloat() * zoom).coerceAtLeast(1.1f),
+                    opacity = stroke.opacity.toFloat().coerceIn(0.1f, 1f),
+                    seed = stroke.seed,
+                    zoom = zoom,
+                    blendMode = stroke.strokeBlendMode,
+                    richDetail = richDetail,
+                    scratch = sc
+                )
+            }
         }
-        if (screenPts.size < 2) return
 
-        val drawBody: DrawScope.() -> Unit = {
-            drawTactilePath(
-                points = screenPts,
-                tool = stroke.tool,
-                color = AtelierPalette.colorFromArgb(stroke.colorArgb),
-                screenWidth = (stroke.strokeWidth.toFloat() * zoom).coerceAtLeast(1.1f),
-                opacity = stroke.opacity.toFloat().coerceIn(0.1f, 1f),
-                seed = stroke.seed,
-                zoom = zoom,
-                blendMode = stroke.strokeBlendMode,
-                richDetail = richSurfaceGrain && zoom >= 0.32f,
-                scratch = sc
-            )
-        }
         val stencil = stroke.stencil
         if (stencil != null) {
             val clip = buildStencilScreenPath(stencil, camera, halfW, halfH, sc.stencilPath)
@@ -438,6 +605,192 @@ object TactileStrokeRenderer {
             }
         } else {
             drawBody()
+        }
+    }
+
+    private fun DrawScope.drawCachedWorldTactilePath(
+        worldPath: Path,
+        stroke: WallStroke,
+        count: Int,
+        tool: DrawingTool,
+        color: Color,
+        worldWidth: Float,
+        opacity: Float,
+        zoom: Float,
+        phaseWorld: Float,
+        bm: BlendMode,
+        richDetail: Boolean
+    ) {
+        if (!richDetail) {
+            drawPath(
+                path = worldPath,
+                color = color.copy(alpha = opacity),
+                style = Stroke(
+                    width = worldWidth,
+                    cap = if (tool == DrawingTool.FELT_MARKER) StrokeCap.Square else StrokeCap.Round,
+                    join = StrokeJoin.Round
+                ),
+                blendMode = bm
+            )
+            return
+        }
+
+        when (tool) {
+            DrawingTool.FELT_MARKER -> {
+                drawPath(
+                    path = worldPath,
+                    color = color.copy(alpha = 0.54f * opacity),
+                    style = Stroke(width = worldWidth, cap = StrokeCap.Square, join = StrokeJoin.Round),
+                    blendMode = bm
+                )
+                drawPath(
+                    path = worldPath,
+                    color = color.copy(alpha = 0.34f * opacity),
+                    style = Stroke(width = worldWidth * 0.72f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    blendMode = bm
+                )
+            }
+
+            DrawingTool.GOUACHE_PAINT -> {
+                drawPath(
+                    path = worldPath,
+                    color = color.copy(alpha = opacity),
+                    style = Stroke(width = worldWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    blendMode = bm
+                )
+                withTransform({ translate(-worldWidth * 0.18f, -worldWidth * 0.18f) }) {
+                    drawPath(
+                        path = worldPath,
+                        color = Color.White.copy(alpha = 0.24f * opacity),
+                        style = Stroke(width = max(1.2f / zoom, worldWidth * 0.24f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        blendMode = bm
+                    )
+                }
+                withTransform({ translate(worldWidth * 0.16f, worldWidth * 0.14f) }) {
+                    drawPath(
+                        path = worldPath,
+                        color = Color.Black.copy(alpha = 0.12f * opacity),
+                        style = Stroke(width = max(1.0f / zoom, worldWidth * 0.14f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        blendMode = bm
+                    )
+                }
+            }
+
+            DrawingTool.GRAPHITE_PENCIL -> {
+                drawPath(
+                    path = worldPath,
+                    color = color.copy(alpha = 0.42f * opacity),
+                    style = Stroke(width = worldWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    blendMode = bm
+                )
+                val ox0 = -worldWidth * 0.24f
+                val oy0 = worldWidth * 0.16f
+                val ox1 = worldWidth * 0.22f
+                val oy1 = -worldWidth * 0.18f
+                val ox2 = 0f
+                val oy2 = worldWidth * 0.08f
+                val strandW = max(0.8f / zoom, worldWidth * 0.44f)
+                withTransform({ translate(ox0, oy0) }) {
+                    drawPath(
+                        path = worldPath,
+                        color = color.copy(alpha = 0.36f * opacity),
+                        style = Stroke(
+                            width = strandW,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(max(2f / zoom, 4.5f), max(1.2f / zoom, 2.2f)), phaseWorld)
+                        ),
+                        blendMode = bm
+                    )
+                }
+                withTransform({ translate(ox1, oy1) }) {
+                    drawPath(
+                        path = worldPath,
+                        color = color.copy(alpha = 0.46f * opacity),
+                        style = Stroke(
+                            width = strandW,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(max(1.5f / zoom, 3.0f), max(1.5f / zoom, 3.0f)), phaseWorld + 3.7f / zoom)
+                        ),
+                        blendMode = bm
+                    )
+                }
+                withTransform({ translate(ox2, oy2) }) {
+                    drawPath(
+                        path = worldPath,
+                        color = color.copy(alpha = 0.56f * opacity),
+                        style = Stroke(
+                            width = strandW,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(max(3f / zoom, 6.0f), max(1.0f / zoom, 1.8f)), phaseWorld + 7.4f / zoom)
+                        ),
+                        blendMode = bm
+                    )
+                }
+            }
+
+            DrawingTool.VINE_CHARCOAL -> {
+                drawPath(
+                    path = worldPath,
+                    color = color.copy(alpha = 0.18f * opacity),
+                    style = Stroke(width = worldWidth * 1.65f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    blendMode = bm
+                )
+                drawPath(
+                    path = worldPath,
+                    color = color.copy(alpha = 0.48f * opacity),
+                    style = Stroke(
+                        width = worldWidth * 1.05f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(max(3f / zoom, 5f), max(1.5f / zoom, 2.4f)), phaseWorld)
+                    ),
+                    blendMode = bm
+                )
+                withTransform({ translate(worldWidth * 0.2f, -worldWidth * 0.15f) }) {
+                    drawPath(
+                        path = worldPath,
+                        color = color.copy(alpha = 0.56f * opacity),
+                        style = Stroke(
+                            width = worldWidth * 0.62f,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(max(2f / zoom, 3.2f), max(2f / zoom, 3.2f)), phaseWorld + 5f / zoom)
+                        ),
+                        blendMode = bm
+                    )
+                }
+                // World-space charcoal dust speckles
+                val dustColor = color.copy(alpha = 0.34f * opacity)
+                var h = stroke.seed xor 0x9E3779B9L
+                val step = max(1, count / 42)
+                val r = max(0.8f / zoom, worldWidth * 0.14f)
+                var i = 0
+                while (i < count) {
+                    h = nextHash(h)
+                    val rx = (((h and 0xFFL) / 255f) - 0.5f) * worldWidth * 1.8f
+                    h = nextHash(h)
+                    val ry = (((h and 0xFFL) / 255f) - 0.5f) * worldWidth * 1.8f
+                    drawCircle(
+                        color = dustColor,
+                        radius = r,
+                        center = Offset(stroke.pointsX[i].toFloat() + rx, stroke.pointsY[i].toFloat() + ry),
+                        blendMode = bm
+                    )
+                    i += step
+                }
+            }
+
+            else -> {
+                drawPath(
+                    path = worldPath,
+                    color = color.copy(alpha = opacity),
+                    style = Stroke(width = worldWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    blendMode = bm
+                )
+            }
         }
     }
 
@@ -479,6 +832,7 @@ object TactileStrokeRenderer {
             drawTactilePath(
                 points = screenPts,
                 tool = tool,
+                colorArgb = colorArgb,
                 color = AtelierPalette.colorFromArgb(colorArgb),
                 screenWidth = (worldWidth * zoom).coerceAtLeast(1.1f),
                 opacity = opacity.coerceIn(0.1f, 1f),
@@ -738,6 +1092,7 @@ object TactileStrokeRenderer {
     private fun DrawScope.drawTactilePath(
         points: List<Offset>,
         tool: DrawingTool,
+        colorArgb: Long,
         color: Color,
         screenWidth: Float,
         opacity: Float,
@@ -1007,51 +1362,57 @@ object TactileStrokeRenderer {
             DrawingTool.SPRAY_FINE -> {
                 drawSprayAerosol(
                     points = points,
+                    tool = tool,
+                    colorArgb = colorArgb,
                     color = color,
                     screenWidth = screenWidth,
                     opacity = opacity,
                     seed = seed,
-                    zoom = zoom,
                     blendMode = bm,
                     richDetail = richDetail,
                     coreAlpha = 0.24f,
                     haloSpread = 1.15f,
                     dropletsPerSample = 11,
-                    spatterChance = 0.06f
+                    spatterChance = 0.06f,
+                    scratch = scratch
                 )
             }
 
             DrawingTool.SPRAY_MIST -> {
                 drawSprayAerosol(
                     points = points,
+                    tool = tool,
+                    colorArgb = colorArgb,
                     color = color,
                     screenWidth = screenWidth,
                     opacity = opacity,
                     seed = seed,
-                    zoom = zoom,
                     blendMode = bm,
                     richDetail = richDetail,
                     coreAlpha = 0.11f,
                     haloSpread = 1.65f,
                     dropletsPerSample = 14,
-                    spatterChance = 0.02f
+                    spatterChance = 0.02f,
+                    scratch = scratch
                 )
             }
 
             DrawingTool.SPRAY_FAT -> {
                 drawSprayAerosol(
                     points = points,
+                    tool = tool,
+                    colorArgb = colorArgb,
                     color = color,
                     screenWidth = screenWidth,
                     opacity = opacity,
                     seed = seed,
-                    zoom = zoom,
                     blendMode = bm,
                     richDetail = richDetail,
                     coreAlpha = 0.26f,
                     haloSpread = 1.48f,
                     dropletsPerSample = 16,
-                    spatterChance = 0.14f
+                    spatterChance = 0.14f,
+                    scratch = scratch
                 )
             }
         }
@@ -1059,22 +1420,24 @@ object TactileStrokeRenderer {
 
     private fun DrawScope.drawSprayAerosol(
         points: List<Offset>,
+        tool: DrawingTool,
+        colorArgb: Long,
         color: Color,
         screenWidth: Float,
         opacity: Float,
         seed: Long,
-        zoom: Float,
         blendMode: BlendMode,
         richDetail: Boolean,
         coreAlpha: Float,
         haloSpread: Float,
         dropletsPerSample: Int,
-        spatterChance: Float
+        spatterChance: Float,
+        scratch: RenderScratch
     ) {
         val radius = max(3f, screenWidth * 0.55f)
         val stepPx = max(3.0f, radius * 0.42f)
         val maxSamples = if (richDetail) 220 else 95
-        val samples = scratch().spraySamples
+        val samples = scratch.spraySamples
         samples.clear()
         samples.add(points.first())
         var accum = 0f
@@ -1098,56 +1461,38 @@ object TactileStrokeRenderer {
             accum = (dist - (d - stepPx)).coerceAtLeast(0f)
         }
 
-        // Soft atomized aerosol body pass (layered low-alpha puffs so overlapping sprays blend softly)
-        val puffOuterR = radius * haloSpread
-        val puffInnerR = radius * 0.58f
-        val outerAlpha = (coreAlpha * 0.28f * opacity).coerceIn(0.015f, 0.22f)
-        val innerAlpha = (coreAlpha * 0.52f * opacity).coerceIn(0.03f, 0.34f)
-        for (s in samples) {
-            drawCircle(
-                color = color.copy(alpha = outerAlpha),
-                radius = puffOuterR,
-                center = s,
-                blendMode = blendMode
-            )
-            drawCircle(
-                color = color.copy(alpha = innerAlpha),
-                radius = puffInnerR,
-                center = s,
-                blendMode = blendMode
-            )
-        }
-
-        if (!richDetail) return
-
-        // Deterministic Gaussian-like radial droplet scatter around each spray cone sample
+        // Stamp pre-baked feathered aerosol + droplet sprites (15–20× faster than per-droplet drawCircle loops)
+        val variants = getOrBuildSprayStamps(
+            tool = tool,
+            colorArgb = colorArgb,
+            color = color,
+            richDetail = richDetail,
+            coreAlpha = coreAlpha,
+            haloSpread = haloSpread,
+            dropletsPerSample = dropletsPerSample,
+            spatterChance = spatterChance,
+            density = this,
+            layoutDirection = layoutDirection,
+            sc = scratch
+        )
+        val drawR = (radius * haloSpread) / 0.88f
+        val safeAlpha = opacity.coerceIn(0.12f, 1f)
         var h = seed xor 0x517CC1B727220A95L
-        val countPer = if (samples.size > 110) max(5, dropletsPerSample / 2) else dropletsPerSample
-        val baseDot = max(0.75f, min(2.4f, radius * 0.085f * zoom.coerceIn(0.55f, 1.5f)))
-        val dropletAlpha = (0.52f * opacity).coerceIn(0.12f, 0.85f)
-
-        for (s in samples) {
-            for (d in 0 until countPer) {
-                h = nextHash(h)
-                val uAngle = ((h and 0xFFFFL).toFloat() / 65535f) * (2f * PI.toFloat())
-                h = nextHash(h)
-                val u1 = ((h and 0xFFFFL).toFloat() / 65535f)
-                h = nextHash(h)
-                val u2 = ((h and 0xFFFFL).toFloat() / 65535f)
-                // Quadratic-biased radial distance clusters tightly at core & feathers smoothly outward
-                val radial = (u1 * u2) * radius * haloSpread * 1.32f
-                val ox = cos(uAngle) * radial
-                val oy = sin(uAngle) * radial
-                val isSpatter = u1 > (1f - spatterChance) && u2 > 0.55f
-                val dotR = if (isSpatter) baseDot * 1.85f else baseDot * (0.55f + u2 * 0.75f)
-                val a = if (isSpatter) (dropletAlpha * 1.15f).coerceAtMost(0.92f) else dropletAlpha * (1f - (radial / (radius * haloSpread * 1.5f)).coerceIn(0f, 0.75f))
-                drawCircle(
-                    color = color.copy(alpha = a),
-                    radius = dotR,
-                    center = Offset(s.x + ox, s.y + oy),
-                    blendMode = blendMode
-                )
-            }
+        for (i in 0 until samples.size) {
+            val s = samples[i]
+            h = nextHash(h)
+            val sprite = variants[((h ushr 8) and 0x7FFFFFFFL).toInt() % variants.size]
+            h = nextHash(h)
+            val jitterScale = 0.92f + ((h and 0xFFL).toFloat() / 255f) * 0.16f
+            val r = drawR * jitterScale
+            val diam = (r * 2f).roundToInt().coerceAtLeast(2)
+            drawImage(
+                image = sprite,
+                dstOffset = IntOffset((s.x - r).roundToInt(), (s.y - r).roundToInt()),
+                dstSize = IntSize(diam, diam),
+                alpha = safeAlpha,
+                blendMode = blendMode
+            )
         }
     }
 

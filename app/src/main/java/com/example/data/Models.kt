@@ -564,10 +564,59 @@ object ArtistNameFormatter {
 class SpatialStrokeIndex private constructor(
     private val strokes: List<WallStroke>,
     private val buckets: Map<Long, List<Int>>,
-    private val oversizedIndices: List<Int>
+    private val bucketSigs: Map<Long, Long>,
+    private val oversizedIndices: List<Int>,
+    private val oversizedSig: Long
 ) {
     val totalStrokeCount: Int get() = strokes.size
     val activeSectorCount: Int get() = buckets.size
+
+    fun sectorSignature(cx: Int, cy: Int): Long {
+        if (strokes.size <= SMALL_WALL_THRESHOLD) {
+            val lastIdHash = strokes.lastOrNull()?.id?.hashCode()?.toLong() ?: 0L
+            return (strokes.size.toLong() shl 32) xor lastIdHash
+        }
+        val key = packSectorKey(cx, cy)
+        val bSig = bucketSigs[key] ?: 0L
+        val bCount = buckets[key]?.size?.toLong() ?: 0L
+        return (bSig * 31L) xor (bCount shl 17) xor (oversizedSig * 17L) xor oversizedIndices.size.toLong()
+    }
+
+    fun querySector(cx: Int, cy: Int): List<WallStroke> {
+        if (strokes.isEmpty()) return emptyList()
+        if (strokes.size <= SMALL_WALL_THRESHOLD) return strokes
+        val bucket = buckets[packSectorKey(cx, cy)]
+        if (bucket == null && oversizedIndices.isEmpty()) return emptyList()
+        if (bucket == null) return oversizedIndices.map { strokes[it] }
+        if (oversizedIndices.isEmpty()) return bucket.map { strokes[it] }
+
+        // Merge two sorted index lists in O(n)
+        val out = ArrayList<WallStroke>(bucket.size + oversizedIndices.size)
+        var bi = 0
+        var oi = 0
+        while (bi < bucket.size && oi < oversizedIndices.size) {
+            val a = bucket[bi]
+            val b = oversizedIndices[oi]
+            when {
+                a < b -> {
+                    out.add(strokes[a])
+                    bi++
+                }
+                b < a -> {
+                    out.add(strokes[b])
+                    oi++
+                }
+                else -> {
+                    out.add(strokes[a])
+                    bi++
+                    oi++
+                }
+            }
+        }
+        while (bi < bucket.size) out.add(strokes[bucket[bi++]])
+        while (oi < oversizedIndices.size) out.add(strokes[oversizedIndices[oi++]])
+        return out
+    }
 
     fun queryVisible(
         worldLeft: Float,
@@ -629,14 +678,82 @@ class SpatialStrokeIndex private constructor(
             return (cx.toLong() shl 32) or (cy.toLong() and 0xFFFFFFFFL)
         }
 
+        private fun strokeSigHash(stroke: WallStroke, idx: Int): Long {
+            return (stroke.id.hashCode().toLong() * 31L) xor (idx.toLong() * 2654435761L)
+        }
+
+        fun updateFrom(previous: SpatialStrokeIndex?, strokes: List<WallStroke>): SpatialStrokeIndex {
+            if (previous == null) return build(strokes)
+            val prevStrokes = previous.strokes
+            if (prevStrokes === strokes) return previous
+            val prevSize = prevStrokes.size
+            if (
+                prevSize > SMALL_WALL_THRESHOLD &&
+                strokes.size > prevSize &&
+                strokes.firstOrNull()?.id == prevStrokes.firstOrNull()?.id &&
+                strokes[prevSize - 1].id == prevStrokes[prevSize - 1].id
+            ) {
+                // O(k) incremental append: copy outer map shallowly and clone only touched buckets
+                val map = HashMap<Long, List<Int>>(previous.buckets)
+                val sigs = HashMap<Long, Long>(previous.bucketSigs)
+                var oversized: MutableList<Int>? = null
+                var nextOversizedSig = previous.oversizedSig
+
+                for (idx in prevSize until strokes.size) {
+                    val s = strokes[idx]
+                    val h = strokeSigHash(s, idx)
+                    val pad = (s.strokeWidth.toFloat() * 2f) + 24f
+                    val minCx = WallSectorMath.sectorCoord(s.minX.toFloat() - pad)
+                    val maxCx = WallSectorMath.sectorCoord(s.maxX.toFloat() + pad)
+                    val minCy = WallSectorMath.sectorCoord(s.minY.toFloat() - pad)
+                    val maxCy = WallSectorMath.sectorCoord(s.maxY.toFloat() + pad)
+                    val spanX = maxCx - minCx + 1
+                    val spanY = maxCy - minCy + 1
+                    if (spanX <= 0 || spanY <= 0 || spanX > MAX_STROKE_SECTOR_SPAN || spanY > MAX_STROKE_SECTOR_SPAN) {
+                        val ov = oversized ?: ArrayList(previous.oversizedIndices).also { oversized = it }
+                        ov.add(idx)
+                        nextOversizedSig = nextOversizedSig * 31L + h
+                        continue
+                    }
+                    for (cx in minCx..maxCx) {
+                        for (cy in minCy..maxCy) {
+                            val key = packSectorKey(cx, cy)
+                            val existing = map[key]
+                            val updated = if (existing == null) {
+                                ArrayList<Int>(8).apply { add(idx) }
+                            } else {
+                                ArrayList<Int>(existing.size + 1).apply {
+                                    addAll(existing)
+                                    add(idx)
+                                }
+                            }
+                            map[key] = updated
+                            sigs[key] = (sigs[key] ?: 0L) * 31L + h
+                        }
+                    }
+                }
+                return SpatialStrokeIndex(
+                    strokes = strokes,
+                    buckets = map,
+                    bucketSigs = sigs,
+                    oversizedIndices = oversized ?: previous.oversizedIndices,
+                    oversizedSig = nextOversizedSig
+                )
+            }
+            return build(strokes)
+        }
+
         fun build(strokes: List<WallStroke>): SpatialStrokeIndex {
             if (strokes.size <= SMALL_WALL_THRESHOLD) {
-                return SpatialStrokeIndex(strokes, emptyMap(), emptyList())
+                return SpatialStrokeIndex(strokes, emptyMap(), emptyMap(), emptyList(), 0L)
             }
             val map = HashMap<Long, MutableList<Int>>(64)
+            val sigs = HashMap<Long, Long>(64)
             val oversized = ArrayList<Int>()
+            var oversizedSig = 0L
             for (idx in strokes.indices) {
                 val s = strokes[idx]
+                val h = strokeSigHash(s, idx)
                 val pad = (s.strokeWidth.toFloat() * 2f) + 24f
                 val minCx = WallSectorMath.sectorCoord(s.minX.toFloat() - pad)
                 val maxCx = WallSectorMath.sectorCoord(s.maxX.toFloat() + pad)
@@ -646,6 +763,7 @@ class SpatialStrokeIndex private constructor(
                 val spanY = maxCy - minCy + 1
                 if (spanX <= 0 || spanY <= 0 || spanX > MAX_STROKE_SECTOR_SPAN || spanY > MAX_STROKE_SECTOR_SPAN) {
                     oversized.add(idx)
+                    oversizedSig = oversizedSig * 31L + h
                     continue
                 }
                 for (cx in minCx..maxCx) {
@@ -653,10 +771,11 @@ class SpatialStrokeIndex private constructor(
                         val key = packSectorKey(cx, cy)
                         val list = map[key] ?: ArrayList<Int>(16).also { map[key] = it }
                         list.add(idx)
+                        sigs[key] = (sigs[key] ?: 0L) * 31L + h
                     }
                 }
             }
-            return SpatialStrokeIndex(strokes, map, oversized)
+            return SpatialStrokeIndex(strokes, map, sigs, oversized, oversizedSig)
         }
     }
 }

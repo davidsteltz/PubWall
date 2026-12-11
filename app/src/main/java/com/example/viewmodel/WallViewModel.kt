@@ -1,6 +1,10 @@
 package com.example.viewmodel
 
 import android.util.Log
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ActiveWallSpace
@@ -202,6 +206,14 @@ class WallViewModel(
         WallUiState(performanceSettings = initialPerformanceSettings)
     )
     val uiState: StateFlow<WallUiState> = _uiState.asStateFlow()
+
+    // Dedicated high-frequency camera & draft channels so panning, flinging, and sketching
+    // never trigger full-screen WallUiState recompositions.
+    private val _cameraState = MutableStateFlow(CameraState())
+    val cameraState: StateFlow<CameraState> = _cameraState.asStateFlow()
+
+    val draftPointsState: SnapshotStateList<StrokePoint> = mutableStateListOf()
+    val hasDraftPointsState: State<Boolean> = derivedStateOf { draftPointsState.isNotEmpty() }
 
     private val manualWallStrokes = MutableStateFlow<List<WallStroke>>(emptyList())
     private val wallSyncMetaFlow = MutableStateFlow(WallSyncMeta())
@@ -573,7 +585,7 @@ class WallViewModel(
     private fun observeVisibleSectorChunks() {
         viewModelScope.launch {
             combine(
-                _uiState.map { it.camera }.distinctUntilChanged(),
+                _cameraState,
                 viewportSizeFlow,
                 isGlobalWallCappedFlow
             ) { cam, size, isCapped ->
@@ -638,9 +650,7 @@ class WallViewModel(
         hasAppliedFrontierSpawn = true
         pendingFrontierSpawn = false
         val (fx, fy) = pickFrontierSpawnPoint(strokes)
-        _uiState.update { state ->
-            state.copy(camera = CameraState(centerX = fx, centerY = fy, zoom = 1f))
-        }
+        _cameraState.value = CameraState(centerX = fx, centerY = fy, zoom = 1f)
         scheduleViewportAndPreferenceSync()
         val sx = WallSectorMath.sectorCoord(fx)
         val sy = WallSectorMath.sectorCoord(fy)
@@ -712,7 +722,7 @@ class WallViewModel(
                                 triggerSpawnFromHydration = true
                             }
                             val hydratedCamera = if (hasExternalDeepLinkCamera || hasAppliedFrontierSpawn || wantsFrontier) {
-                                state.camera
+                                _cameraState.value
                             } else {
                                 CameraState(
                                     centerX = profile.lastViewportX.toFloat(),
@@ -720,6 +730,7 @@ class WallViewModel(
                                     zoom = profile.lastViewportZoom.toFloat().coerceIn(MIN_ZOOM, MAX_ZOOM)
                                 )
                             }
+                            _cameraState.value = hydratedCamera
                             lastSyncedViewportX = hydratedCamera.centerX
                             lastSyncedViewportY = hydratedCamera.centerY
                             lastSyncedViewportZoom = hydratedCamera.zoom
@@ -731,8 +742,7 @@ class WallViewModel(
                                 selectedTool = safeTool,
                                 strokeWidth = safeTool.defaultWidth,
                                 strokeOpacity = safeTool.defaultOpacity,
-                                selectedColorArgb = profile.selectedColor,
-                                camera = hydratedCamera
+                                selectedColorArgb = profile.selectedColor
                             )
                         } else {
                             state.copy(
@@ -911,7 +921,7 @@ class WallViewModel(
 
     fun pinCurrentCorner(label: String) {
         val state = _uiState.value
-        val cam = state.camera
+        val cam = _cameraState.value
         val studioSpace = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace
         if (studioSpace != null) {
             if (state.isCurrentSpaceReadOnly) {
@@ -1067,7 +1077,8 @@ class WallViewModel(
             showNotice("This studio is currently read-only.")
             return
         }
-        _uiState.update { it.copy(interactionMode = mode, activeDraftPoints = emptyList()) }
+        draftPointsState.clear()
+        _uiState.update { it.copy(interactionMode = mode) }
         if (prev != mode) {
             when (mode) {
                 InteractionMode.PAN -> showNotice("Pan mode — drag freely to explore without selecting strokes.")
@@ -1079,12 +1090,12 @@ class WallViewModel(
     }
 
     fun setWallGazerMode(enabled: Boolean) {
+        draftPointsState.clear()
         _uiState.update { state ->
             val studioReadOnly = state.activePrivateStudio?.let { !it.canDraw(currentUserId) } == true
             state.copy(
                 wallGazerMode = enabled,
-                interactionMode = if (enabled || studioReadOnly) InteractionMode.PAN else InteractionMode.DRAW,
-                activeDraftPoints = emptyList()
+                interactionMode = if (enabled || studioReadOnly) InteractionMode.PAN else InteractionMode.DRAW
             )
         }
         if (enabled) {
@@ -1227,14 +1238,15 @@ class WallViewModel(
         if (state.isCurrentSpaceReadOnly) return
         if (!state.allToolsUnlockedInCurrentSpace && !state.profile.isStreetKitUnlocked) return
         val existing = state.activeStencil
-        val defaultRadius = (130.0 / state.camera.zoom.coerceIn(0.35f, 3.0f)).coerceIn(48.0, 320.0)
+        val cam = _cameraState.value
+        val defaultRadius = (130.0 / cam.zoom.coerceIn(0.35f, 3.0f)).coerceIn(48.0, 320.0)
         val next = if (existing != null) {
             existing.copy(shape = shape.id).sanitized()
         } else {
             com.example.data.StencilMask(
                 shape = shape.id,
-                cx = state.camera.centerX.toDouble(),
-                cy = state.camera.centerY.toDouble(),
+                cx = cam.centerX.toDouble(),
+                cy = cam.centerY.toDouble(),
                 size = defaultRadius,
                 rotation = 0.0,
                 invert = false
@@ -1274,12 +1286,13 @@ class WallViewModel(
     }
 
     fun centerActiveStencil() {
+        val cam = _cameraState.value
         _uiState.update { state ->
             val current = state.activeStencil ?: return@update state
             state.copy(
                 activeStencil = current.copy(
-                    cx = state.camera.centerX.toDouble(),
-                    cy = state.camera.centerY.toDouble()
+                    cx = cam.centerX.toDouble(),
+                    cy = cam.centerY.toDouble()
                 ).sanitized()
             )
         }
@@ -1293,14 +1306,15 @@ class WallViewModel(
         val clean = WallRepository.sanitizeArtistName(newName)
         viewModelScope.launch {
             val state = _uiState.value
+            val cam = _cameraState.value
             val result = repository.syncPreferencesAndViewport(
                 userId = currentUserId,
                 artistName = clean,
                 selectedTool = state.selectedTool,
                 selectedColor = state.selectedColorArgb,
-                viewportX = state.camera.centerX,
-                viewportY = state.camera.centerY,
-                viewportZoom = state.camera.zoom
+                viewportX = cam.centerX,
+                viewportY = cam.centerY,
+                viewportZoom = cam.zoom
             )
             result.onSuccess {
                 showNotice("Artist signature saved as \"$clean\".")
@@ -1329,11 +1343,10 @@ class WallViewModel(
                 return
             }
             hasUserMovedCamera = true
+            draftPointsState.clear()
+            draftPointsState.add(worldPoint)
             _uiState.update {
-                it.copy(
-                    activeDraftPoints = listOf(worldPoint),
-                    activeDraftSeed = Random.nextLong(1L, 999_999_999L)
-                )
+                it.copy(activeDraftSeed = Random.nextLong(1L, 999_999_999L))
             }
             return
         }
@@ -1350,38 +1363,36 @@ class WallViewModel(
             return
         }
         hasUserMovedCamera = true
+        draftPointsState.clear()
+        draftPointsState.add(worldPoint)
         _uiState.update {
-            it.copy(
-                activeDraftPoints = listOf(worldPoint),
-                activeDraftSeed = Random.nextLong(1L, 999_999_999L)
-            )
+            it.copy(activeDraftSeed = Random.nextLong(1L, 999_999_999L))
         }
     }
 
     fun extendStroke(worldPoint: StrokePoint) {
-        _uiState.update { state ->
-            if (state.activeDraftPoints.isEmpty()) return@update state
-            val last = state.activeDraftPoints.last()
-            val dx = worldPoint.x - last.x
-            val dy = worldPoint.y - last.y
-            // Keep smooth density without overflowing memory
-            if (dx * dx + dy * dy < 1.5f) return@update state
-            state.copy(activeDraftPoints = state.activeDraftPoints + worldPoint)
-        }
+        if (draftPointsState.isEmpty()) return
+        val last = draftPointsState[draftPointsState.lastIndex]
+        val dx = worldPoint.x - last.x
+        val dy = worldPoint.y - last.y
+        // Keep smooth density without overflowing memory
+        if (dx * dx + dy * dy < 1.5f) return
+        draftPointsState.add(worldPoint)
     }
 
     fun cancelDraftStroke() {
-        _uiState.update { it.copy(activeDraftPoints = emptyList()) }
+        draftPointsState.clear()
     }
 
     fun finishStroke() {
         val state = _uiState.value
-        val draft = state.activeDraftPoints
+        if (draftPointsState.isEmpty()) return
+        val draft = draftPointsState.toList()
         val seed = state.activeDraftSeed
-        if (draft.isEmpty()) return
 
         // Clear local draft immediately on start of commit; snapshot listener renders it instantly via local cache
-        _uiState.update { it.copy(activeDraftPoints = emptyList(), isSyncingStroke = true) }
+        draftPointsState.clear()
+        _uiState.update { it.copy(isSyncingStroke = true) }
 
         val studioSpace = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace
         if (studioSpace != null) {
@@ -1520,11 +1531,11 @@ class WallViewModel(
     fun panCameraByScreenDelta(dxScreen: Float, dyScreen: Float) {
         hasUserMovedCamera = true
         cancelCameraGlide()
-        _uiState.update { state ->
-            val zoom = state.camera.zoom
-            val nextX = (state.camera.centerX - dxScreen / zoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
-            val nextY = (state.camera.centerY - dyScreen / zoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
-            state.copy(camera = state.camera.copy(centerX = nextX, centerY = nextY))
+        _cameraState.update { cam ->
+            val zoom = cam.zoom
+            val nextX = (cam.centerX - dxScreen / zoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+            val nextY = (cam.centerY - dyScreen / zoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+            cam.copy(centerX = nextX, centerY = nextY)
         }
         scheduleViewportAndPreferenceSync()
     }
@@ -1536,23 +1547,21 @@ class WallViewModel(
     ) {
         hasUserMovedCamera = true
         cancelCameraGlide()
-        _uiState.update { state ->
-            val oldZoom = state.camera.zoom
+        _cameraState.update { cam ->
+            val oldZoom = cam.zoom
             val newZoom = (oldZoom * zoomFactor).coerceIn(MIN_ZOOM, MAX_ZOOM)
-            if (newZoom == oldZoom) return@update state
+            if (newZoom == oldZoom) return@update cam
 
             // Keep the world coordinate under the focal gesture anchored
-            val worldAtFocalX = state.camera.centerX + focalOffsetFromCenterX / oldZoom
-            val worldAtFocalY = state.camera.centerY + focalOffsetFromCenterY / oldZoom
+            val worldAtFocalX = cam.centerX + focalOffsetFromCenterX / oldZoom
+            val worldAtFocalY = cam.centerY + focalOffsetFromCenterY / oldZoom
             val nextCenterX = (worldAtFocalX - focalOffsetFromCenterX / newZoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
             val nextCenterY = (worldAtFocalY - focalOffsetFromCenterY / newZoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
 
-            state.copy(
-                camera = CameraState(
-                    centerX = nextCenterX,
-                    centerY = nextCenterY,
-                    zoom = newZoom
-                )
+            CameraState(
+                centerX = nextCenterX,
+                centerY = nextCenterY,
+                zoom = newZoom
             )
         }
         scheduleViewportAndPreferenceSync()
@@ -1608,11 +1617,11 @@ class WallViewModel(
 
                 val dxScreen = vx * dt
                 val dyScreen = vy * dt
-                _uiState.update { state ->
-                    val zoom = state.camera.zoom
-                    val nextX = (state.camera.centerX - dxScreen / zoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
-                    val nextY = (state.camera.centerY - dyScreen / zoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
-                    state.copy(camera = state.camera.copy(centerX = nextX, centerY = nextY))
+                _cameraState.update { cam ->
+                    val zoom = cam.zoom
+                    val nextX = (cam.centerX - dxScreen / zoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+                    val nextY = (cam.centerY - dyScreen / zoom).coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
+                    cam.copy(centerX = nextX, centerY = nextY)
                 }
 
                 val decay = kotlin.math.exp((-dt * 6.5f).toDouble()).toFloat()
@@ -1626,7 +1635,7 @@ class WallViewModel(
     }
 
     fun stepZoom(multiplier: Float) {
-        val cam = _uiState.value.camera
+        val cam = _cameraState.value
         val targetZoom = (cam.zoom * multiplier).coerceIn(MIN_ZOOM, MAX_ZOOM)
         if (_uiState.value.performanceSettings.animationsEnabled) {
             jumpToWorldPoint(cam.centerX, cam.centerY, targetZoom, animate = true)
@@ -1636,19 +1645,17 @@ class WallViewModel(
     }
 
     fun resetZoomTo100() {
-        val cam = _uiState.value.camera
+        val cam = _cameraState.value
         jumpToWorldPoint(cam.centerX, cam.centerY, 1f, animate = true)
     }
 
     fun panCameraToWorldPoint(worldX: Float, worldY: Float) {
         hasUserMovedCamera = true
         cancelCameraGlide()
-        _uiState.update {
-            it.copy(
-                camera = it.camera.copy(
-                    centerX = worldX.coerceIn(-WORLD_LIMIT, WORLD_LIMIT),
-                    centerY = worldY.coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
-                )
+        _cameraState.update { cam ->
+            cam.copy(
+                centerX = worldX.coerceIn(-WORLD_LIMIT, WORLD_LIMIT),
+                centerY = worldY.coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
             )
         }
         scheduleViewportAndPreferenceSync()
@@ -1667,15 +1674,13 @@ class WallViewModel(
         cancelCameraGlide()
 
         val shouldAnimate = animate && _uiState.value.performanceSettings.animationsEnabled
-        val start = _uiState.value.camera
+        val start = _cameraState.value
         val delta = kotlin.math.hypot(
             (clampedX - start.centerX).toDouble(),
             (clampedY - start.centerY).toDouble()
         )
         if (!shouldAnimate || (delta < 2.0 && kotlin.math.abs(clampedZ - start.zoom) < 0.01f)) {
-            _uiState.update {
-                it.copy(camera = CameraState(clampedX, clampedY, clampedZ))
-            }
+            _cameraState.value = CameraState(clampedX, clampedY, clampedZ)
             scheduleViewportAndPreferenceSync()
             return
         }
@@ -1690,9 +1695,7 @@ class WallViewModel(
                 val cx = start.centerX + (clampedX - start.centerX) * eased
                 val cy = start.centerY + (clampedY - start.centerY) * eased
                 val cz = start.zoom + (clampedZ - start.zoom) * eased
-                _uiState.update {
-                    it.copy(camera = CameraState(cx, cy, cz))
-                }
+                _cameraState.value = CameraState(cx, cy, cz)
                 if (t >= 1f) break
                 delay(16L)
             }
@@ -1752,7 +1755,7 @@ class WallViewModel(
             jumpToWorldPoint(0f, 0f, 1f)
             return
         }
-        val cam = _uiState.value.camera
+        val cam = _cameraState.value
         val (rx, ry) = pickRandomArtworkPoint(strokes, cam.centerX, cam.centerY)
         jumpToWorldPoint(rx, ry, 1f)
     }
@@ -2133,6 +2136,7 @@ class WallViewModel(
                 }
                 _uiState.update { state ->
                     val becameReadOnly = updatedActiveStudio != null && !updatedActiveStudio.canDraw(currentUserId)
+                    if (becameReadOnly) draftPointsState.clear()
                     state.copy(
                         myStudios = studios,
                         interactionMode = if (becameReadOnly && state.interactionMode == InteractionMode.DRAW) {
@@ -2140,7 +2144,6 @@ class WallViewModel(
                         } else {
                             state.interactionMode
                         },
-                        activeDraftPoints = if (becameReadOnly) emptyList() else state.activeDraftPoints,
                         activeStencil = if (becameReadOnly) null else state.activeStencil
                     )
                 }
@@ -2261,7 +2264,7 @@ class WallViewModel(
     fun enterPublicWall(announce: Boolean = true) {
         val state = _uiState.value
         val prevStudio = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace ?: return
-        savedStudioCameras[prevStudio.studioId] = state.camera
+        savedStudioCameras[prevStudio.studioId] = _cameraState.value
         cancelCameraGlide()
         val restoreCam = savedPublicCamera ?: CameraState(
             centerX = state.profile.lastViewportX.toFloat(),
@@ -2282,16 +2285,16 @@ class WallViewModel(
             state.selectedColorArgb
         }
         val safeStencil = if (state.profile.isStreetKitUnlocked) state.activeStencil else null
+        draftPointsState.clear()
+        _cameraState.value = restoreCam
         _uiState.update {
             it.copy(
                 activeSpace = ActiveWallSpace.PublicWall,
-                camera = restoreCam,
                 selectedTool = safeTool,
                 strokeWidth = safeTool.defaultWidth,
                 strokeOpacity = safeTool.defaultOpacity,
                 selectedColorArgb = safeColor,
                 activeStencil = safeStencil,
-                activeDraftPoints = emptyList(),
                 studioBookmarks = emptyList()
             )
         }
@@ -2305,18 +2308,18 @@ class WallViewModel(
         val state = _uiState.value
         val target = state.myStudios.firstOrNull { it.id == studioId } ?: return
         if (state.activeSpace is ActiveWallSpace.PublicWall) {
-            savedPublicCamera = state.camera
+            savedPublicCamera = _cameraState.value
         } else if (state.activeSpace is ActiveWallSpace.PrivateStudioSpace) {
-            savedStudioCameras[state.activeSpace.studioId] = state.camera
+            savedStudioCameras[state.activeSpace.studioId] = _cameraState.value
         }
         cancelCameraGlide()
         val restoreCam = savedStudioCameras[studioId] ?: CameraState(0f, 0f, 1f)
         val isReadOnly = !target.canDraw(currentUserId)
+        draftPointsState.clear()
+        _cameraState.value = restoreCam
         _uiState.update {
             it.copy(
                 activeSpace = ActiveWallSpace.PrivateStudioSpace(studioId),
-                camera = restoreCam,
-                activeDraftPoints = emptyList(),
                 activeStencil = if (isReadOnly) null else it.activeStencil,
                 interactionMode = if (isReadOnly && it.interactionMode == InteractionMode.DRAW) {
                     InteractionMode.PAN
@@ -2538,25 +2541,26 @@ class WallViewModel(
         val prevX = lastSyncedViewportX
         val prevY = lastSyncedViewportY
         val prevZoom = lastSyncedViewportZoom
+        val cam = _cameraState.value
         val movedEnough = prevX == null || prevY == null || prevZoom == null ||
-            hypot(state.camera.centerX - prevX, state.camera.centerY - prevY) >= 24f ||
-            abs(state.camera.zoom - prevZoom) >= 0.04f
+            hypot(cam.centerX - prevX, cam.centerY - prevY) >= 24f ||
+            abs(cam.zoom - prevZoom) >= 0.04f
         val toolOrColorChanged =
             lastSyncedTool != state.selectedTool || lastSyncedColorArgb != state.selectedColorArgb
         if (!movedEnough && !toolOrColorChanged) return
 
-        lastSyncedViewportX = state.camera.centerX
-        lastSyncedViewportY = state.camera.centerY
-        lastSyncedViewportZoom = state.camera.zoom
+        lastSyncedViewportX = cam.centerX
+        lastSyncedViewportY = cam.centerY
+        lastSyncedViewportZoom = cam.zoom
         lastSyncedTool = state.selectedTool
         lastSyncedColorArgb = state.selectedColorArgb
         repository.syncPreferencesAndViewport(
             userId = currentUserId,
             selectedTool = state.selectedTool,
             selectedColor = state.selectedColorArgb,
-            viewportX = state.camera.centerX,
-            viewportY = state.camera.centerY,
-            viewportZoom = state.camera.zoom
+            viewportX = cam.centerX,
+            viewportY = cam.centerY,
+            viewportZoom = cam.zoom
         )
     }
 

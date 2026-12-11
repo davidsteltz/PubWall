@@ -623,7 +623,12 @@ fun GuestWallScreen(
             mergedPublicCloudStrokes + localWallStrokes
         }
     }
-    val spatialIndex = remember(displayedWallStrokes) { SpatialStrokeIndex.build(displayedWallStrokes) }
+    val spatialIndexRef = remember { arrayOfNulls<SpatialStrokeIndex>(1) }
+    val spatialIndex = remember(displayedWallStrokes) {
+        SpatialStrokeIndex.updateFrom(spatialIndexRef[0], displayedWallStrokes).also {
+            spatialIndexRef[0] = it
+        }
+    }
     val currentSector = WallSectorMath.sectorCoord(camera.centerX) to WallSectorMath.sectorCoord(camera.centerY)
     val zoomPercent = (camera.zoom * 100f).roundToInt()
     val topHudAlpha by hudFade.animateZoneAlpha(HudZone.TOP, animationsOn)
@@ -1334,6 +1339,7 @@ fun GuestWallScreen(
             },
             onDismiss = { showMinimap = false },
             freshInkPulses = if (animationsOn && liveWallOn) freshInkPulses else emptyList(),
+            spatialIndex = spatialIndex,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()

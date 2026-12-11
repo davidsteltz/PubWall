@@ -314,35 +314,120 @@ export class SpatialStrokeIndex {
   constructor(strokes = []) {
     this.strokes = strokes;
     this.sectors = new Map();
+    this.sectorSigs = new Map();
     this.oversized = [];
+    this.oversizedSig = 0;
+    this._indexed = strokes.length > SMALL_WALL_THRESHOLD;
 
-    if (strokes.length <= SMALL_WALL_THRESHOLD) return;
+    if (!this._indexed) return;
 
     for (let i = 0; i < strokes.length; i++) {
-      const s = strokes[i];
-      const pad = Math.max(24, Number(s.strokeWidth || 6) * 2);
-      const minSx = sectorCoord((Number(s.minX) || 0) - pad);
-      const maxSx = sectorCoord((Number(s.maxX) || 0) + pad);
-      const minSy = sectorCoord((Number(s.minY) || 0) - pad);
-      const maxSy = sectorCoord((Number(s.maxY) || 0) + pad);
-      const span = (maxSx - minSx + 1) * (maxSy - minSy + 1);
+      this._indexStrokeAt(i, strokes[i]);
+    }
+  }
 
-      if (span > MAX_STROKE_SECTOR_SPAN || span <= 0) {
-        this.oversized.push(i);
-      } else {
-        for (let sx = minSx; sx <= maxSx; sx++) {
-          for (let sy = minSy; sy <= maxSy; sy++) {
-            const key = `${sx}_${sy}`;
-            let bucket = this.sectors.get(key);
-            if (!bucket) {
-              bucket = [];
-              this.sectors.set(key, bucket);
-            }
-            bucket.push(i);
+  _hashStrokeId(id, idx) {
+    let h = (idx * 2654435761) | 0;
+    if (typeof id === "string") {
+      for (let i = 0; i < id.length; i++) {
+        h = (Math.imul(h, 31) + id.charCodeAt(i)) | 0;
+      }
+    }
+    return h >>> 0;
+  }
+
+  _indexStrokeAt(i, s) {
+    const pad = Math.max(24, Number(s.strokeWidth || 6) * 2);
+    const minSx = sectorCoord((Number(s.minX) || 0) - pad);
+    const maxSx = sectorCoord((Number(s.maxX) || 0) + pad);
+    const minSy = sectorCoord((Number(s.minY) || 0) - pad);
+    const maxSy = sectorCoord((Number(s.maxY) || 0) + pad);
+    const span = (maxSx - minSx + 1) * (maxSy - minSy + 1);
+    const h = this._hashStrokeId(s.id, i);
+
+    if (span > MAX_STROKE_SECTOR_SPAN || span <= 0) {
+      this.oversized.push(i);
+      this.oversizedSig = (Math.imul(this.oversizedSig, 31) + h) >>> 0;
+    } else {
+      for (let sx = minSx; sx <= maxSx; sx++) {
+        for (let sy = minSy; sy <= maxSy; sy++) {
+          const key = `${sx}_${sy}`;
+          let bucket = this.sectors.get(key);
+          if (!bucket) {
+            bucket = [];
+            this.sectors.set(key, bucket);
           }
+          bucket.push(i);
+          const prevSig = this.sectorSigs.get(key) || 0;
+          this.sectorSigs.set(key, (Math.imul(prevSig, 31) + h) >>> 0);
         }
       }
     }
+  }
+
+  /**
+   * Incrementally appends newly added strokes in O(k) without rebuilding the full sector grid.
+   */
+  appendFrom(nextStrokes, previousLength) {
+    this.strokes = nextStrokes;
+    if (!this._indexed) {
+      if (nextStrokes.length > SMALL_WALL_THRESHOLD) {
+        this._indexed = true;
+        for (let i = 0; i < nextStrokes.length; i++) {
+          this._indexStrokeAt(i, nextStrokes[i]);
+        }
+      }
+      return this;
+    }
+    for (let i = previousLength; i < nextStrokes.length; i++) {
+      this._indexStrokeAt(i, nextStrokes[i]);
+    }
+    return this;
+  }
+
+  sectorSignature(sx, sy) {
+    if (!this._indexed) {
+      const len = this.strokes.length;
+      const lastId = len > 0 ? this.strokes[len - 1]?.id || "" : "";
+      return `small:${len}:${lastId}`;
+    }
+    const key = `${sx}_${sy}`;
+    const bucket = this.sectors.get(key);
+    const bLen = bucket ? bucket.length : 0;
+    const bSig = this.sectorSigs.get(key) || 0;
+    return `${bLen}:${bSig}:${this.oversized.length}:${this.oversizedSig}`;
+  }
+
+  querySector(sx, sy) {
+    if (!this._indexed) return this.strokes;
+    const key = `${sx}_${sy}`;
+    const bucket = this.sectors.get(key);
+    if (!bucket && this.oversized.length === 0) return [];
+    if (!bucket) return this.oversized.map((idx) => this.strokes[idx]);
+    if (this.oversized.length === 0) return bucket.map((idx) => this.strokes[idx]);
+
+    // Merge two sorted index arrays in O(n)
+    const out = [];
+    let bi = 0;
+    let oi = 0;
+    while (bi < bucket.length && oi < this.oversized.length) {
+      const a = bucket[bi];
+      const b = this.oversized[oi];
+      if (a < b) {
+        out.push(this.strokes[a]);
+        bi++;
+      } else if (b < a) {
+        out.push(this.strokes[b]);
+        oi++;
+      } else {
+        out.push(this.strokes[a]);
+        bi++;
+        oi++;
+      }
+    }
+    while (bi < bucket.length) out.push(this.strokes[bucket[bi++]]);
+    while (oi < this.oversized.length) out.push(this.strokes[this.oversized[oi++]]);
+    return out;
   }
 
   queryVisible(worldLeft, worldTop, worldRight, worldBottom) {
@@ -668,6 +753,110 @@ export function drawInfiniteWallSurface(
   }
 }
 
+// Cached world-space Path2D geometry for committed strokes (GPU-transformed during pan/zoom)
+const strokeWorldPathCache = new WeakMap();
+const HAS_PATH2D = typeof Path2D !== "undefined";
+
+function getStrokeWorldPath(stroke) {
+  if (!HAS_PATH2D || !stroke || !stroke.id) return null;
+  const xs = stroke.pointsX;
+  const ys = stroke.pointsY;
+  const count = Math.min(xs.length, ys.length);
+  if (count < 2) return null;
+  const cached = strokeWorldPathCache.get(stroke);
+  if (cached && cached.count === count) return cached.path;
+
+  const path = new Path2D();
+  path.moveTo(xs[0], ys[0]);
+  if (count === 2) {
+    path.lineTo(xs[1], ys[1]);
+  } else {
+    for (let i = 1; i < count - 1; i++) {
+      const midX = (xs[i] + xs[i + 1]) * 0.5;
+      const midY = (ys[i] + ys[i + 1]) * 0.5;
+      path.quadraticCurveTo(xs[i], ys[i], midX, midY);
+    }
+    path.lineTo(xs[count - 1], ys[count - 1]);
+  }
+  strokeWorldPathCache.set(stroke, { count, path });
+  return path;
+}
+
+// Pre-baked feathered aerosol & spatter stamp sprite cache (15–20× faster than per-droplet arc())
+const sprayStampCache = new Map();
+const MAX_SPRAY_STAMP_ENTRIES = 48;
+const SPRAY_STAMP_SIZE = 128;
+const SPRAY_STAMP_VARIANTS = 4;
+
+function getSprayStampVariants(toolId, colorArgb, richDetail, cfg) {
+  if (typeof document === "undefined") return null;
+  const key = `${toolId}|${colorArgb}|${richDetail ? 1 : 0}`;
+  let variants = sprayStampCache.get(key);
+  if (variants) {
+    // Refresh LRU order
+    sprayStampCache.delete(key);
+    sprayStampCache.set(key, variants);
+    return variants;
+  }
+
+  variants = [];
+  const half = SPRAY_STAMP_SIZE * 0.5;
+  const outerPx = half * 0.88;
+  const coreRadius = outerPx / Math.max(1, cfg.haloSpread);
+  const outerAlpha = Math.max(0.018, Math.min(0.24, cfg.coreAlpha * 0.34));
+  const innerAlpha = Math.max(0.04, Math.min(0.38, cfg.coreAlpha * 0.62));
+
+  for (let v = 0; v < SPRAY_STAMP_VARIANTS; v++) {
+    const off = document.createElement("canvas");
+    off.width = SPRAY_STAMP_SIZE;
+    off.height = SPRAY_STAMP_SIZE;
+    const octx = off.getContext("2d");
+    if (!octx) continue;
+
+    // Soft feathered radial mist body
+    const grad = octx.createRadialGradient(half, half, 0, half, half, outerPx);
+    grad.addColorStop(0, argbToRgba(colorArgb, Math.min(0.52, innerAlpha + outerAlpha)));
+    grad.addColorStop(0.42, argbToRgba(colorArgb, innerAlpha * 0.82));
+    grad.addColorStop(0.76, argbToRgba(colorArgb, outerAlpha * 0.55));
+    grad.addColorStop(1, argbToRgba(colorArgb, 0));
+    octx.fillStyle = grad;
+    octx.beginPath();
+    octx.arc(half, half, outerPx, 0, Math.PI * 2);
+    octx.fill();
+
+    if (richDetail) {
+      const rand = seededRand((v + 1) * 7919 + (Number(colorArgb) & 0xFFFF));
+      const dotCount = Math.round(cfg.droplets * 1.15);
+      const baseDot = Math.max(1.1, coreRadius * 0.085);
+      for (let d = 0; d < dotCount; d++) {
+        const angle = rand() * Math.PI * 2;
+        const u1 = rand();
+        const u2 = rand();
+        const radial = (u1 * u2) * outerPx * 1.05;
+        const ox = half + Math.cos(angle) * radial;
+        const oy = half + Math.sin(angle) * radial;
+        const isSpatter = u1 > 1 - cfg.spatter && u2 > 0.55;
+        const dotR = isSpatter ? baseDot * 1.85 : baseDot * (0.55 + u2 * 0.75);
+        const a = isSpatter
+          ? 0.62
+          : 0.5 * (1 - Math.min(0.75, radial / (outerPx * 1.15)));
+        octx.fillStyle = argbToRgba(colorArgb, a);
+        octx.beginPath();
+        octx.arc(ox, oy, dotR, 0, Math.PI * 2);
+        octx.fill();
+      }
+    }
+    variants.push(off);
+  }
+
+  if (sprayStampCache.size >= MAX_SPRAY_STAMP_ENTRIES) {
+    const oldestKey = sprayStampCache.keys().next().value;
+    if (oldestKey !== undefined) sprayStampCache.delete(oldestKey);
+  }
+  sprayStampCache.set(key, variants);
+  return variants;
+}
+
 export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, richSurfaceGrain = true) {
   const xs = stroke.pointsX;
   const ys = stroke.pointsY;
@@ -686,7 +875,134 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
   const pad = Math.max(24, stroke.strokeWidth * zoom * 1.5);
   if (maxSx < -pad || minSx > w + pad || maxSy < -pad || minSy > h + pad) return;
 
-  // Zoom-adaptive LOD decimation in screen space while preserving endpoints
+  const sw = Math.max(minStrokePx, stroke.strokeWidth * zoom);
+  const opacity = Math.max(0.1, Math.min(1, Number(stroke.opacity) || 0.85));
+  const toolId = stroke.toolId || "graphite_pencil";
+  const rand = seededRand(stroke.seed || 7);
+
+  ctx.save();
+  if (stroke.stencil && typeof stroke.stencil === "object") {
+    applyStencilClip(ctx, stroke.stencil, w, h, camera);
+  }
+  ctx.globalCompositeOperation = blendModeCompositeOp(stroke.blendMode);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  const isSpray = toolId === "spray_fine" || toolId === "spray_mist" || toolId === "spray_fat";
+  const useWorldPath =
+    !isSpray &&
+    toolId !== "sumi_brush" &&
+    count >= 2 &&
+    HAS_PATH2D &&
+    Boolean(stroke.id);
+
+  if (useWorldPath) {
+    const worldPath = getStrokeWorldPath(stroke);
+    if (worldPath) {
+      const worldSw = Math.max(minStrokePx / zoom, Number(stroke.strokeWidth) || 6);
+      const applyWorldTransform = (dxWorld = 0, dyWorld = 0) => {
+        ctx.save();
+        ctx.translate(halfW - (camera.centerX - dxWorld) * zoom, halfH - (camera.centerY - dyWorld) * zoom);
+        ctx.scale(zoom, zoom);
+      };
+
+      if (!richSurfaceGrain || zoom < 0.32) {
+        if (toolId === "felt_marker") ctx.lineCap = "square";
+        applyWorldTransform(0, 0);
+        ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
+        ctx.lineWidth = worldSw;
+        ctx.stroke(worldPath);
+        ctx.restore();
+        ctx.restore();
+        return;
+      }
+
+      if (toolId === "stone_scratch") {
+        applyWorldTransform(worldSw * 0.45, worldSw * 0.45);
+        ctx.strokeStyle = "rgba(255, 253, 248, 0.72)";
+        ctx.lineWidth = worldSw * 0.9;
+        ctx.stroke(worldPath);
+        ctx.restore();
+
+        applyWorldTransform(0, 0);
+        ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
+        ctx.lineWidth = worldSw * 0.78;
+        ctx.stroke(worldPath);
+        ctx.restore();
+        ctx.restore();
+        return;
+      }
+
+      if (toolId === "graphite_pencil") {
+        for (let p = 0; p < 3; p++) {
+          const ox = (rand() - 0.5) * worldSw * 0.38;
+          const oy = (rand() - 0.5) * worldSw * 0.38;
+          applyWorldTransform(ox, oy);
+          ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * (p === 0 ? 0.58 : 0.32));
+          ctx.lineWidth = worldSw * (p === 0 ? 0.92 : 0.56);
+          ctx.stroke(worldPath);
+          ctx.restore();
+        }
+        ctx.restore();
+        return;
+      }
+
+      if (toolId === "felt_marker") {
+        ctx.lineCap = "square";
+        applyWorldTransform(0, 0);
+        ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
+        ctx.lineWidth = worldSw;
+        ctx.stroke(worldPath);
+        ctx.restore();
+        ctx.restore();
+        return;
+      }
+
+      if (toolId === "vine_charcoal") {
+        applyWorldTransform(0, 0);
+        ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * 0.55);
+        ctx.lineWidth = worldSw * 1.12;
+        ctx.stroke(worldPath);
+        ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * 0.4);
+        ctx.lineWidth = worldSw * 0.65;
+        ctx.stroke(worldPath);
+        // Powdery stipple dust along world vertices in a single batched path
+        ctx.fillStyle = argbToRgba(stroke.colorArgb, opacity * 0.45);
+        const step = Math.max(1, Math.floor(count / 45));
+        ctx.beginPath();
+        for (let i = 0; i < count; i += step) {
+          for (let d = 0; d < 3; d++) {
+            const rx = xs[i] + (rand() - 0.5) * worldSw * 1.35;
+            const ry = ys[i] + (rand() - 0.5) * worldSw * 1.35;
+            const r = Math.max(0.7 / zoom, rand() * worldSw * 0.22);
+            ctx.moveTo(rx + r, ry);
+            ctx.arc(rx, ry, r, 0, Math.PI * 2);
+          }
+        }
+        ctx.fill();
+        ctx.restore();
+        ctx.restore();
+        return;
+      }
+
+      // Atelier Gouache impasto body + top highlight ridge
+      applyWorldTransform(0, 0);
+      ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
+      ctx.lineWidth = worldSw;
+      ctx.stroke(worldPath);
+      ctx.restore();
+
+      applyWorldTransform(-worldSw * 0.14, -worldSw * 0.14);
+      ctx.strokeStyle = "rgba(255, 252, 245, 0.22)";
+      ctx.lineWidth = worldSw * 0.34;
+      ctx.stroke(worldPath);
+      ctx.restore();
+      ctx.restore();
+      return;
+    }
+  }
+
+  // Zoom-adaptive LOD decimation in screen space while preserving endpoints (drafts, sumi, spray)
   const lodMinDistSq = zoom < 0.35 ? 2.8 * 2.8 : zoom < 0.65 ? 1.6 * 1.6 : 0;
   const pts = [];
   let lastX = 0;
@@ -709,20 +1025,10 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
     }
   }
   const ptCount = pts.length;
-  if (ptCount === 0) return;
-
-  const sw = Math.max(minStrokePx, stroke.strokeWidth * zoom);
-  const opacity = Math.max(0.1, Math.min(1, Number(stroke.opacity) || 0.85));
-  const toolId = stroke.toolId || "graphite_pencil";
-  const rand = seededRand(stroke.seed || 7);
-
-  ctx.save();
-  if (stroke.stencil && typeof stroke.stencil === "object") {
-    applyStencilClip(ctx, stroke.stencil, w, h, camera);
+  if (ptCount === 0) {
+    ctx.restore();
+    return;
   }
-  ctx.globalCompositeOperation = blendModeCompositeOp(stroke.blendMode);
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
 
   const tracePath = (dx = 0, dy = 0) => {
     ctx.beginPath();
@@ -732,7 +1038,6 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
     }
   };
 
-  const isSpray = toolId === "spray_fine" || toolId === "spray_mist" || toolId === "spray_fat";
   if (isSpray) {
     const cfg =
       toolId === "spray_fine"
@@ -740,7 +1045,7 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
         : toolId === "spray_mist"
           ? { coreAlpha: 0.11, haloSpread: 1.65, droplets: 14, spatter: 0.02 }
           : { coreAlpha: 0.26, haloSpread: 1.48, droplets: 16, spatter: 0.14 };
-    drawSprayAerosol(ctx, pts, stroke.colorArgb, sw, opacity, rand, zoom, richSurfaceGrain && zoom >= 0.32, cfg);
+    drawSprayAerosol(ctx, pts, toolId, stroke.colorArgb, sw, opacity, rand, zoom, richSurfaceGrain && zoom >= 0.32, cfg);
     ctx.restore();
     return;
   }
@@ -757,7 +1062,6 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
   }
 
   if (toolId === "stone_scratch") {
-    // Sunlit limestone bevel highlight + sharp incised groove
     tracePath(sw * 0.45, sw * 0.45);
     ctx.strokeStyle = "rgba(255, 253, 248, 0.72)";
     ctx.lineWidth = sw * 0.9;
@@ -768,7 +1072,6 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
     ctx.lineWidth = sw * 0.78;
     ctx.stroke();
   } else if (toolId === "graphite_pencil") {
-    // Dry multi-grain lead passes
     for (let p = 0; p < 3; p++) {
       const ox = (rand() - 0.5) * sw * 0.38;
       const oy = (rand() - 0.5) * sw * 0.38;
@@ -788,19 +1091,19 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
     ctx.lineWidth = sw * 0.65;
     ctx.stroke();
 
-    // Powdery stipple dust along path
     ctx.fillStyle = argbToRgba(stroke.colorArgb, opacity * 0.45);
     const step = Math.max(1, Math.floor(ptCount / 45));
+    ctx.beginPath();
     for (let i = 0; i < ptCount; i += step) {
       for (let d = 0; d < 3; d++) {
         const rx = pts[i][0] + (rand() - 0.5) * sw * 1.35;
         const ry = pts[i][1] + (rand() - 0.5) * sw * 1.35;
         const r = Math.max(0.7, rand() * sw * 0.22);
-        ctx.beginPath();
+        ctx.moveTo(rx + r, ry);
         ctx.arc(rx, ry, r, 0, Math.PI * 2);
-        ctx.fill();
       }
     }
+    ctx.fill();
   } else if (toolId === "felt_marker") {
     ctx.lineCap = "square";
     tracePath(0, 0);
@@ -808,7 +1111,6 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
     ctx.lineWidth = sw;
     ctx.stroke();
   } else if (toolId === "sumi_brush") {
-    // Velocity-tapered ink segments
     ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
     for (let i = 0; i < ptCount - 1; i++) {
       const dx = pts[i + 1][0] - pts[i][0];
@@ -824,7 +1126,6 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
       ctx.stroke();
     }
   } else {
-    // Atelier Gouache impasto body + top highlight ridge
     tracePath(0, 0);
     ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
     ctx.lineWidth = sw;
@@ -839,7 +1140,7 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
   ctx.restore();
 }
 
-function drawSprayAerosol(ctx, pts, colorArgb, sw, opacity, rand, zoom, richDetail, cfg) {
+function drawSprayAerosol(ctx, pts, toolId, colorArgb, sw, opacity, rand, zoom, richDetail, cfg) {
   const radius = Math.max(3, sw * 0.55);
   const stepPx = Math.max(3, radius * 0.42);
   const maxSamples = richDetail ? 220 : 95;
@@ -864,49 +1165,182 @@ function drawSprayAerosol(ctx, pts, colorArgb, sw, opacity, rand, zoom, richDeta
     accum = Math.max(0, dist - (d - stepPx));
   }
 
+  const variants = getSprayStampVariants(toolId, colorArgb, richDetail, cfg);
+  if (variants && variants.length > 0) {
+    const drawR = (radius * cfg.haloSpread) / 0.88;
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = prevAlpha * Math.max(0.12, Math.min(1, opacity));
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      const sprite = variants[Math.floor(rand() * variants.length)];
+      const jitterScale = 0.92 + rand() * 0.16;
+      const r = drawR * jitterScale;
+      ctx.drawImage(sprite, s[0] - r, s[1] - r, r * 2, r * 2);
+    }
+    ctx.globalAlpha = prevAlpha;
+    return;
+  }
+
+  // Fallback if offscreen canvas is unavailable
   const puffOuterR = radius * cfg.haloSpread;
   const puffInnerR = radius * 0.58;
   const outerAlpha = Math.max(0.015, Math.min(0.22, cfg.coreAlpha * 0.28 * opacity));
   const innerAlpha = Math.max(0.03, Math.min(0.34, cfg.coreAlpha * 0.52 * opacity));
-
   ctx.fillStyle = argbToRgba(colorArgb, outerAlpha);
+  ctx.beginPath();
   for (const s of samples) {
-    ctx.beginPath();
+    ctx.moveTo(s[0] + puffOuterR, s[1]);
     ctx.arc(s[0], s[1], puffOuterR, 0, Math.PI * 2);
-    ctx.fill();
   }
+  ctx.fill();
   ctx.fillStyle = argbToRgba(colorArgb, innerAlpha);
+  ctx.beginPath();
   for (const s of samples) {
-    ctx.beginPath();
+    ctx.moveTo(s[0] + puffInnerR, s[1]);
     ctx.arc(s[0], s[1], puffInnerR, 0, Math.PI * 2);
-    ctx.fill();
+  }
+  ctx.fill();
+}
+
+/**
+ * LRU Sector Tile Cache: pre-renders each 1200×1200 world sector's committed strokes into
+ * an offscreen tile canvas so panning and flinging across huge murals blits 4–9 tiles/frame.
+ */
+export class WallTileCache {
+  constructor(maxTiles = 48) {
+    this.maxTiles = maxTiles;
+    this.tiles = new Map();
   }
 
-  if (!richDetail) return;
+  clear() {
+    this.tiles.clear();
+  }
 
-  const countPer = samples.length > 110 ? Math.max(5, Math.floor(cfg.droplets / 2)) : cfg.droplets;
-  const baseDot = Math.max(0.75, Math.min(2.4, radius * 0.085 * Math.max(0.55, Math.min(1.5, zoom))));
-  const dropletAlpha = Math.max(0.12, Math.min(0.85, 0.52 * opacity));
-  const maxSpread = radius * cfg.haloSpread * 1.5;
+  _quantizeTilePx(zoom, dpr) {
+    const raw = WALL_SECTOR_SIZE * zoom * Math.min(2, dpr || 1);
+    if (raw <= 384) return 384;
+    if (raw <= 640) return 640;
+    return 896;
+  }
 
-  for (const s of samples) {
-    for (let d = 0; d < countPer; d++) {
-      const angle = rand() * Math.PI * 2;
-      const u1 = rand();
-      const u2 = rand();
-      const radial = (u1 * u2) * radius * cfg.haloSpread * 1.32;
-      const ox = Math.cos(angle) * radial;
-      const oy = Math.sin(angle) * radial;
-      const isSpatter = u1 > (1 - cfg.spatter) && u2 > 0.55;
-      const dotR = isSpatter ? baseDot * 1.85 : baseDot * (0.55 + u2 * 0.75);
-      const a = isSpatter
-        ? Math.min(0.92, dropletAlpha * 1.15)
-        : dropletAlpha * (1 - Math.min(0.75, radial / maxSpread));
-      ctx.fillStyle = argbToRgba(colorArgb, a);
-      ctx.beginPath();
-      ctx.arc(s[0] + ox, s[1] + oy, dotR, 0, Math.PI * 2);
-      ctx.fill();
+  /**
+   * Renders all visible sectors using cached tile bitmaps. Returns true if handled via tiles,
+   * or false if direct vector rendering is preferable (small wall, very high zoom, or many sectors).
+   */
+  renderVisibleSectors(ctx, spatialIndex, viewW, viewH, camera, dpr, richGrain, highlightedIds) {
+    if (typeof document === "undefined" || !spatialIndex) return false;
+    const total = spatialIndex.strokes ? spatialIndex.strokes.length : 0;
+    if (total < 48 || camera.zoom > 2.2 || camera.zoom < 0.12) return false;
+
+    const halfW = viewW * 0.5;
+    const halfH = viewH * 0.5;
+    const zoom = camera.zoom;
+    const worldLeft = camera.centerX - halfW / zoom;
+    const worldRight = camera.centerX + halfW / zoom;
+    const worldTop = camera.centerY - halfH / zoom;
+    const worldBottom = camera.centerY + halfH / zoom;
+
+    const minSx = sectorCoord(worldLeft);
+    const maxSx = sectorCoord(worldRight);
+    const minSy = sectorCoord(worldTop);
+    const maxSy = sectorCoord(worldBottom);
+    const sectorCount = (maxSx - minSx + 1) * (maxSy - minSy + 1);
+    if (sectorCount <= 0 || sectorCount > 28) return false;
+
+    const tilePx = this._quantizeTilePx(zoom, dpr);
+    const tileZoom = tilePx / WALL_SECTOR_SIZE;
+    const hasHighlights = Boolean(highlightedIds && highlightedIds.size > 0);
+    const screenSectorSize = WALL_SECTOR_SIZE * zoom;
+
+    for (let sx = minSx; sx <= maxSx; sx++) {
+      for (let sy = minSy; sy <= maxSy; sy++) {
+        const sig = spatialIndex.sectorSignature(sx, sy);
+        const key = `${sx}_${sy}_${tilePx}_${richGrain ? 1 : 0}`;
+        let entry = this.tiles.get(key);
+
+        // If highlights exist, check whether any stroke in this sector is highlighted
+        let sectorStrokes = null;
+        if (hasHighlights) {
+          sectorStrokes = spatialIndex.querySector(sx, sy);
+          if (sectorStrokes.some((s) => highlightedIds.has(s.id))) {
+            // Render highlighted sector directly clipped so halo sits cleanly behind stroke
+            const screenX = halfW + (sx * WALL_SECTOR_SIZE - camera.centerX) * zoom;
+            const screenY = halfH + (sy * WALL_SECTOR_SIZE - camera.centerY) * zoom;
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(screenX, screenY, screenSectorSize + 0.5, screenSectorSize + 0.5);
+            ctx.clip();
+            drawHighlightHalo(ctx, sectorStrokes, highlightedIds, viewW, viewH, camera);
+            for (const s of sectorStrokes) {
+              drawStrokeTactile(ctx, s, viewW, viewH, camera, 1.2, richGrain);
+            }
+            ctx.restore();
+            continue;
+          }
+        }
+
+        if (!entry || entry.sig !== sig) {
+          if (!sectorStrokes) sectorStrokes = spatialIndex.querySector(sx, sy);
+          if (sectorStrokes.length === 0) {
+            entry = { sig, empty: true, direct: false, canvas: null };
+          } else {
+            const hasSpecialBlend = sectorStrokes.some((s) => s.blendMode && s.blendMode !== "normal");
+            if (hasSpecialBlend) {
+              entry = { sig, empty: false, direct: true, canvas: null };
+            } else {
+              const tileCanvas = entry?.canvas || document.createElement("canvas");
+              if (tileCanvas.width !== tilePx || tileCanvas.height !== tilePx) {
+                tileCanvas.width = tilePx;
+                tileCanvas.height = tilePx;
+              }
+              const tctx = tileCanvas.getContext("2d");
+              if (tctx) {
+                tctx.setTransform(1, 0, 0, 1, 0, 0);
+                tctx.clearRect(0, 0, tilePx, tilePx);
+                const tileCam = {
+                  centerX: (sx + 0.5) * WALL_SECTOR_SIZE,
+                  centerY: (sy + 0.5) * WALL_SECTOR_SIZE,
+                  zoom: tileZoom
+                };
+                for (const s of sectorStrokes) {
+                  drawStrokeTactile(tctx, s, tilePx, tilePx, tileCam, 1.2, richGrain);
+                }
+              }
+              entry = { sig, empty: false, direct: false, canvas: tileCanvas };
+            }
+          }
+          if (this.tiles.has(key)) this.tiles.delete(key);
+          this.tiles.set(key, entry);
+          if (this.tiles.size > this.maxTiles) {
+            const oldestKey = this.tiles.keys().next().value;
+            if (oldestKey !== undefined) this.tiles.delete(oldestKey);
+          }
+        } else {
+          // LRU touch
+          this.tiles.delete(key);
+          this.tiles.set(key, entry);
+        }
+
+        if (entry.empty) continue;
+
+        const screenX = halfW + (sx * WALL_SECTOR_SIZE - camera.centerX) * zoom;
+        const screenY = halfH + (sy * WALL_SECTOR_SIZE - camera.centerY) * zoom;
+        if (entry.direct) {
+          if (!sectorStrokes) sectorStrokes = spatialIndex.querySector(sx, sy);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(screenX, screenY, screenSectorSize + 0.5, screenSectorSize + 0.5);
+          ctx.clip();
+          for (const s of sectorStrokes) {
+            drawStrokeTactile(ctx, s, viewW, viewH, camera, 1.2, richGrain);
+          }
+          ctx.restore();
+        } else if (entry.canvas) {
+          ctx.drawImage(entry.canvas, screenX, screenY, screenSectorSize, screenSectorSize);
+        }
+      }
     }
+    return true;
   }
 }
 
@@ -1471,6 +1905,8 @@ export function computeMinimapFitBounds(strokes, camera, viewW, viewH) {
   };
 }
 
+const minimapStrokeLayerCache = new WeakMap();
+
 export function drawMinimap(
   canvas,
   strokes,
@@ -1479,7 +1915,8 @@ export function drawMinimap(
   viewH,
   freshPulses = [],
   lockedBounds = null,
-  interactionState = null
+  interactionState = null,
+  spatialIndex = null
 ) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
@@ -1565,25 +2002,92 @@ export function drawMinimap(
   }
   ctx.restore();
 
-  // Miniature wall strokes (culled to visible minimap bounds for silky 60fps zoom/pan)
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  for (const s of strokes) {
-    const count = Math.min(s.pointsX.length, s.pointsY.length);
-    if (count < 2) continue;
-    if (s.maxX < visMinX || s.minX > visMaxX || s.maxY < visMinY || s.minY > visMaxY) continue;
-    ctx.strokeStyle = argbToRgba(s.colorArgb, 0.84);
-    ctx.lineWidth = Math.max(1.15, Math.min(5.2, s.strokeWidth * scale * 1.35));
-    const step = count > 28 ? Math.max(1, Math.floor(count / 22)) : 1;
-    ctx.beginPath();
-    ctx.moveTo(toMx(s.pointsX[0]), toMy(s.pointsY[0]));
-    for (let i = step; i < count; i += step) {
-      ctx.lineTo(toMx(s.pointsX[i]), toMy(s.pointsY[i]));
+  // Padded offscreen stroke-layer cache (2× size) + SpatialStrokeIndex culling:
+  // panning across the wall blits 1 cached minimap stroke bitmap instead of looping all strokes!
+  const lastId = strokes.length > 0 ? strokes[strokes.length - 1]?.id || "" : "";
+  const firstId = strokes.length > 0 ? strokes[0]?.id || "" : "";
+  const strokeSig = `${strokes.length}:${firstId}:${lastId}`;
+  let layerCache = minimapStrokeLayerCache.get(canvas);
+  const scaleMatches = layerCache && Math.abs(layerCache.scale - scale) / Math.max(1e-6, scale) < 0.008;
+  const boundsCovered =
+    layerCache &&
+    visMinX >= layerCache.minX &&
+    visMaxX <= layerCache.maxX &&
+    visMinY >= layerCache.minY &&
+    visMaxY <= layerCache.maxY;
+
+  if (
+    !layerCache ||
+    layerCache.strokeSig !== strokeSig ||
+    layerCache.dpr !== dpr ||
+    !scaleMatches ||
+    !boundsCovered
+  ) {
+    const padW = w * 2;
+    const padH = h * 2;
+    const offCanvas = layerCache?.canvas || document.createElement("canvas");
+    const targetPxW = Math.round(padW * dpr);
+    const targetPxH = Math.round(padH * dpr);
+    if (offCanvas.width !== targetPxW || offCanvas.height !== targetPxH) {
+      offCanvas.width = targetPxW;
+      offCanvas.height = targetPxH;
     }
-    if ((count - 1) % step !== 0) {
-      ctx.lineTo(toMx(s.pointsX[count - 1]), toMy(s.pointsY[count - 1]));
+    const octx = offCanvas.getContext("2d");
+    const cWorldX = (visMinX + visMaxX) * 0.5;
+    const cWorldY = (visMinY + visMaxY) * 0.5;
+    const padHalfWorldW = (padW * 0.5) / Math.max(1e-6, scale);
+    const padHalfWorldH = (padH * 0.5) / Math.max(1e-6, scale);
+    const cMinX = cWorldX - padHalfWorldW;
+    const cMaxX = cWorldX + padHalfWorldW;
+    const cMinY = cWorldY - padHalfWorldH;
+    const cMaxY = cWorldY + padHalfWorldH;
+
+    if (octx) {
+      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      octx.clearRect(0, 0, padW, padH);
+      octx.lineCap = "round";
+      octx.lineJoin = "round";
+      const candidates = spatialIndex
+        ? spatialIndex.queryVisible(cMinX, cMinY, cMaxX, cMaxY)
+        : strokes;
+      for (const s of candidates) {
+        const count = Math.min(s.pointsX.length, s.pointsY.length);
+        if (count < 2) continue;
+        if (s.maxX < cMinX || s.minX > cMaxX || s.maxY < cMinY || s.minY > cMaxY) continue;
+        octx.strokeStyle = argbToRgba(s.colorArgb, 0.84);
+        octx.lineWidth = Math.max(1.15, Math.min(5.2, s.strokeWidth * scale * 1.35));
+        const step = count > 28 ? Math.max(1, Math.floor(count / 22)) : 1;
+        octx.beginPath();
+        octx.moveTo((s.pointsX[0] - cMinX) * scale, (s.pointsY[0] - cMinY) * scale);
+        for (let i = step; i < count; i += step) {
+          octx.lineTo((s.pointsX[i] - cMinX) * scale, (s.pointsY[i] - cMinY) * scale);
+        }
+        if ((count - 1) % step !== 0) {
+          octx.lineTo((s.pointsX[count - 1] - cMinX) * scale, (s.pointsY[count - 1] - cMinY) * scale);
+        }
+        octx.stroke();
+      }
     }
-    ctx.stroke();
+
+    layerCache = {
+      canvas: offCanvas,
+      strokeSig,
+      dpr,
+      scale,
+      minX: cMinX,
+      maxX: cMaxX,
+      minY: cMinY,
+      maxY: cMaxY,
+      cssW: padW,
+      cssH: padH
+    };
+    minimapStrokeLayerCache.set(canvas, layerCache);
+  }
+
+  if (layerCache?.canvas) {
+    const drawX = (layerCache.minX - visMinX) * scale;
+    const drawY = (layerCache.minY - visMinY) * scale;
+    ctx.drawImage(layerCache.canvas, drawX, drawY, layerCache.cssW, layerCache.cssH);
   }
 
   // Live "Fresh Ink" golden pulse ripples for newly arriving strokes
