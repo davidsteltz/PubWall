@@ -59,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -163,8 +164,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -263,8 +270,8 @@ fun GuestWallScreen(
     var strokeWidth by remember { mutableFloatStateOf(initialTool.defaultWidth) }
     var strokeOpacity by remember { mutableFloatStateOf(initialTool.defaultOpacity) }
     var selectedBlendMode by remember { mutableStateOf(StrokeBlendMode.NORMAL) }
-    var camera by remember {
-        mutableStateOf(
+    val cameraState = remember {
+        MutableStateFlow(
             CameraState(
                 centerX = localState.profile.lastViewportX.toFloat(),
                 centerY = localState.profile.lastViewportY.toFloat(),
@@ -273,7 +280,7 @@ fun GuestWallScreen(
             )
         )
     }
-    var draftPoints by remember { mutableStateOf<List<StrokePoint>>(emptyList()) }
+    val draftPoints = remember { mutableStateListOf<StrokePoint>() }
     var draftSeed by remember { mutableLongStateOf(0L) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
@@ -329,15 +336,17 @@ fun GuestWallScreen(
     }
 
     // Debounced camera persistence to device storage (only after user interaction or frontier landing)
-    LaunchedEffect(camera, hasUserMovedCamera, hasAppliedFrontierSpawn) {
+    LaunchedEffect(hasUserMovedCamera, hasAppliedFrontierSpawn) {
         if (!hasUserMovedCamera && !hasAppliedFrontierSpawn) return@LaunchedEffect
-        delay(700L)
-        localStore.markViewportSaved()
-        localState = localStore.updatePreferences(
-            viewportX = camera.centerX,
-            viewportY = camera.centerY,
-            viewportZoom = camera.zoom
-        )
+        cameraState.collectLatest { cam ->
+            delay(700L)
+            localStore.markViewportSaved()
+            localState = localStore.updatePreferences(
+                viewportX = cam.centerX,
+                viewportY = cam.centerY,
+                viewportZoom = cam.zoom
+            )
+        }
     }
 
     // Auto-clear transient status notices
@@ -517,30 +526,32 @@ fun GuestWallScreen(
     }
 
     // Debounced on-demand sector-chunked loader (only active if cold bootstrap hit 1,200 cap)
-    LaunchedEffect(publicWallRepository, camera, viewportSize, isPublicWallCapped, allowLiveCloudStreams) {
+    LaunchedEffect(publicWallRepository, viewportSize, isPublicWallCapped, allowLiveCloudStreams) {
         if (!isPublicWallCapped || !allowLiveCloudStreams) return@LaunchedEffect
-        delay(550L)
-        val visibleIds = WallSectorMath.visibleSectorIds(
-            centerX = camera.centerX,
-            centerY = camera.centerY,
-            zoom = camera.zoom,
-            viewportWidthPx = if (viewportSize.width > 0) viewportSize.width.toFloat() else 1080f,
-            viewportHeightPx = if (viewportSize.height > 0) viewportSize.height.toFloat() else 2200f,
-            maxSectors = 3
-        )
-        val missing = visibleIds.filter { it !in sectorStrokeCache }
-        if (missing.isEmpty()) return@LaunchedEffect
-        val fetched = coroutineScope {
-            missing.map { chunkId ->
-                async {
-                    publicWallRepository.fetchSectorStrokes(chunkId = chunkId)
-                        .getOrNull()
-                        ?.let { chunkId to it }
-                }
-            }.awaitAll().filterNotNull().toMap()
-        }
-        if (fetched.isNotEmpty()) {
-            sectorStrokeCache = WallStrokeMerger.putLru(sectorStrokeCache, fetched)
+        cameraState.collectLatest { cam ->
+            delay(550L)
+            val visibleIds = WallSectorMath.visibleSectorIds(
+                centerX = cam.centerX,
+                centerY = cam.centerY,
+                zoom = cam.zoom,
+                viewportWidthPx = if (viewportSize.width > 0) viewportSize.width.toFloat() else 1080f,
+                viewportHeightPx = if (viewportSize.height > 0) viewportSize.height.toFloat() else 2200f,
+                maxSectors = 3
+            )
+            val missing = visibleIds.filter { it !in sectorStrokeCache }
+            if (missing.isEmpty()) return@collectLatest
+            val fetched = coroutineScope {
+                missing.map { chunkId ->
+                    async {
+                        publicWallRepository.fetchSectorStrokes(chunkId = chunkId)
+                            .getOrNull()
+                            ?.let { chunkId to it }
+                    }
+                }.awaitAll().filterNotNull().toMap()
+            }
+            if (fetched.isNotEmpty()) {
+                sectorStrokeCache = WallStrokeMerger.putLru(sectorStrokeCache, fetched)
+            }
         }
     }
 
@@ -558,7 +569,7 @@ fun GuestWallScreen(
         if (publicWallStrokes.isEmpty()) return@LaunchedEffect
         val (fx, fy) = WallViewModel.pickFrontierSpawnPoint(publicWallStrokes)
         hasAppliedFrontierSpawn = true
-        camera = CameraState(centerX = fx, centerY = fy, zoom = 1f)
+        cameraState.value = CameraState(centerX = fx, centerY = fy, zoom = 1f)
         localStore.markViewportSaved()
         val sx = WallSectorMath.sectorCoord(fx)
         val sy = WallSectorMath.sectorCoord(fy)
@@ -629,8 +640,6 @@ fun GuestWallScreen(
             spatialIndexRef[0] = it
         }
     }
-    val currentSector = WallSectorMath.sectorCoord(camera.centerX) to WallSectorMath.sectorCoord(camera.centerY)
-    val zoomPercent = (camera.zoom * 100f).roundToInt()
     val topHudAlpha by hudFade.animateZoneAlpha(HudZone.TOP, animationsOn)
     val minimapHudAlpha by hudFade.animateZoneAlpha(HudZone.MINIMAP, animationsOn)
     val rightHudAlpha by hudFade.animateZoneAlpha(HudZone.RIGHT, animationsOn)
@@ -710,10 +719,10 @@ fun GuestWallScreen(
         val ty = targetY.coerceIn(-950_000f, 950_000f)
         val tz = targetZoom.coerceIn(WallViewModel.MIN_ZOOM, WallViewModel.MAX_ZOOM)
         cancelGlide()
-        val start = camera
+        val start = cameraState.value
         val dist = hypot((tx - start.centerX).toDouble(), (ty - start.centerY).toDouble())
         if (!performanceSettings.animationsEnabled || (dist < 2.0 && abs(tz - start.zoom) < 0.01f)) {
-            camera = CameraState(tx, ty, tz)
+            cameraState.value = CameraState(tx, ty, tz)
             return
         }
         cameraGlideJob = scope.launch {
@@ -723,13 +732,41 @@ fun GuestWallScreen(
                 val elapsed = System.currentTimeMillis() - startTime
                 val t = (elapsed.toFloat() / durationMs).coerceIn(0f, 1f)
                 val eased = 1f - (1f - t) * (1f - t) * (1f - t)
-                camera = CameraState(
+                cameraState.value = CameraState(
                     centerX = start.centerX + (tx - start.centerX) * eased,
                     centerY = start.centerY + (ty - start.centerY) * eased,
                     zoom = start.zoom + (tz - start.zoom) * eased
                 )
                 if (t >= 1f) break
                 delay(16L)
+            }
+            cameraGlideJob = null
+        }
+    }
+
+    fun flingCamera(vxScreenPxPerSec: Float, vyScreenPxPerSec: Float) {
+        if (!performanceSettings.animationsEnabled) return
+        val speed = hypot(vxScreenPxPerSec.toDouble(), vyScreenPxPerSec.toDouble()).toFloat()
+        if (speed < 90f) return
+        hasUserMovedCamera = true
+        cancelGlide()
+        var vx = vxScreenPxPerSec.coerceIn(-4500f, 4500f)
+        var vy = vyScreenPxPerSec.coerceIn(-4500f, 4500f)
+        cameraGlideJob = scope.launch {
+            var lastNs = System.nanoTime()
+            while (true) {
+                delay(16L)
+                val nowNs = System.nanoTime()
+                val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0.004f, 0.04f)
+                lastNs = nowNs
+                val cur = cameraState.value
+                val nextX = (cur.centerX - (vx * dt) / cur.zoom).coerceIn(-950_000f, 950_000f)
+                val nextY = (cur.centerY - (vy * dt) / cur.zoom).coerceIn(-950_000f, 950_000f)
+                cameraState.value = cur.copy(centerX = nextX, centerY = nextY)
+                val decay = exp(-5.4f * dt)
+                vx *= decay
+                vy *= decay
+                if (hypot(vx.toDouble(), vy.toDouble()) < 28.0) break
             }
             cameraGlideJob = null
         }
@@ -788,20 +825,22 @@ fun GuestWallScreen(
     fun panByScreenDelta(dx: Float, dy: Float) {
         hasUserMovedCamera = true
         cancelGlide()
-        val nextX = (camera.centerX - dx / camera.zoom).coerceIn(-950_000f, 950_000f)
-        val nextY = (camera.centerY - dy / camera.zoom).coerceIn(-950_000f, 950_000f)
-        camera = camera.copy(centerX = nextX, centerY = nextY)
+        val cur = cameraState.value
+        val nextX = (cur.centerX - dx / cur.zoom).coerceIn(-950_000f, 950_000f)
+        val nextY = (cur.centerY - dy / cur.zoom).coerceIn(-950_000f, 950_000f)
+        cameraState.value = cur.copy(centerX = nextX, centerY = nextY)
     }
 
     fun zoomAround(factor: Float, focalX: Float, focalY: Float) {
         hasUserMovedCamera = true
         cancelGlide()
-        val oldZoom = camera.zoom
+        val cur = cameraState.value
+        val oldZoom = cur.zoom
         val newZoom = (oldZoom * factor).coerceIn(WallViewModel.MIN_ZOOM, WallViewModel.MAX_ZOOM)
         if (newZoom == oldZoom) return
-        val worldAtFocalX = camera.centerX + focalX / oldZoom
-        val worldAtFocalY = camera.centerY + focalY / oldZoom
-        camera = CameraState(
+        val worldAtFocalX = cur.centerX + focalX / oldZoom
+        val worldAtFocalY = cur.centerY + focalY / oldZoom
+        cameraState.value = CameraState(
             centerX = (worldAtFocalX - focalX / newZoom).coerceIn(-950_000f, 950_000f),
             centerY = (worldAtFocalY - focalY / newZoom).coerceIn(-950_000f, 950_000f),
             zoom = newZoom
@@ -819,7 +858,7 @@ fun GuestWallScreen(
 
     fun fitLocalWall() {
         if (displayedWallStrokes.isEmpty()) {
-            camera = CameraState(0f, 0f, 1f)
+            cameraState.value = CameraState(0f, 0f, 1f)
             return
         }
         val minX = displayedWallStrokes.minOf { it.minX.toFloat() } - 80f
@@ -933,7 +972,7 @@ fun GuestWallScreen(
                             guestMode = GuestWallMode.TRY_NOW
                             interactionMode = InteractionMode.DRAW
                         } else {
-                            draftPoints = emptyList()
+                            draftPoints.clear()
                             showPigmentDrawer = false
                             guestMode = GuestWallMode.WALL_GAZER
                             interactionMode = InteractionMode.PAN
@@ -946,7 +985,8 @@ fun GuestWallScreen(
     ) {
         val isWideScreen = maxWidth >= 680.dp
 
-        InfiniteWallCanvas(
+        GuestCameraBoundWallCanvas(
+            cameraState = cameraState,
             strokes = displayedWallStrokes,
             draftPoints = if (isGazer) emptyList() else draftPoints,
             draftSeed = draftSeed,
@@ -956,7 +996,6 @@ fun GuestWallScreen(
             strokeOpacity = strokeOpacity,
             strokeBlendMode = selectedBlendMode,
             spatialIndex = spatialIndex,
-            camera = camera,
             interactionMode = if (isGazer && interactionMode == InteractionMode.DRAW) {
                 InteractionMode.PAN
             } else {
@@ -974,7 +1013,7 @@ fun GuestWallScreen(
                 inspectedStroke = StrokeHitTester.findNearestStroke(
                     strokes = displayedWallStrokes,
                     worldPoint = worldPoint,
-                    toleranceWorld = (26f / camera.zoom).coerceIn(6f, 90f),
+                    toleranceWorld = (26f / cameraState.value.zoom).coerceIn(6f, 90f),
                     spatialIndex = spatialIndex
                 )
             },
@@ -1003,33 +1042,34 @@ fun GuestWallScreen(
             },
             onViewportSizeChanged = { viewportSize = it },
             onBeginStroke = { pt ->
-                if (isGazer) return@InfiniteWallCanvas
+                if (isGazer) return@GuestCameraBoundWallCanvas
                 hasUserMovedCamera = true
                 inspectedStroke = null
                 selectedArea = null
                 if (isQuotaExhausted) {
                     notice = "Hourly limit reached ($MAX_STROKES_PER_HOUR/$MAX_STROKES_PER_HOUR). " +
                         "Resets in ${QuotaClock.formatCountdown(secondsUntilQuotaReset)}."
-                    return@InfiniteWallCanvas
+                    return@GuestCameraBoundWallCanvas
                 }
                 notice = null
-                draftPoints = listOf(pt)
+                draftPoints.clear()
+                draftPoints.add(pt)
                 draftSeed = Random.nextLong(1L, 999_999_999L)
             },
             onExtendStroke = { pt ->
-                if (isGazer || draftPoints.isEmpty()) return@InfiniteWallCanvas
+                if (isGazer || draftPoints.isEmpty()) return@GuestCameraBoundWallCanvas
                 val last = draftPoints.last()
                 val dx = pt.x - last.x
                 val dy = pt.y - last.y
                 if (dx * dx + dy * dy >= 1.5f) {
-                    draftPoints = draftPoints + pt
+                    draftPoints.add(pt)
                 }
             },
             onFinishStroke = {
                 hudFade.onStrokeEnd(cancelled = false)
-                if (isGazer || draftPoints.isEmpty()) return@InfiniteWallCanvas
-                val prepared = StrokeSimplifier.prepareForPersistence(draftPoints)
-                draftPoints = emptyList()
+                if (isGazer || draftPoints.isEmpty()) return@GuestCameraBoundWallCanvas
+                val prepared = StrokeSimplifier.prepareForPersistence(draftPoints.toList())
+                draftPoints.clear()
                 if (prepared.size >= 2) {
                     val created = PendingTrialStroke(
                         localId = "loc_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}",
@@ -1067,9 +1107,11 @@ fun GuestWallScreen(
             onStrokeSoundEnd = { soundEngine.endStroke() },
             onCancelDraft = {
                 hudFade.onStrokeEnd(cancelled = true)
-                draftPoints = emptyList()
+                draftPoints.clear()
             },
             onPanDelta = { dx, dy -> panByScreenDelta(dx, dy) },
+            onPanFling = { vx, vy -> flingCamera(vx, vy) },
+            onCancelCameraMotion = { cancelGlide() },
             onZoomGesture = { f, fx, fy -> zoomAround(f, fx, fy) },
             onZoomToWorldRect = { minX, minY, maxX, maxY, vw, vh ->
                 zoomToRect(minX, minY, maxX, maxY, vw, vh)
@@ -1154,11 +1196,7 @@ fun GuestWallScreen(
                                 tint = EspressoInk,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Text(
-                                text = "S(${currentSector.first},${currentSector.second}) · $zoomPercent%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = EspressoInk
-                            )
+                            GuestLiveSectorZoomText(cameraState = cameraState)
                         }
                     }
                 }
@@ -1308,38 +1346,39 @@ fun GuestWallScreen(
             }
         }
 
-        // Interactive Minimap (toggled from right-edge zoom controls)
-        WallMinimap(
+        // Interactive Minimap (isolated camera subscription, zero work when hidden)
+        GuestCameraBoundWallMinimap(
+            cameraState = cameraState,
             visible = showMinimap,
             strokes = displayedWallStrokes,
-            camera = camera,
+            spatialIndex = spatialIndex,
             viewportSizePx = viewportSize,
             isWideScreen = isWideScreen,
             onNavigateToWorld = { wx, wy ->
                 hasUserMovedCamera = true
                 cancelGlide()
-                camera = camera.copy(
+                cameraState.value = cameraState.value.copy(
                     centerX = wx.coerceIn(-950_000f, 950_000f),
                     centerY = wy.coerceIn(-950_000f, 950_000f)
                 )
             },
-            onGlideToWorld = { wx, wy -> glideCameraTo(wx, wy, camera.zoom) },
+            onGlideToWorld = { wx, wy -> glideCameraTo(wx, wy, cameraState.value.zoom) },
             onJumpOrigin = { glideCameraTo(0f, 0f, 1f) },
             onCenterArtwork = {
                 val (cx, cy) = WallViewModel.computeArtworkCenter(displayedWallStrokes)
                 glideCameraTo(cx, cy, 1f)
             },
             onRandomArtwork = {
+                val cur = cameraState.value
                 val (rx, ry) = WallViewModel.pickRandomArtworkPoint(
                     displayedWallStrokes,
-                    camera.centerX,
-                    camera.centerY
+                    cur.centerX,
+                    cur.centerY
                 )
                 glideCameraTo(rx, ry, 1f)
             },
             onDismiss = { showMinimap = false },
             freshInkPulses = if (animationsOn && liveWallOn) freshInkPulses else emptyList(),
-            spatialIndex = spatialIndex,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
@@ -1376,7 +1415,7 @@ fun GuestWallScreen(
                                 guestMode = GuestWallMode.TRY_NOW
                                 interactionMode = InteractionMode.DRAW
                             } else {
-                                draftPoints = emptyList()
+                                draftPoints.clear()
                                 showPigmentDrawer = false
                                 guestMode = GuestWallMode.WALL_GAZER
                                 interactionMode = InteractionMode.PAN
@@ -1442,14 +1481,12 @@ fun GuestWallScreen(
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.action_zoom_in), tint = EspressoInk)
                     }
-                    Text(
-                        text = "$zoomPercent%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TerracottaPrimary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { glideCameraTo(camera.centerX, camera.centerY, 1f) }
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                    GuestLiveZoomPercentChip(
+                        cameraState = cameraState,
+                        onClick = {
+                            val c = cameraState.value
+                            glideCameraTo(c.centerX, c.centerY, 1f)
+                        }
                     )
                     IconButton(
                         onClick = { zoomAround(0.74f, 0f, 0f) },
@@ -1935,11 +1972,12 @@ fun GuestWallScreen(
                             if (shape == null) {
                                 activeStencil = null
                             } else if (profile.isStreetKitUnlocked) {
-                                val defaultRadius = (130.0 / camera.zoom.coerceIn(0.35f, 3.0f)).coerceIn(48.0, 320.0)
+                                val cam = cameraState.value
+                                val defaultRadius = (130.0 / cam.zoom.coerceIn(0.35f, 3.0f)).coerceIn(48.0, 320.0)
                                 activeStencil = (activeStencil?.copy(shape = shape.id) ?: com.example.data.StencilMask(
                                     shape = shape.id,
-                                    cx = camera.centerX.toDouble(),
-                                    cy = camera.centerY.toDouble(),
+                                    cx = cam.centerX.toDouble(),
+                                    cy = cam.centerY.toDouble(),
                                     size = defaultRadius,
                                     rotation = 0.0,
                                     invert = false
@@ -1962,9 +2000,10 @@ fun GuestWallScreen(
                         onRotateLeft = { activeStencil = placedStencil.copy(rotation = placedStencil.rotation - 15.0).sanitized() },
                         onRotateRight = { activeStencil = placedStencil.copy(rotation = placedStencil.rotation + 15.0).sanitized() },
                         onCenter = {
+                            val cam = cameraState.value
                             activeStencil = placedStencil.copy(
-                                cx = camera.centerX.toDouble(),
-                                cy = camera.centerY.toDouble()
+                                cx = cam.centerX.toDouble(),
+                                cy = cam.centerY.toDouble()
                             ).sanitized()
                         },
                         onClear = { activeStencil = null }
@@ -2174,6 +2213,9 @@ fun GuestWallScreen(
     }
 
     if (showAtlasSheet) {
+        val atlasCamera by cameraState.collectAsStateWithLifecycle()
+        val atlasSector = WallSectorMath.sectorCoord(atlasCamera.centerX) to WallSectorMath.sectorCoord(atlasCamera.centerY)
+        val atlasZoomPercent = (atlasCamera.zoom * 100f).roundToInt()
         val sectors = remember(displayedWallStrokes) {
             displayedWallStrokes.groupBy { it.chunkId }.mapNotNull { (chunkId, list) ->
                 val coords = WallSectorMath.parseSector(chunkId) ?: return@mapNotNull null
@@ -2182,10 +2224,10 @@ fun GuestWallScreen(
             }.sortedByDescending { it.strokeCount }
         }
         WallAtlasSheet(
-            currentSector = currentSector,
-            cameraX = camera.centerX,
-            cameraY = camera.centerY,
-            zoomPercent = zoomPercent,
+            currentSector = atlasSector,
+            cameraX = atlasCamera.centerX,
+            cameraY = atlasCamera.centerY,
+            zoomPercent = atlasZoomPercent,
             totalWallStrokes = displayedWallStrokes.size,
             loadedSectorCount = sectorStrokeCache.size,
             sectors = sectors,
@@ -2197,10 +2239,11 @@ fun GuestWallScreen(
                 glideCameraTo(cx, cy, 1f)
             },
             onRandomArtwork = {
+                val cur = cameraState.value
                 val (rx, ry) = WallViewModel.pickRandomArtworkPoint(
                     displayedWallStrokes,
-                    camera.centerX,
-                    camera.centerY
+                    cur.centerX,
+                    cur.centerY
                 )
                 glideCameraTo(rx, ry, 1f)
             },
@@ -2209,7 +2252,8 @@ fun GuestWallScreen(
                 glideCameraTo(wx, wy, 0.85f)
             },
             onPinCurrentCorner = { label ->
-                savedCorners = localStore.addLocalBookmark(label, camera.centerX, camera.centerY, camera.zoom)
+                val cur = cameraState.value
+                savedCorners = localStore.addLocalBookmark(label, cur.centerX, cur.centerY, cur.zoom)
                 notice = "Pinned corner \"$label\""
             },
             onJumpCorner = { corner ->
@@ -2220,14 +2264,14 @@ fun GuestWallScreen(
                 savedCorners = localStore.deleteLocalBookmark(cornerId)
             },
             onShareSpot = {
-                PostcardExporter.copyAndShareSpotLink(context, camera)
+                PostcardExporter.copyAndShareSpotLink(context, cameraState.value)
                 notice = "Spot link copied! Share to jump right here."
             },
             onExportPostcard = {
                 val ok = PostcardExporter.shareViewportPostcard(
                     context = context,
                     strokes = displayedWallStrokes,
-                    camera = camera,
+                    camera = cameraState.value,
                     viewportSizePx = viewportSize
                 )
                 if (!ok) notice = "Unable to export postcard right now."
@@ -2260,7 +2304,7 @@ fun GuestWallScreen(
             onDismiss = { showClearDataDialog = false },
             onConfirmClear = {
                 showClearDataDialog = false
-                draftPoints = emptyList()
+                draftPoints.clear()
                 newlyUnlockedTool = null
                 inspectedStroke = null
                 selectedArea = null
@@ -2269,7 +2313,7 @@ fun GuestWallScreen(
                 selectedTool = DrawingTool.GRAPHITE_PENCIL
                 selectedColorArgb = AtelierPalette.defaultColorArgb
                 strokeWidth = DrawingTool.GRAPHITE_PENCIL.defaultWidth
-                camera = CameraState(0f, 0f, 1f)
+                cameraState.value = CameraState(0f, 0f, 1f)
                 notice = "Cleared local device cookie & saved strokes."
             }
         )
@@ -2323,4 +2367,162 @@ private fun GuestModeChip(
             )
         }
     }
+}
+
+@Composable
+private fun GuestLiveSectorZoomText(cameraState: StateFlow<CameraState>) {
+    val labelFlow = remember(cameraState) {
+        cameraState.map { cam ->
+            val sx = WallSectorMath.sectorCoord(cam.centerX)
+            val sy = WallSectorMath.sectorCoord(cam.centerY)
+            val pct = (cam.zoom * 100f).roundToInt()
+            "S($sx,$sy) · $pct%"
+        }.distinctUntilChanged()
+    }
+    val initialCam = remember(cameraState) { cameraState.value }
+    val label by labelFlow.collectAsStateWithLifecycle(
+        initialValue = "S(${WallSectorMath.sectorCoord(initialCam.centerX)},${WallSectorMath.sectorCoord(initialCam.centerY)}) · ${(initialCam.zoom * 100f).roundToInt()}%"
+    )
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        color = EspressoInk
+    )
+}
+
+@Composable
+private fun GuestLiveZoomPercentChip(
+    cameraState: StateFlow<CameraState>,
+    onClick: () -> Unit
+) {
+    val pctFlow = remember(cameraState) {
+        cameraState.map { (it.zoom * 100f).roundToInt() }.distinctUntilChanged()
+    }
+    val zoomPercent by pctFlow.collectAsStateWithLifecycle(
+        initialValue = (cameraState.value.zoom * 100f).roundToInt()
+    )
+    Text(
+        text = "$zoomPercent%",
+        style = MaterialTheme.typography.labelSmall,
+        color = TerracottaPrimary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+    )
+}
+
+@Composable
+private fun GuestCameraBoundWallCanvas(
+    cameraState: StateFlow<CameraState>,
+    strokes: List<WallStroke>,
+    draftPoints: List<StrokePoint>,
+    draftSeed: Long,
+    selectedTool: DrawingTool,
+    selectedColorArgb: Long,
+    strokeWidth: Float,
+    strokeOpacity: Float,
+    strokeBlendMode: StrokeBlendMode,
+    spatialIndex: SpatialStrokeIndex,
+    interactionMode: InteractionMode,
+    highlightedStrokeIds: Set<String>,
+    selectedAreaWorldBounds: FloatArray?,
+    allowInspectInPan: Boolean,
+    richSurfaceGrain: Boolean,
+    gridStyle: WallGridStyle,
+    activeStencil: com.example.data.StencilMask?,
+    onUpdateStencil: (com.example.data.StencilMask) -> Unit,
+    onInspectTap: (StrokePoint) -> Unit,
+    onSelectWorldRect: (Float, Float, Float, Float) -> Unit,
+    onViewportSizeChanged: (IntSize) -> Unit,
+    onBeginStroke: (StrokePoint) -> Unit,
+    onExtendStroke: (StrokePoint) -> Unit,
+    onFinishStroke: () -> Unit,
+    onStrokeSoundBegin: (Float, Float, Float) -> Unit,
+    onStrokeSoundMove: (Float, Float, Float) -> Unit,
+    onStrokeSoundEnd: () -> Unit,
+    onCancelDraft: () -> Unit,
+    onPanDelta: (Float, Float) -> Unit,
+    onPanFling: (Float, Float) -> Unit,
+    onCancelCameraMotion: () -> Unit,
+    onZoomGesture: (Float, Float, Float) -> Unit,
+    onZoomToWorldRect: (Float, Float, Float, Float, Float, Float) -> Unit
+) {
+    val camera by cameraState.collectAsStateWithLifecycle()
+    InfiniteWallCanvas(
+        strokes = strokes,
+        draftPoints = draftPoints,
+        draftSeed = draftSeed,
+        selectedTool = selectedTool,
+        selectedColorArgb = selectedColorArgb,
+        strokeWidth = strokeWidth,
+        strokeOpacity = strokeOpacity,
+        strokeBlendMode = strokeBlendMode,
+        spatialIndex = spatialIndex,
+        camera = camera,
+        interactionMode = interactionMode,
+        highlightedStrokeIds = highlightedStrokeIds,
+        selectedAreaWorldBounds = selectedAreaWorldBounds,
+        allowInspectInPan = allowInspectInPan,
+        richSurfaceGrain = richSurfaceGrain,
+        gridStyle = gridStyle,
+        activeStencil = activeStencil,
+        onUpdateStencil = onUpdateStencil,
+        onInspectTap = onInspectTap,
+        onSelectWorldRect = onSelectWorldRect,
+        onViewportSizeChanged = onViewportSizeChanged,
+        onBeginStroke = onBeginStroke,
+        onExtendStroke = onExtendStroke,
+        onFinishStroke = onFinishStroke,
+        onStrokeSoundBegin = onStrokeSoundBegin,
+        onStrokeSoundMove = onStrokeSoundMove,
+        onStrokeSoundEnd = onStrokeSoundEnd,
+        onCancelDraft = onCancelDraft,
+        onPanDelta = onPanDelta,
+        onPanFling = onPanFling,
+        onCancelCameraMotion = onCancelCameraMotion,
+        onZoomGesture = onZoomGesture,
+        onZoomToWorldRect = onZoomToWorldRect
+    )
+}
+
+@Composable
+private fun GuestCameraBoundWallMinimap(
+    cameraState: StateFlow<CameraState>,
+    visible: Boolean,
+    strokes: List<WallStroke>,
+    spatialIndex: SpatialStrokeIndex,
+    viewportSizePx: IntSize,
+    isWideScreen: Boolean,
+    onNavigateToWorld: (Float, Float) -> Unit,
+    onGlideToWorld: (Float, Float) -> Unit,
+    onJumpOrigin: () -> Unit,
+    onCenterArtwork: () -> Unit,
+    onRandomArtwork: () -> Unit,
+    onDismiss: () -> Unit,
+    freshInkPulses: List<FreshInkPulse>,
+    modifier: Modifier = Modifier
+) {
+    var observedCamera by remember { mutableStateOf(cameraState.value) }
+    LaunchedEffect(visible, cameraState) {
+        if (visible) {
+            cameraState.collect { observedCamera = it }
+        }
+    }
+    WallMinimap(
+        visible = visible,
+        strokes = strokes,
+        camera = observedCamera,
+        viewportSizePx = viewportSizePx,
+        isWideScreen = isWideScreen,
+        onNavigateToWorld = onNavigateToWorld,
+        onGlideToWorld = onGlideToWorld,
+        onJumpOrigin = onJumpOrigin,
+        onCenterArtwork = onCenterArtwork,
+        onRandomArtwork = onRandomArtwork,
+        onDismiss = onDismiss,
+        freshInkPulses = freshInkPulses,
+        spatialIndex = spatialIndex,
+        modifier = modifier
+    )
 }

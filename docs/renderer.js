@@ -1251,6 +1251,8 @@ export class WallTileCache {
     const tileZoom = tilePx / WALL_SECTOR_SIZE;
     const hasHighlights = Boolean(highlightedIds && highlightedIds.size > 0);
     const screenSectorSize = WALL_SECTOR_SIZE * zoom;
+    const frameStartMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+    let bakedThisFrame = 0;
 
     for (let sx = minSx; sx <= maxSx; sx++) {
       for (let sy = minSy; sy <= maxSy; sy++) {
@@ -1280,41 +1282,32 @@ export class WallTileCache {
         }
 
         if (!entry || entry.sig !== sig) {
-          if (!sectorStrokes) sectorStrokes = spatialIndex.querySector(sx, sy);
-          if (sectorStrokes.length === 0) {
-            entry = { sig, empty: true, direct: false, canvas: null };
-          } else {
-            const hasSpecialBlend = sectorStrokes.some((s) => s.blendMode && s.blendMode !== "normal");
-            if (hasSpecialBlend) {
-              entry = { sig, empty: false, direct: true, canvas: null };
-            } else {
-              const tileCanvas = entry?.canvas || document.createElement("canvas");
-              if (tileCanvas.width !== tilePx || tileCanvas.height !== tilePx) {
-                tileCanvas.width = tilePx;
-                tileCanvas.height = tilePx;
+          // 7ms frame bake budget (always bake at least 1 unseen tile per frame) to avoid pan hitches
+          const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+          if (bakedThisFrame >= 1 && nowMs - frameStartMs > 7.0) {
+            if (!sectorStrokes) sectorStrokes = spatialIndex.querySector(sx, sy);
+            if (sectorStrokes.length > 0) {
+              const screenX = halfW + (sx * WALL_SECTOR_SIZE - camera.centerX) * zoom;
+              const screenY = halfH + (sy * WALL_SECTOR_SIZE - camera.centerY) * zoom;
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(screenX, screenY, screenSectorSize + 0.5, screenSectorSize + 0.5);
+              ctx.clip();
+              for (const s of sectorStrokes) {
+                drawStrokeTactile(ctx, s, viewW, viewH, camera, 1.2, richGrain);
               }
-              const tctx = tileCanvas.getContext("2d");
-              if (tctx) {
-                tctx.setTransform(1, 0, 0, 1, 0, 0);
-                tctx.clearRect(0, 0, tilePx, tilePx);
-                const tileCam = {
-                  centerX: (sx + 0.5) * WALL_SECTOR_SIZE,
-                  centerY: (sy + 0.5) * WALL_SECTOR_SIZE,
-                  zoom: tileZoom
-                };
-                for (const s of sectorStrokes) {
-                  drawStrokeTactile(tctx, s, tilePx, tilePx, tileCam, 1.2, richGrain);
-                }
-              }
-              entry = { sig, empty: false, direct: false, canvas: tileCanvas };
+              ctx.restore();
             }
+            continue;
           }
+          entry = this._bakeSectorEntry(sx, sy, tilePx, tileZoom, richGrain, sig, entry, spatialIndex, sectorStrokes);
           if (this.tiles.has(key)) this.tiles.delete(key);
           this.tiles.set(key, entry);
           if (this.tiles.size > this.maxTiles) {
             const oldestKey = this.tiles.keys().next().value;
             if (oldestKey !== undefined) this.tiles.delete(oldestKey);
           }
+          if (!entry.empty && !entry.direct) bakedThisFrame += 1;
         } else {
           // LRU touch
           this.tiles.delete(key);
@@ -1342,6 +1335,214 @@ export class WallTileCache {
     }
     return true;
   }
+
+  _bakeSectorEntry(sx, sy, tilePx, tileZoom, richGrain, sig, existingEntry, spatialIndex, preQueriedStrokes = null) {
+    const sectorStrokes = preQueriedStrokes || spatialIndex.querySector(sx, sy);
+    if (sectorStrokes.length === 0) {
+      return { sig, empty: true, direct: false, canvas: null };
+    }
+    const hasSpecialBlend = sectorStrokes.some((s) => s.blendMode && s.blendMode !== "normal");
+    if (hasSpecialBlend) {
+      return { sig, empty: false, direct: true, canvas: null };
+    }
+    const tileCanvas = existingEntry?.canvas || document.createElement("canvas");
+    if (tileCanvas.width !== tilePx || tileCanvas.height !== tilePx) {
+      tileCanvas.width = tilePx;
+      tileCanvas.height = tilePx;
+    }
+    const tctx = tileCanvas.getContext("2d");
+    if (tctx) {
+      tctx.setTransform(1, 0, 0, 1, 0, 0);
+      tctx.clearRect(0, 0, tilePx, tilePx);
+      const tileCam = {
+        centerX: (sx + 0.5) * WALL_SECTOR_SIZE,
+        centerY: (sy + 0.5) * WALL_SECTOR_SIZE,
+        zoom: tileZoom
+      };
+      for (const s of sectorStrokes) {
+        drawStrokeTactile(tctx, s, tilePx, tilePx, tileCam, 1.2, richGrain);
+      }
+    }
+    return { sig, empty: false, direct: false, canvas: tileCanvas };
+  }
+
+  /**
+   * Pre-warms up to maxTilesToBake non-empty sectors in the 1-sector ring around the viewport
+   * during idle slices so panning into nearby murals hits cached bitmaps immediately.
+   */
+  prewarmNeighborSectors(spatialIndex, viewW, viewH, camera, dpr, richGrain, maxTilesToBake = 2) {
+    if (typeof document === "undefined" || !spatialIndex) return 0;
+    const total = spatialIndex.strokes ? spatialIndex.strokes.length : 0;
+    if (total < 48 || camera.zoom > 2.2 || camera.zoom < 0.12) return 0;
+    const halfW = viewW * 0.5;
+    const halfH = viewH * 0.5;
+    const zoom = camera.zoom;
+    const minSx = sectorCoord(camera.centerX - halfW / zoom);
+    const maxSx = sectorCoord(camera.centerX + halfW / zoom);
+    const minSy = sectorCoord(camera.centerY - halfH / zoom);
+    const maxSy = sectorCoord(camera.centerY + halfH / zoom);
+    const sectorCount = (maxSx - minSx + 1) * (maxSy - minSy + 1);
+    if (sectorCount <= 0 || sectorCount > 28) return 0;
+
+    const tilePx = this._quantizeTilePx(zoom, dpr);
+    const tileZoom = tilePx / WALL_SECTOR_SIZE;
+    let baked = 0;
+
+    for (let sx = minSx - 1; sx <= maxSx + 1; sx++) {
+      for (let sy = minSy - 1; sy <= maxSy + 1; sy++) {
+        if (sx >= minSx && sx <= maxSx && sy >= minSy && sy <= maxSy) continue;
+        const sig = spatialIndex.sectorSignature(sx, sy);
+        const key = `${sx}_${sy}_${tilePx}_${richGrain ? 1 : 0}`;
+        const existing = this.tiles.get(key);
+        if (existing && existing.sig === sig) continue;
+        const entry = this._bakeSectorEntry(sx, sy, tilePx, tileZoom, richGrain, sig, existing, spatialIndex, null);
+        if (this.tiles.has(key)) this.tiles.delete(key);
+        this.tiles.set(key, entry);
+        if (this.tiles.size > this.maxTiles) {
+          const oldestKey = this.tiles.keys().next().value;
+          if (oldestKey !== undefined) this.tiles.delete(oldestKey);
+        }
+        if (!entry.empty && !entry.direct) {
+          baked += 1;
+          if (baked >= maxTilesToBake) return baked;
+        }
+      }
+    }
+    return baked;
+  }
+}
+
+/**
+ * Stamps only a newly added world-point slice [startIndex..endIndex] for O(1) live spray sketching.
+ */
+export function drawDraftSpraySlice(ctx, points, startIndex, endIndex, style, w, h, camera, richSurfaceGrain = true) {
+  if (!points || points.length === 0 || startIndex < 0 || endIndex < startIndex || endIndex >= points.length) return;
+  const zoom = camera.zoom;
+  const halfW = w * 0.5;
+  const halfH = h * 0.5;
+  const sw = Math.max(1.2, (style.strokeWidth || 16) * zoom);
+  const opacity = Math.max(0.1, Math.min(1, Number(style.opacity ?? 0.72)));
+  const toolId = style.toolId || "spray_fine";
+  const cfg =
+    toolId === "spray_fine"
+      ? { coreAlpha: 0.24, haloSpread: 1.15, droplets: 11, spatter: 0.06 }
+      : toolId === "spray_mist"
+        ? { coreAlpha: 0.11, haloSpread: 1.65, droplets: 14, spatter: 0.02 }
+        : { coreAlpha: 0.26, haloSpread: 1.48, droplets: 16, spatter: 0.14 };
+
+  const pts = [];
+  for (let i = startIndex; i <= endIndex; i++) {
+    pts.push([
+      halfW + (points[i].x - camera.centerX) * zoom,
+      halfH + (points[i].y - camera.centerY) * zoom
+    ]);
+  }
+  if (pts.length === 1) {
+    pts.push([pts[0][0] + 1.2, pts[0][1] + 0.6]);
+  }
+  const rand = mulberry32(((Number(style.seed || 1) ^ Math.imul(startIndex + 1, 2654435761)) >>> 0) || 1);
+
+  ctx.save();
+  if (style.stencil) {
+    applyStencilClip(ctx, style.stencil, w, h, camera);
+  }
+  drawSprayAerosol(ctx, pts, toolId, style.colorArgb, sw, opacity, rand, zoom, richSurfaceGrain && zoom >= 0.32, cfg);
+  ctx.restore();
+}
+
+/**
+ * Renders C1-continuous quadratic midpoint segments for opaque non-spray strokes
+ * (gouache_paint, stone_scratch) onto an incremental offscreen draft layer.
+ */
+export function drawDraftOpaqueSegments(
+  ctx,
+  points,
+  fromVertex,
+  toVertex,
+  includeTipToEnd,
+  style,
+  w,
+  h,
+  camera,
+  richSurfaceGrain = true
+) {
+  const n = points ? points.length : 0;
+  if (n < 2) return;
+  const zoom = camera.zoom;
+  const halfW = w * 0.5;
+  const halfH = h * 0.5;
+  const sx = (i) => halfW + (points[i].x - camera.centerX) * zoom;
+  const sy = (i) => halfH + (points[i].y - camera.centerY) * zoom;
+
+  const traceSegments = (dx = 0, dy = 0) => {
+    let any = false;
+    ctx.beginPath();
+    if (fromVertex === 0 && toVertex >= 1) {
+      const x0 = sx(0) + dx;
+      const y0 = sy(0) + dy;
+      const x1 = sx(1) + dx;
+      const y1 = sy(1) + dy;
+      ctx.moveTo(x0, y0);
+      ctx.lineTo((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+      any = true;
+    }
+    const loopStart = Math.max(1, fromVertex);
+    const loopEnd = Math.min(toVertex, n - 2);
+    for (let i = loopStart; i <= loopEnd; i++) {
+      const px = sx(i - 1) + dx;
+      const py = sy(i - 1) + dy;
+      const cx = sx(i) + dx;
+      const cy = sy(i) + dy;
+      const nx = sx(i + 1) + dx;
+      const ny = sy(i + 1) + dy;
+      ctx.moveTo((px + cx) * 0.5, (py + cy) * 0.5);
+      ctx.quadraticCurveTo(cx, cy, (cx + nx) * 0.5, (cy + ny) * 0.5);
+      any = true;
+    }
+    if (includeTipToEnd) {
+      const px = sx(n - 2) + dx;
+      const py = sy(n - 2) + dy;
+      const lx = sx(n - 1) + dx;
+      const ly = sy(n - 1) + dy;
+      ctx.moveTo((px + lx) * 0.5, (py + ly) * 0.5);
+      ctx.lineTo(lx, ly);
+      any = true;
+    }
+    return any;
+  };
+
+  const sw = Math.max(1.2, (style.strokeWidth || 4) * zoom);
+  const opacity = Math.max(0.1, Math.min(1, Number(style.opacity ?? 0.92)));
+  const toolId = style.toolId || "gouache_paint";
+
+  ctx.save();
+  if (style.stencil) {
+    applyStencilClip(ctx, style.stencil, w, h, camera);
+  }
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  if (toolId === "stone_scratch" && richSurfaceGrain && zoom >= 0.32) {
+    const bevel = sw * 0.45;
+    if (traceSegments(bevel, bevel)) {
+      ctx.strokeStyle = `rgba(255, 252, 246, ${0.72 * opacity})`;
+      ctx.lineWidth = sw * 0.9;
+      ctx.stroke();
+    }
+  }
+  if (traceSegments(0, 0)) {
+    ctx.strokeStyle = argbToRgba(style.colorArgb, opacity);
+    ctx.lineWidth = sw;
+    ctx.stroke();
+  }
+  if (toolId === "gouache_paint" && richSurfaceGrain && zoom >= 0.32) {
+    const shift = -sw * 0.14;
+    if (traceSegments(shift, shift)) {
+      ctx.strokeStyle = `rgba(255, 252, 245, ${0.22 * opacity})`;
+      ctx.lineWidth = Math.max(0.9, sw * 0.34);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
 }
 
 export function computeStencilScreenHandles(stencil, w, h, camera) {

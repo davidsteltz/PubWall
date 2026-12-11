@@ -8,10 +8,13 @@ import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -76,6 +79,8 @@ object TactileStrokeRenderer {
     private const val SPRAY_STAMP_VARIANTS = 4
     private const val MAX_SPRAY_STAMP_KEYS = 36
     private const val MAX_WORLD_PATH_ENTRIES = 1500
+    private const val GRAIN_TILE_WORLD = 320f
+    private const val GRAIN_TILE_PX = 320
 
     private data class SprayStampKey(
         val tool: DrawingTool,
@@ -110,6 +115,7 @@ object TactileStrokeRenderer {
                 return size > MAX_SPRAY_STAMP_KEYS
             }
         }
+        val grainBrushCache = HashMap<StudioSurfaceTone, ShaderBrush>(4)
     }
 
     private val threadScratch = object : ThreadLocal<RenderScratch>() {
@@ -208,6 +214,49 @@ object TactileStrokeRenderer {
         }
         sc.sprayStampCache[key] = variants
         return variants
+    }
+
+    private fun getOrBuildGrainBrush(
+        tone: StudioSurfaceTone,
+        grainDark: Color,
+        grainLight: Color,
+        density: Density,
+        layoutDirection: LayoutDirection,
+        sc: RenderScratch
+    ): ShaderBrush {
+        sc.grainBrushCache[tone]?.let { return it }
+        val bmp = ImageBitmap(GRAIN_TILE_PX, GRAIN_TILE_PX)
+        val canvas = ComposeCanvas(bmp)
+        val subCell = GRAIN_TILE_PX / 2f
+        sc.stampDrawScope.draw(
+            density = density,
+            layoutDirection = layoutDirection,
+            canvas = canvas,
+            size = Size(GRAIN_TILE_PX.toFloat(), GRAIN_TILE_PX.toFloat())
+        ) {
+            for (tx in 0..1) {
+                for (ty in 0..1) {
+                    var h = (tx * 73856093L) xor (ty * 19349663L) xor 0x5A17L
+                    for (i in 0 until 5) {
+                        h = nextHash(h)
+                        val fx = ((h ushr 8) and 0xFFL) / 255f
+                        h = nextHash(h)
+                        val fy = ((h ushr 8) and 0xFFL) / 255f
+                        val px = (tx + fx) * subCell
+                        val py = (ty + fy) * subCell
+                        val radius = 0.85f + (i % 2) * 0.55f
+                        drawCircle(
+                            color = if (i % 3 == 0) grainLight else grainDark,
+                            radius = radius,
+                            center = Offset(px, py)
+                        )
+                    }
+                }
+            }
+        }
+        val brush = ShaderBrush(ImageShader(bmp, TileMode.Repeated, TileMode.Repeated))
+        sc.grainBrushCache[tone] = brush
+        return brush
     }
 
     private data class SurfacePalette(
@@ -437,38 +486,29 @@ object TactileStrokeRenderer {
             }
         }
 
-        // Tactile deterministic limestone/cotton paper grain specks anchored to world coordinates
-        val grainTile = 160f
+        // Tactile repeating limestone/cotton paper grain anchored to world coordinates via 1 GPU draw call
         if (richSurfaceGrain && zoom >= 0.35f) {
-            val gStartX = floor(worldLeft / grainTile).toInt()
-            val gEndX = floor(worldRight / grainTile).toInt()
-            val gStartY = floor(worldTop / grainTile).toInt()
-            val gEndY = floor(worldBottom / grainTile).toInt()
-            val maxTiles = 22
-            if ((gEndX - gStartX) <= maxTiles && (gEndY - gStartY) <= maxTiles) {
-                val grainDark = grainDarkBase
-                val grainLight = grainLightBase
-                for (tx in gStartX..gEndX) {
-                    for (ty in gStartY..gEndY) {
-                        var h = (tx * 73856093L) xor (ty * 19349663L) xor 0x5A17L
-                        for (i in 0 until 5) {
-                            h = nextHash(h)
-                            val fx = ((h ushr 8) and 0xFFL) / 255f
-                            h = nextHash(h)
-                            val fy = ((h ushr 8) and 0xFFL) / 255f
-                            val wx = (tx + fx) * grainTile
-                            val wy = (ty + fy) * grainTile
-                            val px = (wx - camera.centerX) * zoom + halfW
-                            val py = (wy - camera.centerY) * zoom + halfH
-                            val radius = (0.8f + (i % 2) * 0.55f) * zoom.coerceIn(0.6f, 1.8f)
-                            drawCircle(
-                                color = if (i % 3 == 0) grainLight else grainDark,
-                                radius = radius,
-                                center = Offset(px, py)
-                            )
-                        }
-                    }
-                }
+            val grainBrush = getOrBuildGrainBrush(
+                tone = surfaceTone,
+                grainDark = grainDarkBase,
+                grainLight = grainLightBase,
+                density = this,
+                layoutDirection = layoutDirection,
+                sc = sc
+            )
+            val modX = ((camera.centerX % GRAIN_TILE_WORLD) + GRAIN_TILE_WORLD) % GRAIN_TILE_WORLD
+            val modY = ((camera.centerY % GRAIN_TILE_WORLD) + GRAIN_TILE_WORLD) % GRAIN_TILE_WORLD
+            val localLeft = modX - halfW / zoom
+            val localTop = modY - halfH / zoom
+            withTransform({
+                translate(left = halfW - modX * zoom, top = halfH - modY * zoom)
+                scale(scaleX = zoom, scaleY = zoom, pivot = Offset.Zero)
+            }) {
+                drawRect(
+                    brush = grainBrush,
+                    topLeft = Offset(localLeft, localTop),
+                    size = Size(size.width / zoom, size.height / zoom)
+                )
             }
         }
 
@@ -842,6 +882,189 @@ object TactileStrokeRenderer {
                 richDetail = richSurfaceGrain,
                 scratch = sc
             )
+        }
+        if (stencil != null) {
+            val clip = buildStencilScreenPath(stencil, camera, halfW, halfH, sc.stencilPath)
+            clipPath(
+                path = clip,
+                clipOp = if (stencil.invert) ClipOp.Difference else ClipOp.Intersect
+            ) {
+                drawBody()
+            }
+        } else {
+            drawBody()
+        }
+    }
+
+    /**
+     * Stamps only a newly appended world-point slice [startIndex..endIndex] for incremental
+     * live spray sketching so long drags and hold-and-spray dwell stay O(1) per sample.
+     */
+    fun DrawScope.drawDraftSpraySlice(
+        worldPoints: List<StrokePoint>,
+        startIndex: Int,
+        endIndex: Int,
+        tool: DrawingTool,
+        colorArgb: Long,
+        worldWidth: Float,
+        opacity: Float,
+        seed: Long,
+        camera: CameraState,
+        richSurfaceGrain: Boolean = true,
+        stencil: StencilMask? = null
+    ) {
+        if (worldPoints.isEmpty() || startIndex < 0 || endIndex < startIndex || endIndex >= worldPoints.size) return
+        val halfW = size.width * 0.5f
+        val halfH = size.height * 0.5f
+        val zoom = camera.zoom
+        val sc = scratch()
+        val screenPts = sc.screenPts
+        screenPts.clear()
+        val count = endIndex - startIndex + 1
+        screenPts.ensureCapacity(count + 1)
+        for (i in startIndex..endIndex) {
+            val p = worldPoints[i]
+            screenPts.add(
+                Offset(
+                    (p.x - camera.centerX) * zoom + halfW,
+                    (p.y - camera.centerY) * zoom + halfH
+                )
+            )
+        }
+        if (screenPts.size == 1) {
+            val p = screenPts.first()
+            screenPts.add(Offset(p.x + 1.2f, p.y + 0.6f))
+        }
+        val sliceSeed = seed xor (startIndex.toLong() * 2654435761L)
+        val drawBody: DrawScope.() -> Unit = {
+            drawTactilePath(
+                points = screenPts,
+                tool = tool,
+                colorArgb = colorArgb,
+                color = AtelierPalette.colorFromArgb(colorArgb),
+                screenWidth = (worldWidth * zoom).coerceAtLeast(1.1f),
+                opacity = opacity.coerceIn(0.1f, 1f),
+                seed = sliceSeed,
+                zoom = zoom,
+                blendMode = StrokeBlendMode.NORMAL,
+                richDetail = richSurfaceGrain,
+                scratch = sc
+            )
+        }
+        if (stencil != null) {
+            val clip = buildStencilScreenPath(stencil, camera, halfW, halfH, sc.stencilPath)
+            clipPath(
+                path = clip,
+                clipOp = if (stencil.invert) ClipOp.Difference else ClipOp.Intersect
+            ) {
+                drawBody()
+            }
+        } else {
+            drawBody()
+        }
+    }
+
+    /**
+     * Draws finalized C1-continuous quadratic midpoint segments for opaque non-spray strokes
+     * from [fromVertex]..[toVertex] (exclusive of the live unfinalized tip) onto an incremental buffer.
+     */
+    fun DrawScope.drawDraftOpaqueSegments(
+        worldPoints: List<StrokePoint>,
+        fromVertex: Int,
+        toVertex: Int,
+        includeTipToEnd: Boolean,
+        tool: DrawingTool,
+        colorArgb: Long,
+        worldWidth: Float,
+        opacity: Float,
+        seed: Long,
+        camera: CameraState,
+        richSurfaceGrain: Boolean = true,
+        stencil: StencilMask? = null
+    ) {
+        val n = worldPoints.size
+        if (n < 2) return
+        val halfW = size.width * 0.5f
+        val halfH = size.height * 0.5f
+        val zoom = camera.zoom
+        val sc = scratch()
+        val path = sc.basePath
+        path.rewind()
+        var hasSegments = false
+
+        fun sx(i: Int): Float = (worldPoints[i].x - camera.centerX) * zoom + halfW
+        fun sy(i: Int): Float = (worldPoints[i].y - camera.centerY) * zoom + halfH
+
+        if (fromVertex == 0 && toVertex >= 1) {
+            val x0 = sx(0)
+            val y0 = sy(0)
+            val x1 = sx(1)
+            val y1 = sy(1)
+            path.moveTo(x0, y0)
+            path.lineTo((x0 + x1) * 0.5f, (y0 + y1) * 0.5f)
+            hasSegments = true
+        }
+        val loopStart = max(1, fromVertex)
+        val loopEnd = min(toVertex, n - 2)
+        for (i in loopStart..loopEnd) {
+            val px = sx(i - 1)
+            val py = sy(i - 1)
+            val cx = sx(i)
+            val cy = sy(i)
+            val nx = sx(i + 1)
+            val ny = sy(i + 1)
+            path.moveTo((px + cx) * 0.5f, (py + cy) * 0.5f)
+            path.quadraticTo(cx, cy, (cx + nx) * 0.5f, (cy + ny) * 0.5f)
+            hasSegments = true
+        }
+        if (includeTipToEnd) {
+            val prevX = sx(n - 2)
+            val prevY = sy(n - 2)
+            val lastX = sx(n - 1)
+            val lastY = sy(n - 1)
+            path.moveTo((prevX + lastX) * 0.5f, (prevY + lastY) * 0.5f)
+            path.lineTo(lastX, lastY)
+            hasSegments = true
+        }
+        if (!hasSegments) return
+
+        val screenWidth = (worldWidth * zoom).coerceAtLeast(1.1f)
+        val baseColor = AtelierPalette.colorFromArgb(colorArgb)
+        val alpha = opacity.coerceIn(0.1f, 1f)
+        val drawBody: DrawScope.() -> Unit = {
+            if (tool == DrawingTool.STONE_SCRATCH && richSurfaceGrain && zoom >= 0.32f) {
+                val bevelShift = (screenWidth * 0.45f).coerceAtLeast(0.8f)
+                withTransform({ translate(left = bevelShift, top = bevelShift) }) {
+                    drawPath(
+                        path = path,
+                        color = LimestonePaperLight.copy(alpha = 0.72f * alpha),
+                        style = Stroke(width = screenWidth * 0.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
+            }
+            drawPath(
+                path = path,
+                color = baseColor.copy(alpha = alpha),
+                style = Stroke(
+                    width = screenWidth,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+            )
+            if (tool == DrawingTool.GOUACHE_PAINT && richSurfaceGrain && zoom >= 0.32f) {
+                val ridgeShift = -screenWidth * 0.14f
+                withTransform({ translate(left = ridgeShift, top = ridgeShift) }) {
+                    drawPath(
+                        path = path,
+                        color = Color(0xFFFFFCF5).copy(alpha = 0.22f * alpha),
+                        style = Stroke(
+                            width = (screenWidth * 0.34f).coerceAtLeast(0.9f),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                }
+            }
         }
         if (stencil != null) {
             val clip = buildStencilScreenPath(stencil, camera, halfW, halfH, sc.stencilPath)

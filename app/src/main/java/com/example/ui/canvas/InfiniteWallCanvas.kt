@@ -39,8 +39,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import com.example.data.DrawingTool
 import com.example.data.SpatialStrokeIndex
 import com.example.data.StencilMask
@@ -52,6 +56,8 @@ import com.example.data.WALL_SECTOR_SIZE
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
 import com.example.ui.canvas.TactileStrokeRenderer.drawActiveStencilOverlay
+import com.example.ui.canvas.TactileStrokeRenderer.drawDraftOpaqueSegments
+import com.example.ui.canvas.TactileStrokeRenderer.drawDraftSpraySlice
 import com.example.ui.canvas.TactileStrokeRenderer.drawDraftStroke
 import com.example.ui.canvas.TactileStrokeRenderer.drawInfiniteWallSurface
 import com.example.ui.canvas.TactileStrokeRenderer.drawWallStroke
@@ -157,7 +163,9 @@ private class WallSectorTileCache(private val maxEntries: Int = 20) {
         tilePx: Int,
         richDetail: Boolean,
         camera: CameraState,
-        spatialIndex: SpatialStrokeIndex
+        spatialIndex: SpatialStrokeIndex,
+        frameStartNs: Long,
+        bakedThisFrame: IntArray
     ) {
         val halfW = scope.size.width * 0.5f
         val halfH = scope.size.height * 0.5f
@@ -175,38 +183,34 @@ private class WallSectorTileCache(private val maxEntries: Int = 20) {
         val key = SectorTileKey(cx = cx, cy = cy, tilePx = tilePx, richDetail = richDetail)
         var entry = cache[key]
         if (entry == null || entry.signature != sig) {
-            val sectorStrokes = spatialIndex.querySector(cx, cy)
-            if (sectorStrokes.isEmpty()) {
-                entry = SectorTileEntry(bitmap = null, signature = sig, isEmpty = true, hasSpecialBlend = false)
-                cache[key] = entry
-                return
-            }
-            val specialBlend = sectorStrokes.any { it.strokeBlendMode != StrokeBlendMode.NORMAL }
-            if (specialBlend) {
-                entry = SectorTileEntry(bitmap = null, signature = sig, isEmpty = false, hasSpecialBlend = true)
-                cache[key] = entry
-            } else {
-                val bmp = entry?.bitmap?.takeIf { it.width == tilePx && it.height == tilePx }
-                    ?: ImageBitmap(tilePx, tilePx)
-                val targetCanvas = ComposeCanvas(bmp)
-                val tileCamera = CameraState(
-                    centerX = worldLeft + WALL_SECTOR_SIZE * 0.5f,
-                    centerY = worldTop + WALL_SECTOR_SIZE * 0.5f,
-                    zoom = tilePx.toFloat() / WALL_SECTOR_SIZE
-                )
-                tileDrawScope.draw(
-                    density = scope,
-                    layoutDirection = scope.layoutDirection,
-                    canvas = targetCanvas,
-                    size = Size(tilePx.toFloat(), tilePx.toFloat())
-                ) {
-                    drawRect(color = Color.Transparent, blendMode = BlendMode.Clear)
-                    for (stroke in sectorStrokes) {
-                        drawWallStroke(stroke, tileCamera, richSurfaceGrain = richDetail)
+            // Frame-time budget: always bake at least 1 unseen tile per frame, then cap at 6ms
+            // so flinging into a crowded unseen mural stays smooth without dropping frames.
+            val overBudget = bakedThisFrame[0] >= 1 && (System.nanoTime() - frameStartNs) > 6_000_000L
+            if (overBudget) {
+                val sectorStrokes = spatialIndex.querySector(cx, cy)
+                if (sectorStrokes.isNotEmpty()) {
+                    scope.clipRect(left = sx0, top = sy0, right = sx1, bottom = sy1) {
+                        for (stroke in sectorStrokes) {
+                            drawWallStroke(stroke, camera, richSurfaceGrain = richDetail)
+                        }
                     }
                 }
-                entry = SectorTileEntry(bitmap = bmp, signature = sig, isEmpty = false, hasSpecialBlend = false)
-                cache[key] = entry
+                return
+            }
+            entry = bakeSectorTile(
+                cx = cx,
+                cy = cy,
+                tilePx = tilePx,
+                richDetail = richDetail,
+                sig = sig,
+                existing = entry,
+                spatialIndex = spatialIndex,
+                density = scope,
+                layoutDirection = scope.layoutDirection
+            )
+            cache[key] = entry
+            if (!entry.isEmpty && !entry.hasSpecialBlend) {
+                bakedThisFrame[0] += 1
             }
         }
 
@@ -240,6 +244,145 @@ private class WallSectorTileCache(private val maxEntries: Int = 20) {
                 filterQuality = FilterQuality.Low
             )
         }
+    }
+
+    /**
+     * Pre-bakes a single off-screen neighbor sector when idle. Returns true if work was done.
+     */
+    fun prewarmSectorIfNeeded(
+        cx: Int,
+        cy: Int,
+        tilePx: Int,
+        richDetail: Boolean,
+        spatialIndex: SpatialStrokeIndex,
+        density: Density,
+        layoutDirection: LayoutDirection
+    ): Boolean {
+        val sig = spatialIndex.sectorSignature(cx, cy)
+        val key = SectorTileKey(cx = cx, cy = cy, tilePx = tilePx, richDetail = richDetail)
+        val existing = cache[key]
+        if (existing != null && existing.signature == sig) return false
+        val baked = bakeSectorTile(
+            cx = cx,
+            cy = cy,
+            tilePx = tilePx,
+            richDetail = richDetail,
+            sig = sig,
+            existing = existing,
+            spatialIndex = spatialIndex,
+            density = density,
+            layoutDirection = layoutDirection
+        )
+        cache[key] = baked
+        return !baked.isEmpty && !baked.hasSpecialBlend
+    }
+
+    private fun bakeSectorTile(
+        cx: Int,
+        cy: Int,
+        tilePx: Int,
+        richDetail: Boolean,
+        sig: Long,
+        existing: SectorTileEntry?,
+        spatialIndex: SpatialStrokeIndex,
+        density: Density,
+        layoutDirection: LayoutDirection
+    ): SectorTileEntry {
+        val sectorStrokes = spatialIndex.querySector(cx, cy)
+        if (sectorStrokes.isEmpty()) {
+            return SectorTileEntry(bitmap = null, signature = sig, isEmpty = true, hasSpecialBlend = false)
+        }
+        if (sectorStrokes.any { it.strokeBlendMode != StrokeBlendMode.NORMAL }) {
+            return SectorTileEntry(bitmap = null, signature = sig, isEmpty = false, hasSpecialBlend = true)
+        }
+        val worldLeft = cx * WALL_SECTOR_SIZE
+        val worldTop = cy * WALL_SECTOR_SIZE
+        val bmp = existing?.bitmap?.takeIf { it.width == tilePx && it.height == tilePx }
+            ?: ImageBitmap(tilePx, tilePx)
+        val targetCanvas = ComposeCanvas(bmp)
+        val tileCamera = CameraState(
+            centerX = worldLeft + WALL_SECTOR_SIZE * 0.5f,
+            centerY = worldTop + WALL_SECTOR_SIZE * 0.5f,
+            zoom = tilePx.toFloat() / WALL_SECTOR_SIZE
+        )
+        tileDrawScope.draw(
+            density = density,
+            layoutDirection = layoutDirection,
+            canvas = targetCanvas,
+            size = Size(tilePx.toFloat(), tilePx.toFloat())
+        ) {
+            drawRect(color = Color.Transparent, blendMode = BlendMode.Clear)
+            for (stroke in sectorStrokes) {
+                drawWallStroke(stroke, tileCamera, richSurfaceGrain = richDetail)
+            }
+        }
+        return SectorTileEntry(bitmap = bmp, signature = sig, isEmpty = false, hasSpecialBlend = false)
+    }
+}
+
+/**
+ * Incremental offscreen draft buffer for live sketching. Stamps only newly added spray points
+ * or finalized opaque curve segments so marathon drags and hold-and-spray dwell stay O(1).
+ */
+private class IncrementalDraftBuffer {
+    var bitmap: ImageBitmap? = null
+    val drawScope = CanvasDrawScope()
+    var width: Int = 0
+    var height: Int = 0
+    var seed: Long = Long.MIN_VALUE
+    var tool: DrawingTool? = null
+    var colorArgb: Long = 0L
+    var strokeWidth: Float = -1f
+    var strokeOpacity: Float = -1f
+    var blendMode: StrokeBlendMode = StrokeBlendMode.NORMAL
+    var camX: Float = Float.NaN
+    var camY: Float = Float.NaN
+    var camZoom: Float = Float.NaN
+    var richGrain: Boolean = true
+    var stencil: StencilMask? = null
+    var bakedCount: Int = 0
+
+    fun reset() {
+        bakedCount = 0
+        seed = Long.MIN_VALUE
+    }
+
+    fun matchesContext(
+        w: Int,
+        h: Int,
+        draftSeed: Long,
+        selectedTool: DrawingTool,
+        selectedColorArgb: Long,
+        widthWorld: Float,
+        opacity: Float,
+        mode: StrokeBlendMode,
+        camera: CameraState,
+        grain: Boolean,
+        activeStencil: StencilMask?
+    ): Boolean = bitmap != null &&
+        width == w &&
+        height == h &&
+        seed == draftSeed &&
+        tool == selectedTool &&
+        colorArgb == selectedColorArgb &&
+        strokeWidth == widthWorld &&
+        strokeOpacity == opacity &&
+        blendMode == mode &&
+        camX == camera.centerX &&
+        camY == camera.centerY &&
+        camZoom == camera.zoom &&
+        richGrain == grain &&
+        stencil == activeStencil
+
+    fun ensureBitmap(w: Int, h: Int): ImageBitmap {
+        val current = bitmap
+        if (current != null && current.width == w && current.height == h) return current
+        val next = ImageBitmap(w, h)
+        bitmap = next
+        width = w
+        height = h
+        bakedCount = 0
+        return next
     }
 }
 
@@ -295,6 +438,9 @@ fun InfiniteWallCanvas(
     }
     val staticCache = remember { StaticWallSnapshotCache() }
     val sectorTileCache = remember { WallSectorTileCache(maxEntries = 20) }
+    val draftBuffer = remember { IncrementalDraftBuffer() }
+    val density = LocalDensity.current
+    val layoutDir = LocalLayoutDirection.current
     val scratchHaloPath = remember { Path() }
     val dashEffect10 = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f) }
     val dashEffect12 = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f) }
@@ -303,6 +449,42 @@ fun InfiniteWallCanvas(
     val needsOffscreenBlend = remember(strokes, strokeBlendMode, hasDraftPoints) {
         (hasDraftPoints && strokeBlendMode != StrokeBlendMode.NORMAL) ||
             strokes.any { it.strokeBlendMode != StrokeBlendMode.NORMAL }
+    }
+
+    // Idle 1-sector perimeter ring pre-warming after camera settles (1 tile per frame slice)
+    LaunchedEffect(camera, resolvedSpatialIndex, richSurfaceGrain, canvasSize, hasDraftPoints) {
+        if (hasDraftPoints || strokes.size < 48 || camera.zoom !in 0.14f..1.85f) return@LaunchedEffect
+        if (canvasSize.width <= 0 || canvasSize.height <= 0) return@LaunchedEffect
+        delay(190L)
+        val halfW = canvasSize.width * 0.5f
+        val halfH = canvasSize.height * 0.5f
+        val minCx = WallSectorMath.sectorCoord(camera.centerX - halfW / camera.zoom)
+        val maxCx = WallSectorMath.sectorCoord(camera.centerX + halfW / camera.zoom)
+        val minCy = WallSectorMath.sectorCoord(camera.centerY - halfH / camera.zoom)
+        val maxCy = WallSectorMath.sectorCoord(camera.centerY + halfH / camera.zoom)
+        val visibleCount = (maxCx - minCx + 1).coerceAtLeast(0) * (maxCy - minCy + 1).coerceAtLeast(0)
+        if (visibleCount !in 1..20) return@LaunchedEffect
+        val tilePx = sectorTileCache.quantizedTilePx(camera.zoom)
+        var baked = 0
+        for (cx in (minCx - 1)..(maxCx + 1)) {
+            for (cy in (minCy - 1)..(maxCy + 1)) {
+                if (cx in minCx..maxCx && cy in minCy..maxCy) continue
+                val didBake = sectorTileCache.prewarmSectorIfNeeded(
+                    cx = cx,
+                    cy = cy,
+                    tilePx = tilePx,
+                    richDetail = richSurfaceGrain,
+                    spatialIndex = resolvedSpatialIndex,
+                    density = density,
+                    layoutDirection = layoutDir
+                )
+                if (didBake) {
+                    baked += 1
+                    if (baked >= 4) return@LaunchedEffect
+                    delay(20L)
+                }
+            }
+        }
     }
 
     val latestCamera by rememberUpdatedState(camera)
@@ -687,6 +869,8 @@ fun InfiniteWallCanvas(
 
             if (canUseSectorTiles) {
                 val tilePx = sectorTileCache.quantizedTilePx(camera.zoom)
+                val frameStartNs = System.nanoTime()
+                val bakedThisFrame = intArrayOf(0)
                 for (cx in minCx..maxCx) {
                     for (cy in minCy..maxCy) {
                         sectorTileCache.drawSector(
@@ -696,7 +880,9 @@ fun InfiniteWallCanvas(
                             tilePx = tilePx,
                             richDetail = richSurfaceGrain,
                             camera = camera,
-                            spatialIndex = resolvedSpatialIndex
+                            spatialIndex = resolvedSpatialIndex,
+                            frameStartNs = frameStartNs,
+                            bakedThisFrame = bakedThisFrame
                         )
                     }
                 }
@@ -801,20 +987,170 @@ fun InfiniteWallCanvas(
             drawStaticScene()
         }
 
-        // 4. Zero-latency active in-progress stroke (clipped to active stencil if placed)
-        if (draftPoints.isNotEmpty()) {
-            drawDraftStroke(
-                worldPoints = draftPoints,
-                tool = selectedTool,
-                colorArgb = selectedColorArgb,
-                worldWidth = strokeWidth,
-                opacity = strokeOpacity,
-                seed = draftSeed,
-                camera = camera,
-                blendMode = strokeBlendMode,
-                richSurfaceGrain = richSurfaceGrain,
-                stencil = activeStencil
-            )
+        // 4. Zero-latency active in-progress stroke with O(1) incremental buffer for Spray & opaque strokes
+        val draftCount = draftPoints.size
+        if (draftCount > 0) {
+            val useIncrementalSpray = selectedTool.isSprayTool &&
+                bmpW > 0 && bmpH > 0 && bmpW <= 4096 && bmpH <= 4096
+            val useIncrementalOpaque = !selectedTool.isSprayTool &&
+                (selectedTool == DrawingTool.GOUACHE_PAINT || selectedTool == DrawingTool.STONE_SCRATCH) &&
+                strokeOpacity >= 0.88f &&
+                strokeBlendMode == StrokeBlendMode.NORMAL &&
+                draftCount >= 3 &&
+                bmpW > 0 && bmpH > 0 && bmpW <= 4096 && bmpH <= 4096
+
+            if (useIncrementalSpray) {
+                val contextValid = draftBuffer.matchesContext(
+                    w = bmpW,
+                    h = bmpH,
+                    draftSeed = draftSeed,
+                    selectedTool = selectedTool,
+                    selectedColorArgb = selectedColorArgb,
+                    widthWorld = strokeWidth,
+                    opacity = strokeOpacity,
+                    mode = strokeBlendMode,
+                    camera = camera,
+                    grain = richSurfaceGrain,
+                    activeStencil = activeStencil
+                ) && draftCount >= draftBuffer.bakedCount
+
+                val bmp = draftBuffer.ensureBitmap(bmpW, bmpH)
+                val targetCanvas = ComposeCanvas(bmp)
+                val clearFirst = !contextValid || draftBuffer.bakedCount == 0
+                val startIdx = if (clearFirst) 0 else (draftBuffer.bakedCount - 1).coerceAtLeast(0)
+                if (clearFirst || draftCount > draftBuffer.bakedCount) {
+                    draftBuffer.drawScope.draw(
+                        density = this,
+                        layoutDirection = layoutDirection,
+                        canvas = targetCanvas,
+                        size = Size(bmpW.toFloat(), bmpH.toFloat())
+                    ) {
+                        if (clearFirst) {
+                            drawRect(color = Color.Transparent, blendMode = BlendMode.Clear)
+                        }
+                        drawDraftSpraySlice(
+                            worldPoints = draftPoints,
+                            startIndex = startIdx,
+                            endIndex = draftCount - 1,
+                            tool = selectedTool,
+                            colorArgb = selectedColorArgb,
+                            worldWidth = strokeWidth,
+                            opacity = strokeOpacity,
+                            seed = draftSeed,
+                            camera = camera,
+                            richSurfaceGrain = richSurfaceGrain,
+                            stencil = activeStencil
+                        )
+                    }
+                    draftBuffer.width = bmpW
+                    draftBuffer.height = bmpH
+                    draftBuffer.seed = draftSeed
+                    draftBuffer.tool = selectedTool
+                    draftBuffer.colorArgb = selectedColorArgb
+                    draftBuffer.strokeWidth = strokeWidth
+                    draftBuffer.strokeOpacity = strokeOpacity
+                    draftBuffer.blendMode = strokeBlendMode
+                    draftBuffer.camX = camera.centerX
+                    draftBuffer.camY = camera.centerY
+                    draftBuffer.camZoom = camera.zoom
+                    draftBuffer.richGrain = richSurfaceGrain
+                    draftBuffer.stencil = activeStencil
+                    draftBuffer.bakedCount = draftCount
+                }
+                drawImage(image = bmp, blendMode = strokeBlendMode.composeBlendMode)
+            } else if (useIncrementalOpaque) {
+                val contextValid = draftBuffer.matchesContext(
+                    w = bmpW,
+                    h = bmpH,
+                    draftSeed = draftSeed,
+                    selectedTool = selectedTool,
+                    selectedColorArgb = selectedColorArgb,
+                    widthWorld = strokeWidth,
+                    opacity = strokeOpacity,
+                    mode = strokeBlendMode,
+                    camera = camera,
+                    grain = richSurfaceGrain,
+                    activeStencil = activeStencil
+                ) && draftCount >= draftBuffer.bakedCount
+
+                val bmp = draftBuffer.ensureBitmap(bmpW, bmpH)
+                val targetCanvas = ComposeCanvas(bmp)
+                val clearFirst = !contextValid || draftBuffer.bakedCount == 0
+                val fromVertex = if (clearFirst) 0 else draftBuffer.bakedCount
+                val toVertex = draftCount - 2
+                if (clearFirst || toVertex >= fromVertex) {
+                    draftBuffer.drawScope.draw(
+                        density = this,
+                        layoutDirection = layoutDirection,
+                        canvas = targetCanvas,
+                        size = Size(bmpW.toFloat(), bmpH.toFloat())
+                    ) {
+                        if (clearFirst) {
+                            drawRect(color = Color.Transparent, blendMode = BlendMode.Clear)
+                        }
+                        drawDraftOpaqueSegments(
+                            worldPoints = draftPoints,
+                            fromVertex = fromVertex,
+                            toVertex = toVertex,
+                            includeTipToEnd = false,
+                            tool = selectedTool,
+                            colorArgb = selectedColorArgb,
+                            worldWidth = strokeWidth,
+                            opacity = strokeOpacity,
+                            seed = draftSeed,
+                            camera = camera,
+                            richSurfaceGrain = richSurfaceGrain,
+                            stencil = activeStencil
+                        )
+                    }
+                    draftBuffer.width = bmpW
+                    draftBuffer.height = bmpH
+                    draftBuffer.seed = draftSeed
+                    draftBuffer.tool = selectedTool
+                    draftBuffer.colorArgb = selectedColorArgb
+                    draftBuffer.strokeWidth = strokeWidth
+                    draftBuffer.strokeOpacity = strokeOpacity
+                    draftBuffer.blendMode = strokeBlendMode
+                    draftBuffer.camX = camera.centerX
+                    draftBuffer.camY = camera.centerY
+                    draftBuffer.camZoom = camera.zoom
+                    draftBuffer.richGrain = richSurfaceGrain
+                    draftBuffer.stencil = activeStencil
+                    draftBuffer.bakedCount = (toVertex + 1).coerceAtLeast(1)
+                }
+                drawImage(image = bmp)
+                // Draw only the live 1-segment tip from the last midpoint to the current pointer
+                drawDraftOpaqueSegments(
+                    worldPoints = draftPoints,
+                    fromVertex = draftCount,
+                    toVertex = draftCount - 2,
+                    includeTipToEnd = true,
+                    tool = selectedTool,
+                    colorArgb = selectedColorArgb,
+                    worldWidth = strokeWidth,
+                    opacity = strokeOpacity,
+                    seed = draftSeed,
+                    camera = camera,
+                    richSurfaceGrain = richSurfaceGrain,
+                    stencil = activeStencil
+                )
+            } else {
+                draftBuffer.reset()
+                drawDraftStroke(
+                    worldPoints = draftPoints,
+                    tool = selectedTool,
+                    colorArgb = selectedColorArgb,
+                    worldWidth = strokeWidth,
+                    opacity = strokeOpacity,
+                    seed = draftSeed,
+                    camera = camera,
+                    blendMode = strokeBlendMode,
+                    richSurfaceGrain = richSurfaceGrain,
+                    stencil = activeStencil
+                )
+            }
+        } else {
+            draftBuffer.reset()
         }
 
         // 4b. Translucent hold-and-spray stencil sheet + direct-manipulation handles

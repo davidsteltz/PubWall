@@ -61,7 +61,14 @@ const jsFiles = [
 let syntaxOk = true;
 for (const file of jsFiles) {
   try {
-    execFileSync(process.execPath, ["--check", file], { stdio: "pipe" });
+    if (file.endsWith(".mjs")) {
+      execFileSync(process.execPath, ["--check", file], { stdio: "pipe" });
+    } else {
+      execFileSync(process.execPath, ["--input-type=module", "--check"], {
+        input: fs.readFileSync(file, "utf8"),
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+    }
   } catch (err) {
     syntaxOk = false;
     fail(`JS syntax error in ${path.relative(ROOT, file)}`, err.stderr?.toString().trim() || err.message);
@@ -191,6 +198,20 @@ if (!fs.existsSync(rulesPath)) {
     fail("firestore.rules brace mismatch", `{=${opens} vs }=${closes}`);
   } else {
     pass(`firestore.rules structurally balanced (${opens} blocks)`);
+  }
+}
+
+// 8. App name parity (strings.xml vs metadata.json)
+const stringsXmlPath = path.join(ROOT, "app", "src", "main", "res", "values", "strings.xml");
+const metadataPath = path.join(ROOT, "metadata.json");
+if (fs.existsSync(stringsXmlPath) && fs.existsSync(metadataPath)) {
+  const stringsXml = fs.readFileSync(stringsXmlPath, "utf8");
+  const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
+  const xmlAppName = stringsXml.match(/<string\s+name="app_name">([^<]+)<\/string>/)?.[1];
+  if (!xmlAppName || xmlAppName !== metadata.name) {
+    fail("App name mismatch", `strings.xml="${xmlAppName}" vs metadata.json="${metadata.name}"`);
+  } else {
+    pass(`Android app_name & metadata.json in sync ("${xmlAppName}")`);
   }
 }
 

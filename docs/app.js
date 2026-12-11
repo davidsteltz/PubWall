@@ -22,6 +22,8 @@ import {
   computeStencilScreenHandles,
   drawActiveStencilOverlay,
   drawArtistThumbnail,
+  drawDraftOpaqueSegments,
+  drawDraftSpraySlice,
   drawHighlightHalo,
   drawInfiniteWallSurface,
   drawMinimap,
@@ -41,7 +43,7 @@ import {
   studioSurfaceToneById,
   toolById,
   toolProgress
-} from "./renderer.js?v=44";
+} from "./renderer.js?v=45";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -1176,7 +1178,10 @@ function showNotice(msg) {
 
 // --- DOM References ---
 const canvas = document.getElementById("wall-canvas");
-const ctx = canvas.getContext("2d");
+const ctx =
+  canvas.getContext("2d", { alpha: false, desynchronized: true }) ||
+  canvas.getContext("2d", { alpha: false }) ||
+  canvas.getContext("2d");
 const elHudTop = document.querySelector(".hud-top");
 const elHudRight = document.querySelector(".hud-right");
 const elHudBottom = document.querySelector(".hud-bottom");
@@ -1532,7 +1537,7 @@ let viewDpr = window.devicePixelRatio || 1;
 // Offscreen static wall cache: renders surface + grid + committed strokes + halos once,
 // so sketching a live draft stroke or moving a stencil/marquee only blits 1 bitmap per frame.
 const staticWallCanvas = document.createElement("canvas");
-const staticWallCtx = staticWallCanvas.getContext("2d");
+const staticWallCtx = staticWallCanvas.getContext("2d", { alpha: false }) || staticWallCanvas.getContext("2d");
 let staticWallCache = {
   valid: false,
   dpr: 0,
@@ -1550,10 +1555,82 @@ let staticWallCache = {
   highlightSig: ""
 };
 
+// Incremental offscreen draft buffer: stamps only newly added spray or opaque stroke segments
+// so long uninterrupted strokes and hold-and-spray dwell stay O(1) per pointer sample.
+const draftBufferCanvas = document.createElement("canvas");
+const draftBufferCtx = draftBufferCanvas.getContext("2d");
+let draftBufferState = {
+  dpr: 0,
+  w: 0,
+  h: 0,
+  seed: -1,
+  toolId: "",
+  colorArgb: 0,
+  strokeWidth: -1,
+  opacity: -1,
+  blendMode: "normal",
+  cx: NaN,
+  cy: NaN,
+  zoom: NaN,
+  richGrain: true,
+  stencilSig: "",
+  bakedCount: 0
+};
+
+function resetDraftBuffer() {
+  draftBufferState.bakedCount = 0;
+  draftBufferState.seed = -1;
+}
+
 let renderRafId = null;
 let pendingRenderHud = false;
 let pendingRenderMinimap = false;
 let lastMinimapRenderSig = "";
+let idlePrewarmHandle = null;
+let idlePrewarmUsingRic = false;
+
+function cancelIdleTilePrewarm() {
+  if (idlePrewarmHandle === null) return;
+  if (idlePrewarmUsingRic && typeof cancelIdleCallback === "function") {
+    cancelIdleCallback(idlePrewarmHandle);
+  } else {
+    clearTimeout(idlePrewarmHandle);
+  }
+  idlePrewarmHandle = null;
+  idlePrewarmUsingRic = false;
+}
+
+function scheduleIdleTilePrewarm() {
+  cancelIdleTilePrewarm();
+  if (state.draftPoints.length > 0 || state.selectionBox || state.zoomBox) return;
+  const run = () => {
+    idlePrewarmHandle = null;
+    idlePrewarmUsingRic = false;
+    if (state.draftPoints.length > 0 || state.selectionBox || state.zoomBox) return;
+    const strokes = activeStrokes();
+    if (strokes.length < 48) return;
+    const spatialIndex = getSpatialIndex(strokes);
+    const baked = wallTileCache.prewarmNeighborSectors(
+      spatialIndex,
+      viewW,
+      viewH,
+      state.camera,
+      viewDpr,
+      perfSettings().richSurfaceGrain,
+      2
+    );
+    if (baked > 0) {
+      scheduleIdleTilePrewarm();
+    }
+  };
+  if (typeof requestIdleCallback === "function") {
+    idlePrewarmUsingRic = true;
+    idlePrewarmHandle = requestIdleCallback(run, { timeout: 220 });
+  } else {
+    idlePrewarmUsingRic = false;
+    idlePrewarmHandle = setTimeout(run, 110);
+  }
+}
 
 function invalidateStaticWallCache() {
   staticWallCache.valid = false;
@@ -1585,9 +1662,13 @@ function resizeCanvas() {
   canvas.height = pxH;
   staticWallCanvas.width = pxW;
   staticWallCanvas.height = pxH;
+  draftBufferCanvas.width = pxW;
+  draftBufferCanvas.height = pxH;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (staticWallCtx) staticWallCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (draftBufferCtx) draftBufferCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   invalidateStaticWallCache();
+  resetDraftBuffer();
   lastMinimapRenderSig = "";
   renderCanvas();
 }
@@ -1736,32 +1817,175 @@ function renderCanvas(options = null) {
     }
   }
 
-  if (state.draftPoints.length > 0) {
-    const xs = state.draftPoints.map((p) => p.x);
-    const ys = state.draftPoints.map((p) => p.y);
-    drawStrokeTactile(
-      ctx,
-      {
-        toolId: state.selectedTool.id,
-        colorArgb: state.selectedColor,
-        strokeWidth: state.strokeWidth,
-        opacity: state.strokeOpacity,
-        blendMode: state.selectedBlendMode,
-        stencil: state.wallGazer ? null : state.activeStencil,
-        seed: state.draftSeed,
-        pointsX: xs,
-        pointsY: ys,
-        minX: Math.min(...xs),
-        maxX: Math.max(...xs),
-        minY: Math.min(...ys),
-        maxY: Math.max(...ys)
-      },
-      viewW,
-      viewH,
-      state.camera,
-      1.2,
-      richGrain
-    );
+  const draftCount = state.draftPoints.length;
+  if (draftCount > 0) {
+    const toolId = state.selectedTool.id;
+    const isSprayDraft = toolId === "spray_fine" || toolId === "spray_mist" || toolId === "spray_fat";
+    const isOpaqueIncremental =
+      !isSprayDraft &&
+      (toolId === "gouache_paint" || toolId === "stone_scratch") &&
+      state.strokeOpacity >= 0.88 &&
+      state.selectedBlendMode === "normal" &&
+      draftCount >= 3;
+    const activeSt = state.wallGazer ? null : state.activeStencil;
+    const stencilSig = activeSt
+      ? `${activeSt.shape}:${activeSt.cx.toFixed(1)},${activeSt.cy.toFixed(1)},${activeSt.size.toFixed(1)},${activeSt.rotation.toFixed(1)},${activeSt.invert ? 1 : 0}`
+      : "";
+    const canUseDraftBuffer = Boolean(draftBufferCtx) && draftBufferCanvas.width > 0 && draftBufferCanvas.height > 0;
+
+    const draftCtxMatches =
+      canUseDraftBuffer &&
+      draftBufferState.dpr === viewDpr &&
+      draftBufferState.w === viewW &&
+      draftBufferState.h === viewH &&
+      draftBufferState.seed === state.draftSeed &&
+      draftBufferState.toolId === toolId &&
+      draftBufferState.colorArgb === state.selectedColor &&
+      draftBufferState.strokeWidth === state.strokeWidth &&
+      draftBufferState.opacity === state.strokeOpacity &&
+      draftBufferState.blendMode === state.selectedBlendMode &&
+      draftBufferState.cx === state.camera.centerX &&
+      draftBufferState.cy === state.camera.centerY &&
+      draftBufferState.zoom === state.camera.zoom &&
+      draftBufferState.richGrain === richGrain &&
+      draftBufferState.stencilSig === stencilSig &&
+      draftCount >= draftBufferState.bakedCount;
+
+    const draftStyle = {
+      toolId,
+      colorArgb: state.selectedColor,
+      strokeWidth: state.strokeWidth,
+      opacity: state.strokeOpacity,
+      blendMode: state.selectedBlendMode,
+      stencil: activeSt,
+      seed: state.draftSeed
+    };
+
+    if (canUseDraftBuffer && isSprayDraft) {
+      const clearFirst = !draftCtxMatches || draftBufferState.bakedCount === 0;
+      const startIdx = clearFirst ? 0 : Math.max(0, draftBufferState.bakedCount - 1);
+      if (clearFirst || draftCount > draftBufferState.bakedCount) {
+        draftBufferCtx.setTransform(viewDpr, 0, 0, viewDpr, 0, 0);
+        if (clearFirst) {
+          draftBufferCtx.clearRect(0, 0, viewW, viewH);
+        }
+        drawDraftSpraySlice(
+          draftBufferCtx,
+          state.draftPoints,
+          startIdx,
+          draftCount - 1,
+          draftStyle,
+          viewW,
+          viewH,
+          state.camera,
+          richGrain
+        );
+        draftBufferState = {
+          dpr: viewDpr,
+          w: viewW,
+          h: viewH,
+          seed: state.draftSeed,
+          toolId,
+          colorArgb: state.selectedColor,
+          strokeWidth: state.strokeWidth,
+          opacity: state.strokeOpacity,
+          blendMode: state.selectedBlendMode,
+          cx: state.camera.centerX,
+          cy: state.camera.centerY,
+          zoom: state.camera.zoom,
+          richGrain,
+          stencilSig,
+          bakedCount: draftCount
+        };
+      }
+      ctx.save();
+      if (state.selectedBlendMode && state.selectedBlendMode !== "normal") {
+        ctx.globalCompositeOperation = state.selectedBlendMode;
+      }
+      ctx.drawImage(draftBufferCanvas, 0, 0, viewW, viewH);
+      ctx.restore();
+    } else if (canUseDraftBuffer && isOpaqueIncremental) {
+      const clearFirst = !draftCtxMatches || draftBufferState.bakedCount === 0;
+      const fromVertex = clearFirst ? 0 : draftBufferState.bakedCount;
+      const toVertex = draftCount - 2;
+      if (clearFirst || toVertex >= fromVertex) {
+        draftBufferCtx.setTransform(viewDpr, 0, 0, viewDpr, 0, 0);
+        if (clearFirst) {
+          draftBufferCtx.clearRect(0, 0, viewW, viewH);
+        }
+        drawDraftOpaqueSegments(
+          draftBufferCtx,
+          state.draftPoints,
+          fromVertex,
+          toVertex,
+          false,
+          draftStyle,
+          viewW,
+          viewH,
+          state.camera,
+          richGrain
+        );
+        draftBufferState = {
+          dpr: viewDpr,
+          w: viewW,
+          h: viewH,
+          seed: state.draftSeed,
+          toolId,
+          colorArgb: state.selectedColor,
+          strokeWidth: state.strokeWidth,
+          opacity: state.strokeOpacity,
+          blendMode: state.selectedBlendMode,
+          cx: state.camera.centerX,
+          cy: state.camera.centerY,
+          zoom: state.camera.zoom,
+          richGrain,
+          stencilSig,
+          bakedCount: Math.max(1, toVertex + 1)
+        };
+      }
+      ctx.drawImage(draftBufferCanvas, 0, 0, viewW, viewH);
+      drawDraftOpaqueSegments(
+        ctx,
+        state.draftPoints,
+        draftCount,
+        draftCount - 2,
+        true,
+        draftStyle,
+        viewW,
+        viewH,
+        state.camera,
+        richGrain
+      );
+    } else {
+      resetDraftBuffer();
+      const xs = state.draftPoints.map((p) => p.x);
+      const ys = state.draftPoints.map((p) => p.y);
+      drawStrokeTactile(
+        ctx,
+        {
+          toolId,
+          colorArgb: state.selectedColor,
+          strokeWidth: state.strokeWidth,
+          opacity: state.strokeOpacity,
+          blendMode: state.selectedBlendMode,
+          stencil: activeSt,
+          seed: state.draftSeed,
+          pointsX: xs,
+          pointsY: ys,
+          minX: Math.min(...xs),
+          maxX: Math.max(...xs),
+          minY: Math.min(...ys),
+          maxY: Math.max(...ys)
+        },
+        viewW,
+        viewH,
+        state.camera,
+        1.2,
+        richGrain
+      );
+    }
+  } else if (draftBufferState.bakedCount !== 0) {
+    resetDraftBuffer();
   }
 
   if (!state.wallGazer && state.activeStencil) {
@@ -1880,6 +2104,10 @@ function renderCanvas(options = null) {
       state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, pulses, bounds, interaction, miniSpatial);
       updateMinimapZoomBadge();
     }
+  }
+
+  if (draftCount === 0 && strokes.length >= 48) {
+    scheduleIdleTilePrewarm();
   }
 }
 
