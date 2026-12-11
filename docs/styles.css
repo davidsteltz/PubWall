@@ -2633,14 +2633,45 @@ textarea:focus-visible,
 }
 
 /* Private Studios Editorial Sheet */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.ps-top-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.ps-space-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ps-close-btn {
+  flex-shrink: 0;
+  margin-top: 6px;
+}
+
 .ps-editorial-card {
   background: linear-gradient(150deg, #FBF8F2 0%, #EFE8DC 100%);
   border: 1px solid rgba(201, 142, 52, 0.42);
   border-radius: 20px;
-  padding: 18px 18px 16px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .ps-eyebrow {

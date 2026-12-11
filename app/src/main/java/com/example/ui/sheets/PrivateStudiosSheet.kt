@@ -189,72 +189,7 @@ fun PrivateStudiosSheet(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Editorial Hero Card
-                item {
-                    Surface(
-                        color = LimestoneCanvas,
-                        shape = RoundedCornerShape(22.dp),
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.private_studios_eyebrow),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    letterSpacing = 1.8.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = TerracottaPrimary
-                            )
-                            Text(
-                                text = stringResource(R.string.private_studios_headline),
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontFamily = FontFamily.Serif,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = EspressoInk
-                            )
-                            Text(
-                                text = stringResource(R.string.private_studios_body),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = EspressoInk.copy(alpha = 0.84f)
-                            )
-                            Text(
-                                text = stringResource(R.string.private_studios_subline),
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = EspressoInk
-                            )
-                            HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.85f))
-                            Text(
-                                text = stringResource(R.string.private_studios_footer),
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Serif,
-                                    fontStyle = FontStyle.Italic
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = stringResource(R.string.private_studios_sustainability_note),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = OnSageContainer
-                            )
-                        }
-                    }
-                }
-
-                // Active Spaces List
-                item {
-                    Text(
-                        text = "Your Wall Spaces",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = EspressoInk
-                    )
-                }
-
-                // Public Wall Row
+                // Active Wall Switcher (Public Wall + Private Studios) at top
                 item {
                     val isPublicActive = uiState.activeSpace is ActiveWallSpace.PublicWall
                     Surface(
@@ -298,7 +233,7 @@ fun PrivateStudiosSheet(
                                     color = EspressoInk
                                 )
                                 Text(
-                                    text = "Shared infinite limestone canvas · ${uiState.maxStrokesPerHour} strokes/hr",
+                                    text = "Shared limestone wall · ${uiState.maxStrokesPerHour}/hr pace",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -407,6 +342,48 @@ fun PrivateStudiosSheet(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
+                        }
+                    }
+                }
+
+                // Private Studios Description Card
+                item {
+                    Surface(
+                        color = LimestoneCanvas,
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.private_studios_eyebrow),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    letterSpacing = 1.8.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = TerracottaPrimary
+                            )
+                            Text(
+                                text = stringResource(R.string.private_studios_headline),
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = EspressoInk
+                            )
+                            Text(
+                                text = stringResource(R.string.private_studios_body),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = EspressoInk.copy(alpha = 0.84f)
+                            )
+                            Text(
+                                text = stringResource(R.string.private_studios_sustainability_note),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OnSageContainer
+                            )
                         }
                     }
                 }

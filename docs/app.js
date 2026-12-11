@@ -6578,76 +6578,71 @@ function renderModal(options = {}) {
       const canCreate = canCreateNewStudio();
       inner = `
         <div class="sheet-handle"></div>
-        <div class="sheet-header">
-          <div>
-            <h2 class="sheet-title" id="modal-sheet-title">Wall Spaces</h2>
-            <p class="sheet-subtitle">Move seamlessly between the shared Public Wall and your Private Studios.</p>
+        <h2 class="sr-only" id="modal-sheet-title">Wall Spaces</h2>
+
+        <div class="ps-top-row">
+          <div class="ps-space-list">
+            <div class="ps-space-card ${state.activeSpace === "public" ? "active" : ""}">
+              <button type="button" class="ps-space-main" id="btn-enter-public-wall" aria-current="${state.activeSpace === "public" ? "true" : "false"}">
+                <div class="ps-space-left">
+                  <span class="ps-tone-chip" style="background:#F4F1EA;" aria-hidden="true"></span>
+                  <div class="ps-space-meta">
+                    <div class="ps-space-title-row">
+                      <span class="ps-space-title">Public Wall</span>
+                      ${state.activeSpace === "public" ? `<span class="badge sage">ACTIVE</span>` : ""}
+                    </div>
+                    <div class="ps-space-sub">Shared limestone wall · 30/hr pace</div>
+                  </div>
+                </div>
+                <span style="font-size:12px;font-weight:700;color:var(--terracotta);">${state.activeSpace === "public" ? "HERE" : "ENTER →"}</span>
+              </button>
+            </div>
+
+            ${state.myStudios.map((st) => {
+              const isActive = state.activeSpace === st.id;
+              const toneMeta = studioSurfaceToneById(st.surfaceTone);
+              const role = myStudioRole(st);
+              const inGrace = isStudioGrace(st);
+              const own = isStudioOwner(st);
+              return `
+                <div class="ps-space-card ${isActive ? "active" : ""}">
+                  <button type="button" class="ps-space-main" data-ps-enter="${escapeHtml(st.id)}" aria-current="${isActive ? "true" : "false"}">
+                    <div class="ps-space-left">
+                      <span class="ps-tone-chip" style="background:${toneMeta.bgHex};" aria-hidden="true"></span>
+                      <div class="ps-space-meta">
+                        <div class="ps-space-title-row">
+                          <span class="ps-space-title">${escapeHtml(st.name)}</span>
+                          ${isActive ? `<span class="badge sage">ACTIVE</span>` : ""}
+                          ${inGrace ? `<span class="badge ochre">GRACE · ${formatGraceDaysRemaining(st)}d</span>` : ""}
+                          ${!own ? `<span class="badge ochre">${role === "visitor" ? "VISITOR" : "COLLAB"}</span>` : ""}
+                        </div>
+                        <div class="ps-space-sub">${escapeHtml(toneMeta.displayName)} · ${st.memberIds.length} member${st.memberIds.length === 1 ? "" : "s"} · ∞ Ink</div>
+                      </div>
+                    </div>
+                  </button>
+                  <div class="ps-space-actions">
+                    ${own
+                      ? `<button type="button" class="quota-step-btn" data-ps-manage="${escapeHtml(st.id)}" aria-label="Manage ${escapeHtml(st.name)}">Manage</button>`
+                      : `<button type="button" class="quiet-action-link danger" data-ps-leave="${escapeHtml(st.id)}" aria-label="Leave ${escapeHtml(st.name)}">Leave</button>`}
+                  </div>
+                </div>
+              `;
+            }).join("")}
           </div>
-          <button type="button" class="minimap-close" id="btn-close-modal" aria-label="Close Wall Spaces">✕</button>
+          <button type="button" class="minimap-close ps-close-btn" id="btn-close-modal" aria-label="Close Wall Spaces">✕</button>
         </div>
 
         <div class="ps-editorial-card">
-          <span class="ps-eyebrow">PUBWALL · PRIVATE STUDIOS</span>
+          <span class="ps-eyebrow">PRIVATE STUDIOS</span>
           <h3 class="ps-headline">A little space of your own.</h3>
-          <p class="ps-copy">Every artist deserves a studio. Somewhere to experiment, make mistakes, discover new ideas, and create without an audience.</p>
-          <p class="ps-tagline">Your art. Your space. Wherever you are.</p>
-          <span class="ps-sustain-note">Private studio leases help keep the public wall free for everyone.</span>
-          <p class="ps-footer-quote">The public wall is for everyone. The studio is for you.</p>
-        </div>
-
-        <div style="display:flex;flex-direction:column;gap:8px;">
-          <div class="ps-space-card ${state.activeSpace === "public" ? "active" : ""}">
-            <button type="button" class="ps-space-main" id="btn-enter-public-wall" aria-current="${state.activeSpace === "public" ? "true" : "false"}">
-              <div class="ps-space-left">
-                <span class="ps-tone-chip" style="background:#F4F1EA;" aria-hidden="true"></span>
-                <div class="ps-space-meta">
-                  <div class="ps-space-title-row">
-                    <span class="ps-space-title">Public Wall</span>
-                    ${state.activeSpace === "public" ? `<span class="badge sage">ACTIVE</span>` : ""}
-                  </div>
-                  <div class="ps-space-sub">Shared infinite limestone canvas · 30/hr pace</div>
-                </div>
-              </div>
-              <span style="font-size:12px;font-weight:700;color:var(--terracotta);">${state.activeSpace === "public" ? "HERE" : "ENTER →"}</span>
-            </button>
-          </div>
-
-          ${state.myStudios.map((st) => {
-            const isActive = state.activeSpace === st.id;
-            const toneMeta = studioSurfaceToneById(st.surfaceTone);
-            const role = myStudioRole(st);
-            const inGrace = isStudioGrace(st);
-            const own = isStudioOwner(st);
-            return `
-              <div class="ps-space-card ${isActive ? "active" : ""}">
-                <button type="button" class="ps-space-main" data-ps-enter="${escapeHtml(st.id)}" aria-current="${isActive ? "true" : "false"}">
-                  <div class="ps-space-left">
-                    <span class="ps-tone-chip" style="background:${toneMeta.bgHex};" aria-hidden="true"></span>
-                    <div class="ps-space-meta">
-                      <div class="ps-space-title-row">
-                        <span class="ps-space-title">${escapeHtml(st.name)}</span>
-                        ${isActive ? `<span class="badge sage">ACTIVE</span>` : ""}
-                        ${inGrace ? `<span class="badge ochre">GRACE · ${formatGraceDaysRemaining(st)}d</span>` : ""}
-                        ${!own ? `<span class="badge ochre">${role === "visitor" ? "VISITOR" : "COLLAB"}</span>` : ""}
-                      </div>
-                      <div class="ps-space-sub">${escapeHtml(toneMeta.displayName)} · ${st.memberIds.length} member${st.memberIds.length === 1 ? "" : "s"} · ∞ Ink</div>
-                    </div>
-                  </div>
-                </button>
-                <div class="ps-space-actions">
-                  ${own
-                    ? `<button type="button" class="quota-step-btn" data-ps-manage="${escapeHtml(st.id)}" aria-label="Manage ${escapeHtml(st.name)}">Manage</button>`
-                    : `<button type="button" class="quiet-action-link danger" data-ps-leave="${escapeHtml(st.id)}" aria-label="Leave ${escapeHtml(st.name)}">Leave</button>`}
-                </div>
-              </div>
-            `;
-          }).join("")}
+          <p class="ps-copy">An invite-only infinite canvas with every tool unlocked and unlimited ink.</p>
+          <span class="ps-sustain-note">Studio leases help keep the public wall free for everyone.</span>
         </div>
 
         ${!state.user ? `
           <div class="ps-lease-card">
             <h3>Sign In for Private Studios</h3>
-            <p>Sign in with Google to open your Private Studios, join an invited studio by code, and sync across Android and Web.</p>
+            <p>Open your own studio or join one with an invite code.</p>
             <button type="button" class="btn light full" id="btn-ps-signin">Sign in with Google</button>
           </div>
         ` : canCreate ? `
@@ -6656,7 +6651,7 @@ function renderModal(options = {}) {
               <span class="medium-name">Create a Private Studio</span>
               <span class="badge sage">${isAdminUser() ? "ADMIN ACCESS" : `${remSlots} of ${slots} slot${slots === 1 ? "" : "s"} open`}</span>
             </div>
-            <p class="sheet-subtitle" style="margin:0;">Every studio gets its own infinite wall, all brushes &amp; spray cans unlocked, unlimited ink, and secret invite codes.</p>
+            <p class="sheet-subtitle" style="margin:0;">Infinite private canvas · all tools unlocked · invite-only.</p>
             <input class="text-input" id="ps-create-name" maxlength="40" value="${escapeHtml(state.studioCreateName || "")}" placeholder="e.g. Late Night Sketchbook" aria-label="New studio name" />
             <div class="ps-tone-grid" role="radiogroup" aria-label="Canvas surface tone">
               ${STUDIO_SURFACE_TONES.map((tone) => {
@@ -6676,15 +6671,15 @@ function renderModal(options = {}) {
           </div>
         ` : `
           <div class="ps-lease-card">
-            <h3>${ownedCount > 0 ? `All ${slots} Studio Lease Slot${slots === 1 ? "" : "s"} In Use` : "Early-Access Private Studio Leases"}</h3>
-            <p>Each lease gives you one private infinite wall with all 9 tools, stencils, and Master Pigments unlocked, unlimited ink, invite codes for friends, and a 90-day read-only grace period if you ever pause.</p>
+            <h3>${ownedCount > 0 ? `All ${slots} Studio Slot${slots === 1 ? "" : "s"} In Use` : "Private Studio Leases"}</h3>
+            <p>One private infinite wall with every tool unlocked, unlimited ink, and 90-day grace protection.</p>
             <a class="btn light full" href="mailto:${encodeURIComponent(PUBLIC_CONTACT_EMAIL)}?subject=PubWall%20Private%20Studio">Request a Private Studio Lease</a>
           </div>
         `}
 
         ${state.user ? `
           <div class="ps-section-card">
-            <div class="medium-name">Join a Studio by Invite Code</div>
+            <div class="medium-name">Join with Invite Code</div>
             <div class="handle-row">
               <input class="text-input" id="ps-join-code" maxlength="16" value="${escapeHtml(state.studioJoinCode || "")}" placeholder="8-CHAR CODE" aria-label="Studio invite code" style="text-transform:uppercase;letter-spacing:0.12em;font-weight:700;" />
               <button type="button" class="btn primary" id="btn-ps-join" ${state.studioBusy ? "disabled" : ""}>${state.studioBusy ? "Joining…" : "Join"}</button>
