@@ -134,7 +134,7 @@ class StudioSoundEngine {
     private val foleyLock = Object()
     private val activeFoley = ArrayList<FoleyBurst>(8)
 
-    private var audioThread: Thread? = null
+    @Volatile private var audioThread: Thread? = null
 
     fun setEnabled(isEnabled: Boolean) {
         val changed = enabled != isEnabled
@@ -304,13 +304,17 @@ class StudioSoundEngine {
     }
 
     fun release() {
-        released = true
-        enabled = false
-        strokeActive = false
-        targetGain = 0f
+        val threadToStop: Thread?
+        synchronized(this) {
+            released = true
+            enabled = false
+            strokeActive = false
+            targetGain = 0f
+            threadToStop = audioThread
+            audioThread = null
+        }
         wakeWorkerIfNeeded(force = true)
-        audioThread?.interrupt()
-        audioThread = null
+        threadToStop?.interrupt()
     }
 
     private fun makeFoley(
@@ -441,6 +445,19 @@ class StudioSoundEngine {
                             track.play()
                             trackPlaying = true
                         } catch (_: Exception) {
+                            try {
+                                track.release()
+                            } catch (_: Exception) {
+                            }
+                            track = null
+                            trackPlaying = false
+                            workerAwake = false
+                            synchronized(wakeLock) {
+                                try {
+                                    wakeLock.wait(500L)
+                                } catch (_: InterruptedException) {
+                                }
+                            }
                             continue
                         }
                     }

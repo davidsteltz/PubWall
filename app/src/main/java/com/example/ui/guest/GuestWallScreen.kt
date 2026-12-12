@@ -418,6 +418,7 @@ fun GuestWallScreen(
     val latestFloatingNibsOn by rememberUpdatedState(floatingNibsOn)
     var serverQuotaExceeded by remember { mutableStateOf(false) }
     var serverQuotaDismissed by remember { mutableStateOf(false) }
+    var guestCacheSaveJob by remember { mutableStateOf<Job?>(null) }
 
     fun applyGuestDeltaBatch(batch: WallStrokeDeltaBatch, emitPulses: Boolean) {
         if (serverQuotaExceeded && (batch.addedOrModified.isNotEmpty() || batch.isBootstrap)) {
@@ -469,7 +470,9 @@ fun GuestWallScreen(
             val gen = wallSeedGeneratedAt
             val seedCount = wallSeedStrokeCount
             val chk = wallSeedCheckedAtMs
-            scope.launch {
+            guestCacheSaveJob?.cancel()
+            guestCacheSaveJob = scope.launch {
+                delay(1_200L)
                 strokeCacheStore.saveCache(
                     seedGeneratedAt = gen,
                     seedCheckedAtMs = chk,
@@ -1081,11 +1084,6 @@ fun GuestWallScreen(
                             guestMode = GuestWallMode.WALL_GAZER
                             interactionMode = InteractionMode.PAN
                         }
-                        true
-                    } else false
-                    Key.Slash -> if (event.type == KeyEventType.KeyDown && event.isShiftPressed && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
-                        showPigmentDrawer = false
-                        showShortcutsSheet = true
                         true
                     } else false
                     Key.Slash -> if (event.type == KeyEventType.KeyDown && event.isShiftPressed && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {

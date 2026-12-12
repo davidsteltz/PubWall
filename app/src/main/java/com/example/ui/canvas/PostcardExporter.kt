@@ -117,7 +117,7 @@ object PostcardExporter {
             }
             context.startActivity(chooser)
             true
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
@@ -146,6 +146,7 @@ object PostcardExporter {
         val artH = cardH - pad - footerH
 
         val bitmap = Bitmap.createBitmap(cardW, cardH, Bitmap.Config.ARGB_8888)
+        try {
         val canvas = Canvas(bitmap)
 
         // Archival double-bevel museum mat
@@ -427,5 +428,11 @@ object PostcardExporter {
         canvas.drawText(rightBottom, cardW - outerPad - rightBottomW, baselineY + 18f, rightBottomPaint)
 
         return bitmap
+        } catch (t: Throwable) {
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+            throw t
+        }
     }
 }

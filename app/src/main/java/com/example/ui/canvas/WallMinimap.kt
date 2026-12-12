@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -258,13 +259,25 @@ private class MinimapStrokeLayerCache {
         vis.minY >= minY &&
         vis.maxY <= maxY
 
-    fun ensureBitmap(w: Int, h: Int): ImageBitmap {
+    fun ensureBitmap(w: Int, h: Int): ImageBitmap? {
         val current = bitmap
         if (current != null && current.width == w && current.height == h) return current
-        val next = ImageBitmap(w, h)
-        bitmap = next
+        bitmap = null
         valid = false
-        return next
+        return try {
+            ImageBitmap(w, h).also { bitmap = it }
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+    }
+
+    fun clear() {
+        bitmap = null
+        valid = false
+        strokesRef = null
+        strokeCount = -1
+        firstId = null
+        lastId = null
     }
 }
 
@@ -378,6 +391,9 @@ fun WallMinimap(
         var miniCanvasSize by remember { mutableStateOf(IntSize.Zero) }
 
         val minimapStrokeCache = remember { MinimapStrokeLayerCache() }
+        DisposableEffect(minimapStrokeCache) {
+            onDispose { minimapStrokeCache.clear() }
+        }
         val minimapDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(4f, 4f), 0f) }
 
         val liveFitBounds = remember(strokes, camera, viewportSizePx) {
@@ -909,78 +925,80 @@ fun WallMinimap(
                             val cMinY = vis.centerY - padHalfH
                             val cMaxY = vis.centerY + padHalfH
                             val bmp = minimapStrokeCache.ensureBitmap(cacheW, cacheH)
-                            val targetCanvas = ComposeCanvas(bmp)
-                            val scaleX = cacheW.toFloat() / (cMaxX - cMinX).coerceAtLeast(1f)
-                            val scaleY = cacheH.toFloat() / (cMaxY - cMinY).coerceAtLeast(1f)
-                            val strokeScale = min(scaleX, scaleY)
-                            val candidates = spatialIndex?.queryVisible(cMinX, cMinY, cMaxX, cMaxY) ?: strokes
-                            val cachePath = minimapStrokeCache.scratchPath
+                            if (bmp != null) {
+                                val targetCanvas = ComposeCanvas(bmp)
+                                val scaleX = cacheW.toFloat() / (cMaxX - cMinX).coerceAtLeast(1f)
+                                val scaleY = cacheH.toFloat() / (cMaxY - cMinY).coerceAtLeast(1f)
+                                val strokeScale = min(scaleX, scaleY)
+                                val candidates = spatialIndex?.queryVisible(cMinX, cMinY, cMaxX, cMaxY) ?: strokes
+                                val cachePath = minimapStrokeCache.scratchPath
 
-                            minimapStrokeCache.drawScope.draw(
-                                density = this,
-                                layoutDirection = layoutDirection,
-                                canvas = targetCanvas,
-                                size = Size(cacheW.toFloat(), cacheH.toFloat())
-                            ) {
-                                drawRect(color = Color.Transparent, blendMode = BlendMode.Clear)
-                                for (stroke in candidates) {
-                                    val count = min(stroke.pointsX.size, stroke.pointsY.size)
-                                    if (count < 2) continue
-                                    if (
-                                        stroke.maxX.toFloat() < cMinX ||
-                                        stroke.minX.toFloat() > cMaxX ||
-                                        stroke.maxY.toFloat() < cMinY ||
-                                        stroke.minY.toFloat() > cMaxY
-                                    ) continue
+                                minimapStrokeCache.drawScope.draw(
+                                    density = this,
+                                    layoutDirection = layoutDirection,
+                                    canvas = targetCanvas,
+                                    size = Size(cacheW.toFloat(), cacheH.toFloat())
+                                ) {
+                                    drawRect(color = Color.Transparent, blendMode = BlendMode.Clear)
+                                    for (stroke in candidates) {
+                                        val count = min(stroke.pointsX.size, stroke.pointsY.size)
+                                        if (count < 2) continue
+                                        if (
+                                            stroke.maxX.toFloat() < cMinX ||
+                                            stroke.minX.toFloat() > cMaxX ||
+                                            stroke.maxY.toFloat() < cMinY ||
+                                            stroke.minY.toFloat() > cMaxY
+                                        ) continue
 
-                                    val color = AtelierPalette.colorFromArgb(stroke.colorArgb)
-                                        .copy(alpha = 0.85f)
-                                    val step = max(1, count / 18)
-                                    cachePath.rewind()
-                                    cachePath.moveTo(
-                                        (stroke.pointsX[0].toFloat() - cMinX) * scaleX,
-                                        (stroke.pointsY[0].toFloat() - cMinY) * scaleY
-                                    )
-                                    var idx = step
-                                    while (idx < count) {
+                                        val color = AtelierPalette.colorFromArgb(stroke.colorArgb)
+                                            .copy(alpha = 0.85f)
+                                        val step = max(1, count / 18)
+                                        cachePath.rewind()
+                                        cachePath.moveTo(
+                                            (stroke.pointsX[0].toFloat() - cMinX) * scaleX,
+                                            (stroke.pointsY[0].toFloat() - cMinY) * scaleY
+                                        )
+                                        var idx = step
+                                        while (idx < count) {
+                                            cachePath.lineTo(
+                                                (stroke.pointsX[idx].toFloat() - cMinX) * scaleX,
+                                                (stroke.pointsY[idx].toFloat() - cMinY) * scaleY
+                                            )
+                                            idx += step
+                                        }
                                         cachePath.lineTo(
-                                            (stroke.pointsX[idx].toFloat() - cMinX) * scaleX,
-                                            (stroke.pointsY[idx].toFloat() - cMinY) * scaleY
+                                            (stroke.pointsX[count - 1].toFloat() - cMinX) * scaleX,
+                                            (stroke.pointsY[count - 1].toFloat() - cMinY) * scaleY
                                         )
-                                        idx += step
-                                    }
-                                    cachePath.lineTo(
-                                        (stroke.pointsX[count - 1].toFloat() - cMinX) * scaleX,
-                                        (stroke.pointsY[count - 1].toFloat() - cMinY) * scaleY
-                                    )
 
-                                    val miniWidth = max(
-                                        1.2f,
-                                        stroke.strokeWidth.toFloat() * strokeScale
-                                    ).coerceAtMost(5.0f)
-                                    drawPath(
-                                        path = cachePath,
-                                        color = color,
-                                        style = Stroke(
-                                            width = miniWidth,
-                                            cap = StrokeCap.Round,
-                                            join = StrokeJoin.Round
+                                        val miniWidth = max(
+                                            1.2f,
+                                            stroke.strokeWidth.toFloat() * strokeScale
+                                        ).coerceAtMost(5.0f)
+                                        drawPath(
+                                            path = cachePath,
+                                            color = color,
+                                            style = Stroke(
+                                                width = miniWidth,
+                                                cap = StrokeCap.Round,
+                                                join = StrokeJoin.Round
+                                            )
                                         )
-                                    )
+                                    }
                                 }
+                                minimapStrokeCache.strokesRef = strokes
+                                minimapStrokeCache.strokeCount = strokes.size
+                                minimapStrokeCache.firstId = strokes.firstOrNull()?.id
+                                minimapStrokeCache.lastId = strokes.lastOrNull()?.id
+                                minimapStrokeCache.scale = currentScale
+                                minimapStrokeCache.minX = cMinX
+                                minimapStrokeCache.minY = cMinY
+                                minimapStrokeCache.maxX = cMaxX
+                                minimapStrokeCache.maxY = cMaxY
+                                minimapStrokeCache.valid = true
                             }
-                            minimapStrokeCache.strokesRef = strokes
-                            minimapStrokeCache.strokeCount = strokes.size
-                            minimapStrokeCache.firstId = strokes.firstOrNull()?.id
-                            minimapStrokeCache.lastId = strokes.lastOrNull()?.id
-                            minimapStrokeCache.scale = currentScale
-                            minimapStrokeCache.minX = cMinX
-                            minimapStrokeCache.minY = cMinY
-                            minimapStrokeCache.maxX = cMaxX
-                            minimapStrokeCache.maxY = cMaxY
-                            minimapStrokeCache.valid = true
                         }
-                        minimapStrokeCache.bitmap?.let { cachedBmp ->
+                        minimapStrokeCache.bitmap?.takeIf { minimapStrokeCache.valid }?.let { cachedBmp ->
                             val topLeft = b.worldToMini(
                                 minimapStrokeCache.minX,
                                 minimapStrokeCache.minY,

@@ -68,10 +68,12 @@ import com.example.ui.theme.LimestonePaperLight
 import com.example.ui.theme.OchreGold
 import com.example.ui.theme.PubWallIcons
 import com.example.ui.theme.TerracottaPrimary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -658,10 +660,35 @@ private suspend fun fetchThumbnailBitmap(url: String): ImageBitmap? =
                 readTimeout = 10_000
             }
             if (connection.responseCode !in 200..299) return@withContext null
-            connection.inputStream.use { stream ->
-                BitmapFactory.decodeStream(stream)?.asImageBitmap()
+            val bytes = connection.inputStream.use { stream ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                val maxBytes = 12 * 1024 * 1024
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > maxBytes) return@withContext null
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
             }
-        } catch (_: Exception) {
+            if (bytes.isEmpty()) return@withContext null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            var sampleSize = 1
+            while (maxDim / sampleSize > 1024) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)?.asImageBitmap()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             null
         } finally {
             connection?.disconnect()

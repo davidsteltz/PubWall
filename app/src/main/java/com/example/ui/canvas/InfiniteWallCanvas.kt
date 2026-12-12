@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -117,13 +118,31 @@ private class StaticWallSnapshotCache {
         surfaceTone == tone &&
         highlightIds == highlights
 
-    fun ensureBitmap(w: Int, h: Int): ImageBitmap {
+    fun ensureBitmap(w: Int, h: Int): ImageBitmap? {
         val current = bitmap
         if (current != null && current.width == w && current.height == h) return current
-        val next = ImageBitmap(w, h)
-        bitmap = next
+        bitmap = null
         valid = false
-        return next
+        return try {
+            ImageBitmap(w, h).also { bitmap = it }
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+    }
+
+    fun invalidate() {
+        valid = false
+        strokesRef = null
+        highlightIds = emptySet()
+    }
+
+    fun clear() {
+        bitmap = null
+        valid = false
+        width = 0
+        height = 0
+        strokesRef = null
+        highlightIds = emptySet()
     }
 }
 
@@ -146,12 +165,41 @@ private class SectorTileEntry(
  * offscreen ImageBitmap once per sector signature so panning/flinging dense murals blits 4-9
  * cached GPU textures per frame instead of re-tesselating hundreds of tactile brush strokes.
  */
-private class WallSectorTileCache(private val maxEntries: Int = 20) {
+private class WallSectorTileCache(
+    private val maxEntries: Int = 20,
+    private val maxBytes: Long = 20L * 1024L * 1024L
+) {
     private val tileDrawScope = CanvasDrawScope()
-    private val cache = object : LinkedHashMap<SectorTileKey, SectorTileEntry>(maxEntries + 2, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SectorTileKey, SectorTileEntry>?): Boolean {
-            return size > maxEntries
+    private var totalBytes: Long = 0L
+    private val cache = LinkedHashMap<SectorTileKey, SectorTileEntry>(maxEntries + 2, 0.75f, true)
+
+    private fun entryBytes(entry: SectorTileEntry?): Long {
+        val bmp = entry?.bitmap ?: return 0L
+        return bmp.width.toLong() * bmp.height.toLong() * 4L
+    }
+
+    private fun putEntry(key: SectorTileKey, entry: SectorTileEntry) {
+        val prev = cache.put(key, entry)
+        if (prev != null) {
+            totalBytes = (totalBytes - entryBytes(prev)).coerceAtLeast(0L)
         }
+        totalBytes += entryBytes(entry)
+        val iter = cache.entries.iterator()
+        while (iter.hasNext() && (cache.size > maxEntries || totalBytes > maxBytes)) {
+            val eldest = iter.next()
+            if (eldest.key == key && cache.size == 1) break
+            totalBytes = (totalBytes - entryBytes(eldest.value)).coerceAtLeast(0L)
+            eldest.value.bitmap = null
+            iter.remove()
+        }
+    }
+
+    fun clear() {
+        for (entry in cache.values) {
+            entry.bitmap = null
+        }
+        cache.clear()
+        totalBytes = 0L
     }
 
     fun quantizedTilePx(zoom: Float): Int {
@@ -215,7 +263,7 @@ private class WallSectorTileCache(private val maxEntries: Int = 20) {
                 density = scope,
                 layoutDirection = scope.layoutDirection
             )
-            cache[key] = entry
+            putEntry(key, entry)
             if (!entry.isEmpty && !entry.hasSpecialBlend) {
                 bakedThisFrame[0] += 1
             }
@@ -280,7 +328,7 @@ private class WallSectorTileCache(private val maxEntries: Int = 20) {
             density = density,
             layoutDirection = layoutDirection
         )
-        cache[key] = baked
+        putEntry(key, baked)
         return !baked.isEmpty && !baked.hasSpecialBlend
     }
 
@@ -305,7 +353,12 @@ private class WallSectorTileCache(private val maxEntries: Int = 20) {
         val worldLeft = cx * WALL_SECTOR_SIZE
         val worldTop = cy * WALL_SECTOR_SIZE
         val bmp = existing?.bitmap?.takeIf { it.width == tilePx && it.height == tilePx }
-            ?: ImageBitmap(tilePx, tilePx)
+            ?: try {
+                ImageBitmap(tilePx, tilePx)
+            } catch (_: OutOfMemoryError) {
+                clear()
+                return SectorTileEntry(bitmap = null, signature = sig, isEmpty = false, hasSpecialBlend = false)
+            }
         val targetCanvas = ComposeCanvas(bmp)
         val tileCamera = CameraState(
             centerX = worldLeft + WALL_SECTOR_SIZE * 0.5f,
@@ -381,15 +434,31 @@ private class IncrementalDraftBuffer {
         richGrain == grain &&
         stencil == activeStencil
 
-    fun ensureBitmap(w: Int, h: Int): ImageBitmap {
+    fun ensureBitmap(w: Int, h: Int): ImageBitmap? {
         val current = bitmap
         if (current != null && current.width == w && current.height == h) return current
-        val next = ImageBitmap(w, h)
-        bitmap = next
-        width = w
-        height = h
+        bitmap = null
         bakedCount = 0
-        return next
+        return try {
+            ImageBitmap(w, h).also {
+                bitmap = it
+                width = w
+                height = h
+            }
+        } catch (_: OutOfMemoryError) {
+            width = 0
+            height = 0
+            null
+        }
+    }
+
+    fun clear() {
+        bitmap = null
+        width = 0
+        height = 0
+        bakedCount = 0
+        seed = Long.MIN_VALUE
+        stencil = null
     }
 }
 
@@ -451,6 +520,13 @@ fun InfiniteWallCanvas(
     val staticCache = remember { StaticWallSnapshotCache() }
     val sectorTileCache = remember { WallSectorTileCache(maxEntries = 20) }
     val draftBuffer = remember { IncrementalDraftBuffer() }
+    DisposableEffect(staticCache, sectorTileCache, draftBuffer) {
+        onDispose {
+            staticCache.clear()
+            sectorTileCache.clear()
+            draftBuffer.clear()
+        }
+    }
     val density = LocalDensity.current
     val layoutDir = LocalLayoutDirection.current
     val scratchHaloPath = remember { Path() }
@@ -510,7 +586,13 @@ fun InfiniteWallCanvas(
     val latestOnUpdateStencil by rememberUpdatedState(onUpdateStencil)
     val latestActiveGuide by rememberUpdatedState(activeGuide)
     val latestOnUpdateGuide by rememberUpdatedState(onUpdateGuide)
+    val latestOnBeginStroke by rememberUpdatedState(onBeginStroke)
     val latestOnExtendStroke by rememberUpdatedState(onExtendStroke)
+    val latestOnFinishStroke by rememberUpdatedState(onFinishStroke)
+    val latestOnCancelDraft by rememberUpdatedState(onCancelDraft)
+    val latestOnPanDelta by rememberUpdatedState(onPanDelta)
+    val latestOnZoomGesture by rememberUpdatedState(onZoomGesture)
+    val latestOnZoomToWorldRect by rememberUpdatedState(onZoomToWorldRect)
     val latestOnStrokeSoundBegin by rememberUpdatedState(onStrokeSoundBegin)
     val latestOnStrokeSoundMove by rememberUpdatedState(onStrokeSoundMove)
     val latestOnStrokeSoundEnd by rememberUpdatedState(onStrokeSoundEnd)
@@ -579,7 +661,7 @@ fun InfiniteWallCanvas(
                                 val factor = if (scrollY < 0f) 1.15f else 0.87f
                                 val focalX = change.position.x - latestSize.width * 0.5f
                                 val focalY = change.position.y - latestSize.height * 0.5f
-                                onZoomGesture(factor, focalX, focalY)
+                                latestOnZoomGesture(factor, focalX, focalY)
                                 change.consume()
                             }
                         }
@@ -669,7 +751,7 @@ fun InfiniteWallCanvas(
                                 } else null
                                 activeGuideSnapSession = snapSession
                                 val worldStart = snapSession?.startPoint ?: rawStart
-                                onBeginStroke(worldStart)
+                                latestOnBeginStroke(worldStart)
                                 latestOnStrokeSoundBegin?.invoke(
                                     firstDown.position.x,
                                     firstDown.position.y,
@@ -709,7 +791,7 @@ fun InfiniteWallCanvas(
                                 when (modeAtStart) {
                                     InteractionMode.DRAW -> if (strokeStarted) {
                                         latestOnStrokeSoundEnd?.invoke()
-                                        onFinishStroke()
+                                        latestOnFinishStroke()
                                     }
                                     InteractionMode.ZOOM_REGION -> {
                                         val start = zoomBoxStart
@@ -722,11 +804,11 @@ fun InfiniteWallCanvas(
                                             if (dx < 20f && dy < 20f) {
                                                 val focalX = start.x - latestSize.width * 0.5f
                                                 val focalY = start.y - latestSize.height * 0.5f
-                                                onZoomGesture(1.75f, focalX, focalY)
+                                                latestOnZoomGesture(1.75f, focalX, focalY)
                                             } else {
                                                 val wA = screenToWorld(Offset(min(start.x, end.x), min(start.y, end.y)))
                                                 val wB = screenToWorld(Offset(max(start.x, end.x), max(start.y, end.y)))
-                                                onZoomToWorldRect(
+                                                latestOnZoomToWorldRect(
                                                     wA.x, wA.y, wB.x, wB.y,
                                                     latestSize.width.toFloat(),
                                                     latestSize.height.toFloat()
@@ -777,7 +859,7 @@ fun InfiniteWallCanvas(
                                 inMultiTouch = true
                                 if (strokeStarted) {
                                     latestOnStrokeSoundEnd?.invoke()
-                                    onCancelDraft()
+                                    latestOnCancelDraft()
                                     strokeStarted = false
                                 }
                                 zoomBoxStart = null
@@ -789,14 +871,14 @@ fun InfiniteWallCanvas(
                             val panChange = event.calculatePan()
                             val centroid = event.calculateCentroid(useCurrent = true)
                             if (zoomChange != 1f && centroid != Offset.Unspecified) {
-                                onZoomGesture(
+                                latestOnZoomGesture(
                                     zoomChange,
                                     centroid.x - latestSize.width * 0.5f,
                                     centroid.y - latestSize.height * 0.5f
                                 )
                             }
                             if (panChange != Offset.Zero) {
-                                onPanDelta(panChange.x, panChange.y)
+                                latestOnPanDelta(panChange.x, panChange.y)
                             }
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
                         } else if (!inMultiTouch) {
@@ -885,7 +967,7 @@ fun InfiniteWallCanvas(
                                                         worldPt = screenToWorld(hist.position, pressure)
                                                     )
                                                     for (pt in projectedHist) {
-                                                        onExtendStroke(pt)
+                                                        latestOnExtendStroke(pt)
                                                     }
                                                 }
                                                 val rawPos = screenToWorld(pos, pressure)
@@ -895,17 +977,17 @@ fun InfiniteWallCanvas(
                                                     worldPt = rawPos
                                                 )
                                                 for (pt in projected) {
-                                                    onExtendStroke(pt)
+                                                    latestOnExtendStroke(pt)
                                                 }
                                                 if (latestTool.isSprayTool) {
                                                     sprayHoldWorldPos = projected.lastOrNull() ?: rawPos
                                                 }
                                             } else {
                                                 for (hist in active.historical) {
-                                                    onExtendStroke(screenToWorld(hist.position, pressure))
+                                                    latestOnExtendStroke(screenToWorld(hist.position, pressure))
                                                 }
                                                 val worldPos = screenToWorld(pos, pressure)
-                                                onExtendStroke(worldPos)
+                                                latestOnExtendStroke(worldPos)
                                                 if (latestTool.isSprayTool) {
                                                     sprayHoldWorldPos = worldPos
                                                 }
@@ -924,7 +1006,7 @@ fun InfiniteWallCanvas(
                                         if (dx != 0f || dy != 0f) {
                                             panVelocityTracker.addPosition(active.uptimeMillis, pos)
                                             totalSingleDrag += hypot(dx.toDouble(), dy.toDouble()).toFloat()
-                                            onPanDelta(dx, dy)
+                                            latestOnPanDelta(dx, dy)
                                             active.consume()
                                         }
                                     }
@@ -1090,32 +1172,34 @@ fun InfiniteWallCanvas(
                 )
             ) {
                 val bmp = staticCache.ensureBitmap(bmpW, bmpH)
-                val targetCanvas = ComposeCanvas(bmp)
-                staticCache.drawScope.draw(
-                    density = this,
-                    layoutDirection = layoutDirection,
-                    canvas = targetCanvas,
-                    size = Size(bmpW.toFloat(), bmpH.toFloat())
-                ) {
-                    drawStaticScene()
+                if (bmp != null) {
+                    val targetCanvas = ComposeCanvas(bmp)
+                    staticCache.drawScope.draw(
+                        density = this,
+                        layoutDirection = layoutDirection,
+                        canvas = targetCanvas,
+                        size = Size(bmpW.toFloat(), bmpH.toFloat())
+                    ) {
+                        drawStaticScene()
+                    }
+                    staticCache.width = bmpW
+                    staticCache.height = bmpH
+                    staticCache.centerX = camera.centerX
+                    staticCache.centerY = camera.centerY
+                    staticCache.zoom = camera.zoom
+                    staticCache.strokesRef = strokes
+                    staticCache.richSurfaceGrain = richSurfaceGrain
+                    staticCache.gridStyle = gridStyle
+                    staticCache.surfaceTone = surfaceTone
+                    staticCache.highlightIds = effectiveHighlightIds
+                    staticCache.valid = true
                 }
-                staticCache.width = bmpW
-                staticCache.height = bmpH
-                staticCache.centerX = camera.centerX
-                staticCache.centerY = camera.centerY
-                staticCache.zoom = camera.zoom
-                staticCache.strokesRef = strokes
-                staticCache.richSurfaceGrain = richSurfaceGrain
-                staticCache.gridStyle = gridStyle
-                staticCache.surfaceTone = surfaceTone
-                staticCache.highlightIds = effectiveHighlightIds
-                staticCache.valid = true
             }
-            staticCache.bitmap?.let { cached ->
+            staticCache.bitmap?.takeIf { staticCache.valid }?.let { cached ->
                 drawImage(image = cached)
             } ?: drawStaticScene()
         } else {
-            staticCache.valid = false
+            staticCache.invalidate()
             drawStaticScene()
         }
 
@@ -1149,49 +1233,64 @@ fun InfiniteWallCanvas(
                 ) && draftCount >= draftBuffer.bakedCount
 
                 val bmp = draftBuffer.ensureBitmap(bmpW, bmpH)
-                val targetCanvas = ComposeCanvas(bmp)
-                val clearFirst = !contextValid || draftBuffer.bakedCount == 0
-                val startIdx = if (clearFirst) 0 else (draftBuffer.bakedCount - 1).coerceAtLeast(0)
-                if (clearFirst || draftCount > draftBuffer.bakedCount) {
-                    draftBuffer.drawScope.draw(
-                        density = this,
-                        layoutDirection = layoutDirection,
-                        canvas = targetCanvas,
-                        size = Size(bmpW.toFloat(), bmpH.toFloat())
-                    ) {
-                        if (clearFirst) {
-                            drawRect(color = Color.Transparent, blendMode = BlendMode.Clear)
+                if (bmp == null) {
+                    drawDraftStroke(
+                        worldPoints = draftPoints,
+                        tool = selectedTool,
+                        colorArgb = selectedColorArgb,
+                        worldWidth = strokeWidth,
+                        opacity = strokeOpacity,
+                        seed = draftSeed,
+                        camera = camera,
+                        blendMode = strokeBlendMode,
+                        richSurfaceGrain = richSurfaceGrain,
+                        stencil = activeStencil
+                    )
+                } else {
+                    val targetCanvas = ComposeCanvas(bmp)
+                    val clearFirst = !contextValid || draftBuffer.bakedCount == 0
+                    val startIdx = if (clearFirst) 0 else (draftBuffer.bakedCount - 1).coerceAtLeast(0)
+                    if (clearFirst || draftCount > draftBuffer.bakedCount) {
+                        draftBuffer.drawScope.draw(
+                            density = this,
+                            layoutDirection = layoutDirection,
+                            canvas = targetCanvas,
+                            size = Size(bmpW.toFloat(), bmpH.toFloat())
+                        ) {
+                            if (clearFirst) {
+                                drawRect(color = Color.Transparent, blendMode = BlendMode.Clear)
+                            }
+                            drawDraftSpraySlice(
+                                worldPoints = draftPoints,
+                                startIndex = startIdx,
+                                endIndex = draftCount - 1,
+                                tool = selectedTool,
+                                colorArgb = selectedColorArgb,
+                                worldWidth = strokeWidth,
+                                opacity = strokeOpacity,
+                                seed = draftSeed,
+                                camera = camera,
+                                richSurfaceGrain = richSurfaceGrain,
+                                stencil = activeStencil
+                            )
                         }
-                        drawDraftSpraySlice(
-                            worldPoints = draftPoints,
-                            startIndex = startIdx,
-                            endIndex = draftCount - 1,
-                            tool = selectedTool,
-                            colorArgb = selectedColorArgb,
-                            worldWidth = strokeWidth,
-                            opacity = strokeOpacity,
-                            seed = draftSeed,
-                            camera = camera,
-                            richSurfaceGrain = richSurfaceGrain,
-                            stencil = activeStencil
-                        )
+                        draftBuffer.width = bmpW
+                        draftBuffer.height = bmpH
+                        draftBuffer.seed = draftSeed
+                        draftBuffer.tool = selectedTool
+                        draftBuffer.colorArgb = selectedColorArgb
+                        draftBuffer.strokeWidth = strokeWidth
+                        draftBuffer.strokeOpacity = strokeOpacity
+                        draftBuffer.blendMode = strokeBlendMode
+                        draftBuffer.camX = camera.centerX
+                        draftBuffer.camY = camera.centerY
+                        draftBuffer.camZoom = camera.zoom
+                        draftBuffer.richGrain = richSurfaceGrain
+                        draftBuffer.stencil = activeStencil
+                        draftBuffer.bakedCount = draftCount
                     }
-                    draftBuffer.width = bmpW
-                    draftBuffer.height = bmpH
-                    draftBuffer.seed = draftSeed
-                    draftBuffer.tool = selectedTool
-                    draftBuffer.colorArgb = selectedColorArgb
-                    draftBuffer.strokeWidth = strokeWidth
-                    draftBuffer.strokeOpacity = strokeOpacity
-                    draftBuffer.blendMode = strokeBlendMode
-                    draftBuffer.camX = camera.centerX
-                    draftBuffer.camY = camera.centerY
-                    draftBuffer.camZoom = camera.zoom
-                    draftBuffer.richGrain = richSurfaceGrain
-                    draftBuffer.stencil = activeStencil
-                    draftBuffer.bakedCount = draftCount
+                    drawImage(image = bmp, blendMode = strokeBlendMode.composeBlendMode)
                 }
-                drawImage(image = bmp, blendMode = strokeBlendMode.composeBlendMode)
             } else if (useIncrementalOpaque) {
                 val contextValid = draftBuffer.matchesContext(
                     w = bmpW,
@@ -1208,66 +1307,81 @@ fun InfiniteWallCanvas(
                 ) && draftCount >= draftBuffer.bakedCount
 
                 val bmp = draftBuffer.ensureBitmap(bmpW, bmpH)
-                val targetCanvas = ComposeCanvas(bmp)
-                val clearFirst = !contextValid || draftBuffer.bakedCount == 0
-                val fromVertex = if (clearFirst) 0 else draftBuffer.bakedCount
-                val toVertex = draftCount - 2
-                if (clearFirst || toVertex >= fromVertex) {
-                    draftBuffer.drawScope.draw(
-                        density = this,
-                        layoutDirection = layoutDirection,
-                        canvas = targetCanvas,
-                        size = Size(bmpW.toFloat(), bmpH.toFloat())
-                    ) {
-                        if (clearFirst) {
-                            drawRect(color = Color.Transparent, blendMode = BlendMode.Clear)
+                if (bmp == null) {
+                    drawDraftStroke(
+                        worldPoints = draftPoints,
+                        tool = selectedTool,
+                        colorArgb = selectedColorArgb,
+                        worldWidth = strokeWidth,
+                        opacity = strokeOpacity,
+                        seed = draftSeed,
+                        camera = camera,
+                        blendMode = strokeBlendMode,
+                        richSurfaceGrain = richSurfaceGrain,
+                        stencil = activeStencil
+                    )
+                } else {
+                    val targetCanvas = ComposeCanvas(bmp)
+                    val clearFirst = !contextValid || draftBuffer.bakedCount == 0
+                    val fromVertex = if (clearFirst) 0 else draftBuffer.bakedCount
+                    val toVertex = draftCount - 2
+                    if (clearFirst || toVertex >= fromVertex) {
+                        draftBuffer.drawScope.draw(
+                            density = this,
+                            layoutDirection = layoutDirection,
+                            canvas = targetCanvas,
+                            size = Size(bmpW.toFloat(), bmpH.toFloat())
+                        ) {
+                            if (clearFirst) {
+                                drawRect(color = Color.Transparent, blendMode = BlendMode.Clear)
+                            }
+                            drawDraftOpaqueSegments(
+                                worldPoints = draftPoints,
+                                fromVertex = fromVertex,
+                                toVertex = toVertex,
+                                includeTipToEnd = false,
+                                tool = selectedTool,
+                                colorArgb = selectedColorArgb,
+                                worldWidth = strokeWidth,
+                                opacity = strokeOpacity,
+                                seed = draftSeed,
+                                camera = camera,
+                                richSurfaceGrain = richSurfaceGrain,
+                                stencil = activeStencil
+                            )
                         }
-                        drawDraftOpaqueSegments(
-                            worldPoints = draftPoints,
-                            fromVertex = fromVertex,
-                            toVertex = toVertex,
-                            includeTipToEnd = false,
-                            tool = selectedTool,
-                            colorArgb = selectedColorArgb,
-                            worldWidth = strokeWidth,
-                            opacity = strokeOpacity,
-                            seed = draftSeed,
-                            camera = camera,
-                            richSurfaceGrain = richSurfaceGrain,
-                            stencil = activeStencil
-                        )
+                        draftBuffer.width = bmpW
+                        draftBuffer.height = bmpH
+                        draftBuffer.seed = draftSeed
+                        draftBuffer.tool = selectedTool
+                        draftBuffer.colorArgb = selectedColorArgb
+                        draftBuffer.strokeWidth = strokeWidth
+                        draftBuffer.strokeOpacity = strokeOpacity
+                        draftBuffer.blendMode = strokeBlendMode
+                        draftBuffer.camX = camera.centerX
+                        draftBuffer.camY = camera.centerY
+                        draftBuffer.camZoom = camera.zoom
+                        draftBuffer.richGrain = richSurfaceGrain
+                        draftBuffer.stencil = activeStencil
+                        draftBuffer.bakedCount = (toVertex + 1).coerceAtLeast(1)
                     }
-                    draftBuffer.width = bmpW
-                    draftBuffer.height = bmpH
-                    draftBuffer.seed = draftSeed
-                    draftBuffer.tool = selectedTool
-                    draftBuffer.colorArgb = selectedColorArgb
-                    draftBuffer.strokeWidth = strokeWidth
-                    draftBuffer.strokeOpacity = strokeOpacity
-                    draftBuffer.blendMode = strokeBlendMode
-                    draftBuffer.camX = camera.centerX
-                    draftBuffer.camY = camera.centerY
-                    draftBuffer.camZoom = camera.zoom
-                    draftBuffer.richGrain = richSurfaceGrain
-                    draftBuffer.stencil = activeStencil
-                    draftBuffer.bakedCount = (toVertex + 1).coerceAtLeast(1)
+                    drawImage(image = bmp)
+                    // Draw only the live 1-segment tip from the last midpoint to the current pointer
+                    drawDraftOpaqueSegments(
+                        worldPoints = draftPoints,
+                        fromVertex = draftCount,
+                        toVertex = draftCount - 2,
+                        includeTipToEnd = true,
+                        tool = selectedTool,
+                        colorArgb = selectedColorArgb,
+                        worldWidth = strokeWidth,
+                        opacity = strokeOpacity,
+                        seed = draftSeed,
+                        camera = camera,
+                        richSurfaceGrain = richSurfaceGrain,
+                        stencil = activeStencil
+                    )
                 }
-                drawImage(image = bmp)
-                // Draw only the live 1-segment tip from the last midpoint to the current pointer
-                drawDraftOpaqueSegments(
-                    worldPoints = draftPoints,
-                    fromVertex = draftCount,
-                    toVertex = draftCount - 2,
-                    includeTipToEnd = true,
-                    tool = selectedTool,
-                    colorArgb = selectedColorArgb,
-                    worldWidth = strokeWidth,
-                    opacity = strokeOpacity,
-                    seed = draftSeed,
-                    camera = camera,
-                    richSurfaceGrain = richSurfaceGrain,
-                    stencil = activeStencil
-                )
             } else {
                 draftBuffer.reset()
                 drawDraftStroke(
