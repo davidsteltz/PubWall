@@ -886,6 +886,14 @@ html, body {
   color: rgba(251, 248, 242, 0.72);
 }
 
+.pigment-section-label.kit-drafting {
+  color: #9BC2EA;
+}
+
+.pigment-section-label.kit-street {
+  color: var(--ochre);
+}
+
 .pigment-section-badge {
   font-size: 11px;
   font-weight: 600;
@@ -895,6 +903,12 @@ html, body {
   border-radius: var(--radius-pill);
   padding: 2px 8px;
   white-space: nowrap;
+}
+
+.pigment-section-badge.drafting {
+  color: #B8D5F2;
+  background: rgba(45, 75, 115, 0.38);
+  border-color: rgba(122, 166, 214, 0.48);
 }
 
 .pigment-section-badge.unlocked {
@@ -1289,6 +1303,10 @@ html, body {
   gap: 7px;
 }
 
+.tool-row.two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .tool-chip {
   position: relative;
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -1403,7 +1421,7 @@ html, body {
   background: var(--charcoal-elevated);
   color: var(--limestone-paper);
   border-radius: var(--radius-pill);
-  padding: 7px 10px;
+  padding: 7px 8px;
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -1413,6 +1431,16 @@ html, body {
   gap: 5px;
   cursor: pointer;
   white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.1s ease;
+}
+
+.kit-tab:hover {
+  filter: brightness(1.08);
+}
+
+.kit-tab[data-kit="atelier"] {
+  border-color: rgba(214, 114, 88, 0.42);
+  color: #F0B7A8;
 }
 
 .kit-tab.selected[data-kit="atelier"] {
@@ -1464,7 +1492,7 @@ html, body {
   background: var(--charcoal-elevated);
   color: var(--limestone-paper);
   border-radius: 11px;
-  width: 40px;
+  width: 42px;
   height: 36px;
   padding: 0;
   display: inline-flex;
@@ -1552,6 +1580,15 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 4px;
+  transition: filter 0.12s ease, background 0.12s ease;
+}
+
+.stencil-bar-btn:hover {
+  filter: brightness(1.12);
+}
+
+.stencil-bar-btn.guide-accent {
+  color: #9BC2EA;
 }
 
 .stencil-bar-btn.active {

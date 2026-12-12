@@ -152,13 +152,14 @@ fun PigmentCraftDrawer(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val isAtelier = effectiveKitTab == "atelier"
+                        val atelierTint = Color(0xFFF0B7A8)
                         Surface(
                             onClick = { activeKitTab = "atelier" },
                             shape = RoundedCornerShape(50),
                             color = if (isAtelier) TerracottaPrimary else CharcoalPanelElevated,
                             border = BorderStroke(
                                 1.dp,
-                                if (isAtelier) OchreGold else LimestonePaperLight.copy(alpha = 0.14f)
+                                if (isAtelier) OchreGold else TerracottaPrimary.copy(alpha = 0.48f)
                             ),
                             modifier = Modifier
                                 .weight(1f)
@@ -169,16 +170,26 @@ fun PigmentCraftDrawer(
                                 }
                                 .testTag("kit_tab_atelier")
                         ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 7.dp),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Icon(
+                                    imageVector = PubWallIcons.Brush,
+                                    contentDescription = null,
+                                    tint = if (isAtelier) Color.White else atelierTint,
+                                    modifier = Modifier
+                                        .padding(end = 4.dp)
+                                        .size(15.dp)
+                                )
                                 Text(
                                     text = stringResource(R.string.kit_tab_atelier),
                                     style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (isAtelier) FontWeight.Bold else FontWeight.Medium
+                                        fontWeight = if (isAtelier) FontWeight.Bold else FontWeight.SemiBold
                                     ),
-                                    color = LimestonePaperLight
+                                    color = if (isAtelier) Color.White else atelierTint,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -219,7 +230,8 @@ fun PigmentCraftDrawer(
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = if (isDrafting) FontWeight.Bold else FontWeight.SemiBold
                                         ),
-                                        color = if (isDrafting) Color(0xFFF3F8FF) else blueprintTint
+                                        color = if (isDrafting) Color(0xFFF3F8FF) else blueprintTint,
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -261,7 +273,8 @@ fun PigmentCraftDrawer(
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = if (isStreet) FontWeight.Bold else FontWeight.SemiBold
                                         ),
-                                        color = if (isStreet) EspressoInk else OchreGold
+                                        color = if (isStreet) EspressoInk else OchreGold,
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -301,11 +314,29 @@ fun PigmentCraftDrawer(
 
                 // Drafting Guides Row (only shown in Drafting tab once unlocked at 300 strokes)
                 if (effectiveKitTab == "drafting" && onSelectDraftingGuide != null) {
-                    Text(
-                        text = stringResource(R.string.drafting_kit_guides_label),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = LimestonePaperLight.copy(alpha = 0.72f)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.drafting_kit_guides_label),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = LimestonePaperLight.copy(alpha = 0.72f)
+                        )
+                        Surface(
+                            color = blueprintSlate.copy(alpha = 0.44f),
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, blueprintTint.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = stringResource(R.string.drafting_kit_guides_hint),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color(0xFFC2DCFA),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -332,7 +363,7 @@ fun PigmentCraftDrawer(
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.size(width = 44.dp, height = 36.dp)
+                                modifier = Modifier.size(width = 42.dp, height = 36.dp)
                             ) {
                                 Icon(
                                     imageVector = PubWallIcons.StencilOff,
@@ -362,7 +393,7 @@ fun PigmentCraftDrawer(
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
-                                    modifier = Modifier.size(width = 44.dp, height = 36.dp)
+                                    modifier = Modifier.size(width = 42.dp, height = 36.dp)
                                 ) {
                                     Icon(
                                         imageVector = PubWallIcons.forDraftingGuide(guideType),
@@ -1096,11 +1127,11 @@ fun ActiveDraftingGuideControlBar(
     modifier: Modifier = Modifier
 ) {
     val guideType = guide.guideType
-    val normalizedAngle = (((guide.rotation.roundToInt() % 360) + 360) % 360)
+    val showRotate = guideType != DraftingGuideType.COMPASS
     val metricLabel = if (guideType == DraftingGuideType.COMPASS) {
         "R ${guide.size.roundToInt()}"
     } else {
-        "${normalizedAngle}°"
+        "${guide.rotation.roundToInt()}°"
     }
     val blueprintBorder = Color(0xFF6B97C9).copy(alpha = 0.68f)
     val blueprintTint = Color(0xFF9AC2EE)
@@ -1173,44 +1204,42 @@ fun ActiveDraftingGuideControlBar(
                 }
             }
 
-            // Rotate -15 / +15
-            Surface(
-                onClick = onRotateLeft,
-                shape = CircleShape,
-                color = CharcoalPanelElevated,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("guide_rotate_left_button")
-            ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = PubWallIcons.RotateLeft,
-                        contentDescription = "Rotate guide left",
-                        tint = LimestonePaperLight,
-                        modifier = Modifier.size(15.dp)
-                    )
+            // Rotate -15 / +15 and Level to 0° (Ruler & Protractor only)
+            if (showRotate) {
+                Surface(
+                    onClick = onRotateLeft,
+                    shape = CircleShape,
+                    color = CharcoalPanelElevated,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("guide_rotate_left_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = PubWallIcons.RotateLeft,
+                            contentDescription = "Rotate guide left",
+                            tint = LimestonePaperLight,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
-            }
-            Surface(
-                onClick = onRotateRight,
-                shape = CircleShape,
-                color = CharcoalPanelElevated,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("guide_rotate_right_button")
-            ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = PubWallIcons.RotateRight,
-                        contentDescription = "Rotate guide right",
-                        tint = LimestonePaperLight,
-                        modifier = Modifier.size(15.dp)
-                    )
+                Surface(
+                    onClick = onRotateRight,
+                    shape = CircleShape,
+                    color = CharcoalPanelElevated,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("guide_rotate_right_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = PubWallIcons.RotateRight,
+                            contentDescription = "Rotate guide right",
+                            tint = LimestonePaperLight,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
-            }
-
-            // Level to 0° (Ruler & Protractor)
-            if (guideType != DraftingGuideType.COMPASS) {
                 Surface(
                     onClick = onResetRotation,
                     shape = RoundedCornerShape(50),

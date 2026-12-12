@@ -5051,8 +5051,13 @@ function renderHUD() {
         <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
       `;
     document.getElementById("btn-equip-unlocked").onclick = () => {
-      if (isSurpriseKit) state.activeKitTab = "street";
-      else if (isDraftingUnlock) state.activeKitTab = "drafting";
+      if (isSurpriseKit) {
+        state.activeKitTab = "street";
+        state.pigmentDrawerOpen = true;
+      } else if (isDraftingUnlock) {
+        state.activeKitTab = "drafting";
+        state.pigmentDrawerOpen = true;
+      }
       selectTool(unlocked);
       state.newlyUnlockedTool = null;
       renderHUD();
@@ -5469,6 +5474,8 @@ function renderHUD() {
       : showingDrafting
         ? "DRAFTING NIBS"
         : "BRUSHES & MEDIUMS";
+    elToolSectionLabel.classList.toggle("kit-drafting", showingDrafting);
+    elToolSectionLabel.classList.toggle("kit-street", showingStreet);
   }
 
   const toolsToShow = showingStreet
@@ -5476,6 +5483,7 @@ function renderHUD() {
     : showingDrafting
       ? DRAFTING_KIT_TOOLS
       : ATELIER_TOOLS;
+  elToolRow.classList.toggle("two-col", toolsToShow.length === 2);
   elToolRow.innerHTML = toolsToShow.map((tool) => {
     const unlocked = studioAllUnlocked || isToolUnlocked(tool, profile.totalStrokes, profile.activeDays);
     const selected = state.selectedTool.id === tool.id;
@@ -5540,7 +5548,7 @@ function renderHUD() {
         <button class="stencil-bar-btn" id="btn-guide-larger" title="Larger guide">+</button>
         ${showRotate ? `<button class="stencil-bar-btn" id="btn-guide-rot-l" title="Rotate left 15°">↺</button>` : ""}
         ${showRotate ? `<button class="stencil-bar-btn" id="btn-guide-rot-r" title="Rotate right 15°">↻</button>` : ""}
-        ${showRotate ? `<button class="stencil-bar-btn" id="btn-guide-level" title="Level to 0°">0°</button>` : ""}
+        ${showRotate ? `<button class="stencil-bar-btn guide-accent" id="btn-guide-level" title="Level to 0°">0°</button>` : ""}
         <button class="stencil-bar-btn" id="btn-guide-center" title="Center guide in view">Center</button>
         <button class="stencil-bar-btn danger" id="btn-guide-clear" title="Put away drafting guide">✕</button>
       `;

@@ -347,7 +347,8 @@ fun ToolTextureGrid(
     modifier: Modifier = Modifier,
     allToolsUnlocked: Boolean = false
 ) {
-    val rows = tools.chunked(3)
+    val columns = if (tools.size == 2) 2 else 3
+    val rows = tools.chunked(columns)
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(7.dp)
@@ -371,7 +372,7 @@ fun ToolTextureGrid(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                repeat(3 - rowTools.size) {
+                repeat(columns - rowTools.size) {
                     Spacer(modifier = Modifier.weight(1f))
                 }
             }
