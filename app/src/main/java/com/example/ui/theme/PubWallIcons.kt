@@ -517,6 +517,64 @@ object PubWallIcons {
             "M10,6L8.59,7.41 13.17,12l-4.58,4.59L10,18l6,-6z"
         )
     }
+
+    val StencilOff: ImageVector by lazy {
+        icon(
+            "StencilOff",
+            "M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM4,12c0,-4.42 3.58,-8 8,-8 1.85,0 3.55,0.63 4.9,1.69L5.69,16.9C4.63,15.55 4,13.85 4,12zM12,20c-1.85,0 -3.55,-0.63 -4.9,-1.69L18.31,7.1C19.37,8.45 20,10.15 20,12c0,4.42 -3.58,8 -8,8z"
+        )
+    }
+
+    val StencilCircle: ImageVector by lazy {
+        icon(
+            "StencilCircle",
+            "M12,4.5A7.5,7.5 0,1 1,12 19.5A7.5,7.5 0,1 1,12 4.5Z"
+        )
+    }
+
+    val StencilSquare: ImageVector by lazy {
+        icon(
+            "StencilSquare",
+            "M6,4.5h12c0.83,0 1.5,0.67 1.5,1.5v12c0,0.83 -0.67,1.5 -1.5,1.5H6c-0.83,0 -1.5,-0.67 -1.5,-1.5V6c0,-0.83 0.67,-1.5 1.5,-1.5z"
+        )
+    }
+
+    val StencilTriangle: ImageVector by lazy {
+        icon(
+            "StencilTriangle",
+            "M12,4.2L20.3,18.8H3.7Z"
+        )
+    }
+
+    val StencilDiamond: ImageVector by lazy {
+        icon(
+            "StencilDiamond",
+            "M12,3.2L18.6,12L12,20.8L5.4,12Z"
+        )
+    }
+
+    val StencilArch: ImageVector by lazy {
+        icon(
+            "StencilArch",
+            "M5.5,20V11A6.5,6.5 0,0 1,18.5 11V20Z"
+        )
+    }
+
+    val StencilStar: ImageVector by lazy {
+        icon(
+            "StencilStar",
+            "M12,3.2L14.47,8.8L20.56,9.42L15.99,13.5L17.29,19.48L12,16.4L6.71,19.48L8.01,13.5L3.44,9.42L9.53,8.8Z"
+        )
+    }
+
+    fun forStencilShape(shape: com.example.data.StencilShape): ImageVector = when (shape) {
+        com.example.data.StencilShape.CIRCLE -> StencilCircle
+        com.example.data.StencilShape.SQUARE -> StencilSquare
+        com.example.data.StencilShape.TRIANGLE -> StencilTriangle
+        com.example.data.StencilShape.DIAMOND -> StencilDiamond
+        com.example.data.StencilShape.ARCH -> StencilArch
+        com.example.data.StencilShape.STAR -> StencilStar
+    }
 }
 
 

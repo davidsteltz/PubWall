@@ -45,7 +45,7 @@ import {
   studioSurfaceToneById,
   toolById,
   toolProgress
-} from "./renderer.js?v=47";
+} from "./renderer.js?v=48";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -1762,6 +1762,26 @@ function swatchCheckSvg(argb) {
   const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   const stroke = lum > 0.54 ? "#1D1917" : "#FAF6F0";
   return `<svg class="swatch-check-svg" viewBox="0 0 24 24" fill="none" stroke="${stroke}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
+}
+
+function stencilShapeIconSvg(shapeId, size = 18) {
+  const attrs = `width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"`;
+  switch (shapeId) {
+    case "circle":
+      return `<svg ${attrs}><path d="M12,4.5A7.5,7.5 0,1 1,12 19.5A7.5,7.5 0,1 1,12 4.5Z"/></svg>`;
+    case "square":
+      return `<svg ${attrs}><path d="M6,4.5h12c0.83,0 1.5,0.67 1.5,1.5v12c0,0.83 -0.67,1.5 -1.5,1.5H6c-0.83,0 -1.5,-0.67 -1.5,-1.5V6c0,-0.83 0.67,-1.5 1.5,-1.5z"/></svg>`;
+    case "triangle":
+      return `<svg ${attrs}><path d="M12,4.2L20.3,18.8H3.7Z"/></svg>`;
+    case "diamond":
+      return `<svg ${attrs}><path d="M12,3.2L18.6,12L12,20.8L5.4,12Z"/></svg>`;
+    case "arch":
+      return `<svg ${attrs}><path d="M5.5,20V11A6.5,6.5 0,0 1,18.5 11V20Z"/></svg>`;
+    case "star":
+      return `<svg ${attrs}><path d="M12,3.2L14.47,8.8L20.56,9.42L15.99,13.5L17.29,19.48L12,16.4L6.71,19.48L8.01,13.5L3.44,9.42L9.53,8.8Z"/></svg>`;
+    default:
+      return `<svg ${attrs}><path d="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM4,12c0,-4.42 3.58,-8 8,-8 1.85,0 3.55,0.63 4.9,1.69L5.69,16.9C4.63,15.55 4,13.85 4,12zM12,20c-1.85,0 -3.55,-0.63 -4.9,-1.69L18.31,7.1C19.37,8.45 20,10.15 20,12c0,4.42 -3.58,8 -8,8z"/></svg>`;
+  }
 }
 
 function toolSwatchSvg(toolId, colorArgb, opacity = 1) {
@@ -5309,15 +5329,15 @@ function renderHUD() {
     btn.onclick = () => selectTool(toolById(btn.dataset.tool));
   });
 
-  // Stencil picker inside Street Kit tab
+  // Stencil picker inside Street Kit tab (bespoke shape icons)
   if (elStencilSection && elStencilRow) {
     elStencilSection.classList.toggle("hidden", !showingStreet);
     if (showingStreet) {
       const currentShape = state.activeStencil?.shape || null;
       elStencilRow.innerHTML = [
-        `<button class="stencil-chip none-chip ${!currentShape ? "selected" : ""}" data-stencil="">Off</button>`,
+        `<button type="button" class="stencil-chip none-chip ${!currentShape ? "selected" : ""}" data-stencil="" title="No stencil" aria-label="No stencil" aria-pressed="${!currentShape ? "true" : "false"}">${stencilShapeIconSvg(null, 17)}</button>`,
         ...STENCIL_SHAPES.map(
-          (sh) => `<button class="stencil-chip ${currentShape === sh.id ? "selected" : ""}" data-stencil="${sh.id}">${escapeHtml(sh.displayName)}</button>`
+          (sh) => `<button type="button" class="stencil-chip ${currentShape === sh.id ? "selected" : ""}" data-stencil="${sh.id}" title="${escapeHtml(sh.displayName)} stencil" aria-label="${escapeHtml(sh.displayName)} stencil" aria-pressed="${currentShape === sh.id ? "true" : "false"}">${stencilShapeIconSvg(sh.id, 18)}</button>`
         )
       ].join("");
       elStencilRow.querySelectorAll(".stencil-chip").forEach((btn) => {
@@ -5333,7 +5353,7 @@ function renderHUD() {
     if (st) {
       const shapeMeta = STENCIL_SHAPES.find((s) => s.id === st.shape) || STENCIL_SHAPES[0];
       elStencilBar.innerHTML = `
-        <span class="stencil-bar-label">▣ ${escapeHtml(shapeMeta.displayName)}</span>
+        <span class="stencil-bar-label">${stencilShapeIconSvg(shapeMeta.id, 15)}<span>${escapeHtml(shapeMeta.displayName)}</span></span>
         <button class="stencil-bar-btn ${st.invert ? "active" : ""}" id="btn-stencil-invert" title="Invert stencil cutout / shield">${st.invert ? "Shield" : "Invert"}</button>
         <button class="stencil-bar-btn" id="btn-stencil-smaller" title="Smaller stencil">−</button>
         <button class="stencil-bar-btn" id="btn-stencil-larger" title="Larger stencil">+</button>

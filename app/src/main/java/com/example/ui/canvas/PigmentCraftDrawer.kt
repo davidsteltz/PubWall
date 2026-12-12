@@ -244,7 +244,7 @@ fun PigmentCraftDrawer(
                         val noneSelected = activeStencil == null
                         Surface(
                             onClick = { onSelectStencilShape(null) },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(11.dp),
                             color = if (noneSelected) TerracottaPrimary else CharcoalPanelElevated,
                             border = BorderStroke(
                                 1.dp,
@@ -258,18 +258,23 @@ fun PigmentCraftDrawer(
                                 }
                                 .testTag("stencil_chip_none")
                         ) {
-                            Text(
-                                text = stringResource(R.string.stencil_none),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = LimestonePaperLight,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.size(width = 42.dp, height = 36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = PubWallIcons.StencilOff,
+                                    contentDescription = stringResource(R.string.stencil_none),
+                                    tint = LimestonePaperLight,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                         StencilShape.entries.forEach { shape ->
                             val isActive = activeStencil?.stencilShape == shape
                             Surface(
                                 onClick = { onSelectStencilShape(shape) },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(11.dp),
                                 color = if (isActive) OchreGold else CharcoalPanelElevated,
                                 border = BorderStroke(
                                     1.dp,
@@ -283,14 +288,17 @@ fun PigmentCraftDrawer(
                                     }
                                     .testTag("stencil_chip_${shape.id}")
                             ) {
-                                Text(
-                                    text = shape.displayName,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
-                                    ),
-                                    color = if (isActive) EspressoInk else LimestonePaperLight,
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.size(width = 42.dp, height = 36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = PubWallIcons.forStencilShape(shape),
+                                        contentDescription = "${shape.displayName} stencil",
+                                        tint = if (isActive) EspressoInk else LimestonePaperLight,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -770,10 +778,10 @@ fun ActiveStencilControlBar(
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Icon(
-                    imageVector = PubWallIcons.StencilMask,
+                    imageVector = PubWallIcons.forStencilShape(stencil.stencilShape),
                     contentDescription = null,
                     tint = OchreGold,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(16.dp)
                 )
                 Text(
                     text = stencil.stencilShape.displayName,

@@ -1523,7 +1523,7 @@ export function drawDraftSpraySlice(ctx, points, startIndex, endIndex, style, w,
   if (pts.length === 1) {
     pts.push([pts[0][0] + 1.2, pts[0][1] + 0.6, pts[0][2]]);
   }
-  const rand = mulberry32(((Number(style.seed || 1) ^ Math.imul(startIndex + 1, 2654435761)) >>> 0) || 1);
+  const rand = seededRand(((Number(style.seed || 1) ^ Math.imul(startIndex + 1, 2654435761)) >>> 0) || 1);
 
   ctx.save();
   if (style.stencil) {
@@ -1811,53 +1811,113 @@ export function drawActiveStencilOverlay(ctx, stencil, w, h, camera) {
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  // Move handle (top-left)
+  const knobOuterR = 15;
+  const knobInnerR = 12.5;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  // Move handle (top-left — 4-directional arrow)
+  const mx = handles.moveHandle.x;
+  const my = handles.moveHandle.y;
   ctx.beginPath();
-  ctx.arc(handles.moveHandle.x, handles.moveHandle.y, 14, 0, Math.PI * 2);
+  ctx.arc(mx, my, knobOuterR, 0, Math.PI * 2);
   ctx.fillStyle = "#FBF8F2";
   ctx.fill();
   ctx.beginPath();
-  ctx.arc(handles.moveHandle.x, handles.moveHandle.y, 11, 0, Math.PI * 2);
+  ctx.arc(mx, my, knobInnerR, 0, Math.PI * 2);
   ctx.fillStyle = "#231F1C";
   ctx.fill();
   ctx.strokeStyle = "#FBF8F2";
-  ctx.lineWidth = 1.8;
+  ctx.lineWidth = 1.65;
+  const mLen = 6.5;
+  const mHead = 2.35;
   ctx.beginPath();
-  ctx.moveTo(handles.moveHandle.x - 4.5, handles.moveHandle.y);
-  ctx.lineTo(handles.moveHandle.x + 4.5, handles.moveHandle.y);
-  ctx.moveTo(handles.moveHandle.x, handles.moveHandle.y - 4.5);
-  ctx.lineTo(handles.moveHandle.x, handles.moveHandle.y + 4.5);
+  // Cross shafts
+  ctx.moveTo(mx - mLen, my);
+  ctx.lineTo(mx + mLen, my);
+  ctx.moveTo(mx, my - mLen);
+  ctx.lineTo(mx, my + mLen);
+  // North arrowhead
+  ctx.moveTo(mx - mHead, my - mLen + mHead);
+  ctx.lineTo(mx, my - mLen);
+  ctx.lineTo(mx + mHead, my - mLen + mHead);
+  // South arrowhead
+  ctx.moveTo(mx - mHead, my + mLen - mHead);
+  ctx.lineTo(mx, my + mLen);
+  ctx.lineTo(mx + mHead, my + mLen - mHead);
+  // West arrowhead
+  ctx.moveTo(mx - mLen + mHead, my - mHead);
+  ctx.lineTo(mx - mLen, my);
+  ctx.lineTo(mx - mLen + mHead, my + mHead);
+  // East arrowhead
+  ctx.moveTo(mx + mLen - mHead, my - mHead);
+  ctx.lineTo(mx + mLen, my);
+  ctx.lineTo(mx + mLen - mHead, my + mHead);
   ctx.stroke();
 
-  // Rotate handle (top stem)
+  // Rotate handle (top stem — curved circular rotation arrow)
+  const rx = handles.rotateHandle.x;
+  const ry = handles.rotateHandle.y;
   ctx.beginPath();
-  ctx.arc(handles.rotateHandle.x, handles.rotateHandle.y, 14, 0, Math.PI * 2);
+  ctx.arc(rx, ry, knobOuterR, 0, Math.PI * 2);
   ctx.fillStyle = "#FBF8F2";
   ctx.fill();
   ctx.beginPath();
-  ctx.arc(handles.rotateHandle.x, handles.rotateHandle.y, 11, 0, Math.PI * 2);
+  ctx.arc(rx, ry, knobInnerR, 0, Math.PI * 2);
   ctx.fillStyle = "#B84A32";
   ctx.fill();
-  ctx.beginPath();
-  ctx.arc(handles.rotateHandle.x, handles.rotateHandle.y, 4.3, 0, Math.PI * 2);
+  const rotArcR = 5.2;
+  const rotStart = (65 * Math.PI) / 180;
+  const rotEnd = (335 * Math.PI) / 180;
   ctx.strokeStyle = "#FBF8F2";
-  ctx.lineWidth = 1.8;
+  ctx.lineWidth = 1.75;
+  ctx.beginPath();
+  ctx.arc(rx, ry, rotArcR, rotStart, rotEnd, false);
+  const tipX = rx + Math.cos(rotEnd) * rotArcR;
+  const tipY = ry + Math.sin(rotEnd) * rotArcR;
+  const backX = Math.sin(rotEnd);
+  const backY = -Math.cos(rotEnd);
+  const normX = Math.cos(rotEnd);
+  const normY = Math.sin(rotEnd);
+  ctx.moveTo(tipX + backX * 3.1 + normX * 2.2, tipY + backY * 3.1 + normY * 2.2);
+  ctx.lineTo(tipX, tipY);
+  ctx.lineTo(tipX + backX * 3.1 - normX * 2.2, tipY + backY * 3.1 - normY * 2.2);
   ctx.stroke();
 
-  // Resize handle (bottom-right)
+  // Resize handle (bottom-right — diagonal two-directional arrow aligned with stencil corner)
+  const sx = handles.resizeHandle.x;
+  const sy = handles.resizeHandle.y;
   ctx.beginPath();
-  ctx.arc(handles.resizeHandle.x, handles.resizeHandle.y, 14, 0, Math.PI * 2);
+  ctx.arc(sx, sy, knobOuterR, 0, Math.PI * 2);
   ctx.fillStyle = "#FBF8F2";
   ctx.fill();
   ctx.beginPath();
-  ctx.arc(handles.resizeHandle.x, handles.resizeHandle.y, 11, 0, Math.PI * 2);
+  ctx.arc(sx, sy, knobInnerR, 0, Math.PI * 2);
   ctx.fillStyle = "#C98E34";
   ctx.fill();
+  const diagRad = ((Number(stencil.rotation) || 0) * Math.PI) / 180 + Math.PI * 0.25;
+  const ux = Math.cos(diagRad);
+  const uy = Math.sin(diagRad);
+  const vx = -uy;
+  const vy = ux;
+  const rLen = 6.0;
+  const rBack = 2.9;
+  const rWing = 2.6;
+  const p1x = sx - ux * rLen;
+  const p1y = sy - uy * rLen;
+  const p2x = sx + ux * rLen;
+  const p2y = sy + uy * rLen;
   ctx.strokeStyle = "#231F1C";
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 1.8;
   ctx.beginPath();
-  ctx.moveTo(handles.resizeHandle.x - 4, handles.resizeHandle.y - 4);
-  ctx.lineTo(handles.resizeHandle.x + 4, handles.resizeHandle.y + 4);
+  ctx.moveTo(p1x, p1y);
+  ctx.lineTo(p2x, p2y);
+  ctx.moveTo(p1x + ux * rBack + vx * rWing, p1y + uy * rBack + vy * rWing);
+  ctx.lineTo(p1x, p1y);
+  ctx.lineTo(p1x + ux * rBack - vx * rWing, p1y + uy * rBack - vy * rWing);
+  ctx.moveTo(p2x - ux * rBack + vx * rWing, p2y - uy * rBack + vy * rWing);
+  ctx.lineTo(p2x, p2y);
+  ctx.lineTo(p2x - ux * rBack - vx * rWing, p2y - uy * rBack - vy * rWing);
   ctx.stroke();
 
   ctx.restore();

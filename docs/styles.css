@@ -1449,14 +1449,20 @@ html, body {
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: var(--charcoal-elevated);
   color: var(--limestone-paper);
-  border-radius: 12px;
-  padding: 7px 11px;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  border-radius: 11px;
+  width: 40px;
+  height: 36px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
-  white-space: nowrap;
   flex-shrink: 0;
+  transition: transform 0.12s ease, background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.stencil-chip:hover {
+  border-color: rgba(255, 255, 255, 0.34);
 }
 
 .stencil-chip.selected {
@@ -1497,6 +1503,10 @@ html, body {
   font-weight: 700;
   color: var(--limestone-paper);
   white-space: nowrap;
+}
+
+.stencil-bar-label svg {
+  color: var(--ochre);
 }
 
 .stencil-bar-btn {

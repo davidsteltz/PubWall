@@ -1316,31 +1316,95 @@ object TactileStrokeRenderer {
             strokeWidth = 2f
         )
 
-        // Move handle (top-left corner — EspressoInk knob)
-        drawCircle(color = LimestonePaperLight, radius = 15f, center = handles.moveHandle)
-        drawCircle(color = EspressoInk, radius = 12f, center = handles.moveHandle)
-        val cross = 4.8f
-        drawLine(LimestonePaperLight, handles.moveHandle + Offset(-cross, 0f), handles.moveHandle + Offset(cross, 0f), 1.8f)
-        drawLine(LimestonePaperLight, handles.moveHandle + Offset(0f, -cross), handles.moveHandle + Offset(0f, cross), 1.8f)
+        val knobOuterR = 16.5f
+        val knobInnerR = 13.5f
 
-        // Rotate handle (top stem — Terracotta knob)
-        drawCircle(color = LimestonePaperLight, radius = 15f, center = handles.rotateHandle)
-        drawCircle(color = TerracottaPrimary, radius = 12f, center = handles.rotateHandle)
-        drawCircle(
+        // Move handle (top-left corner — EspressoInk knob with 4-directional arrow)
+        val mh = handles.moveHandle
+        drawCircle(color = LimestonePaperLight, radius = knobOuterR, center = mh)
+        drawCircle(color = EspressoInk, radius = knobInnerR, center = mh)
+        val mLen = 7.0f
+        val mHead = 2.6f
+        val movePath = sc.basePath.apply {
+            rewind()
+            // Shafts
+            moveTo(mh.x - mLen, mh.y); lineTo(mh.x + mLen, mh.y)
+            moveTo(mh.x, mh.y - mLen); lineTo(mh.x, mh.y + mLen)
+            // North arrowhead
+            moveTo(mh.x - mHead, mh.y - mLen + mHead); lineTo(mh.x, mh.y - mLen); lineTo(mh.x + mHead, mh.y - mLen + mHead)
+            // South arrowhead
+            moveTo(mh.x - mHead, mh.y + mLen - mHead); lineTo(mh.x, mh.y + mLen); lineTo(mh.x + mHead, mh.y + mLen - mHead)
+            // West arrowhead
+            moveTo(mh.x - mLen + mHead, mh.y - mHead); lineTo(mh.x - mLen, mh.y); lineTo(mh.x - mLen + mHead, mh.y + mHead)
+            // East arrowhead
+            moveTo(mh.x + mLen - mHead, mh.y - mHead); lineTo(mh.x + mLen, mh.y); lineTo(mh.x + mLen - mHead, mh.y + mHead)
+        }
+        drawPath(
+            path = movePath,
             color = LimestonePaperLight,
-            radius = 4.6f,
-            center = handles.rotateHandle,
-            style = Stroke(width = 1.8f)
+            style = Stroke(width = 1.75f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
 
-        // Resize handle (bottom-right corner — OchreGold knob)
-        drawCircle(color = LimestonePaperLight, radius = 15f, center = handles.resizeHandle)
-        drawCircle(color = OchreGold, radius = 12f, center = handles.resizeHandle)
-        drawLine(
+        // Rotate handle (top stem — Terracotta knob with curved circular rotation arrow)
+        val rh = handles.rotateHandle
+        drawCircle(color = LimestonePaperLight, radius = knobOuterR, center = rh)
+        drawCircle(color = TerracottaPrimary, radius = knobInnerR, center = rh)
+        val rotArcR = 5.6f
+        val rotStroke = Stroke(width = 1.85f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawArc(
+            color = LimestonePaperLight,
+            startAngle = 65f,
+            sweepAngle = 270f,
+            useCenter = false,
+            topLeft = Offset(rh.x - rotArcR, rh.y - rotArcR),
+            size = Size(rotArcR * 2f, rotArcR * 2f),
+            style = rotStroke
+        )
+        val rotEndRad = Math.toRadians(335.0)
+        val tipX = rh.x + cos(rotEndRad).toFloat() * rotArcR
+        val tipY = rh.y + sin(rotEndRad).toFloat() * rotArcR
+        val backX = sin(rotEndRad).toFloat()
+        val backY = -cos(rotEndRad).toFloat()
+        val normX = cos(rotEndRad).toFloat()
+        val normY = sin(rotEndRad).toFloat()
+        val rotHeadPath = sc.basePath.apply {
+            rewind()
+            moveTo(tipX + backX * 3.3f + normX * 2.4f, tipY + backY * 3.3f + normY * 2.4f)
+            lineTo(tipX, tipY)
+            lineTo(tipX + backX * 3.3f - normX * 2.4f, tipY + backY * 3.3f - normY * 2.4f)
+        }
+        drawPath(path = rotHeadPath, color = LimestonePaperLight, style = rotStroke)
+
+        // Resize handle (bottom-right corner — OchreGold knob with diagonal two-directional arrow)
+        val sh = handles.resizeHandle
+        drawCircle(color = LimestonePaperLight, radius = knobOuterR, center = sh)
+        drawCircle(color = OchreGold, radius = knobInnerR, center = sh)
+        val diagRad = rad + PI * 0.25
+        val ux = cos(diagRad).toFloat()
+        val uy = sin(diagRad).toFloat()
+        val vx = -uy
+        val vy = ux
+        val rLen = 6.5f
+        val rBack = 3.1f
+        val rWing = 2.8f
+        val p1x = sh.x - ux * rLen
+        val p1y = sh.y - uy * rLen
+        val p2x = sh.x + ux * rLen
+        val p2y = sh.y + uy * rLen
+        val resizePath = sc.basePath.apply {
+            rewind()
+            moveTo(p1x, p1y); lineTo(p2x, p2y)
+            moveTo(p1x + ux * rBack + vx * rWing, p1y + uy * rBack + vy * rWing)
+            lineTo(p1x, p1y)
+            lineTo(p1x + ux * rBack - vx * rWing, p1y + uy * rBack - vy * rWing)
+            moveTo(p2x - ux * rBack + vx * rWing, p2y - uy * rBack + vy * rWing)
+            lineTo(p2x, p2y)
+            lineTo(p2x - ux * rBack - vx * rWing, p2y - uy * rBack - vy * rWing)
+        }
+        drawPath(
+            path = resizePath,
             color = EspressoInk,
-            start = handles.resizeHandle + Offset(-4f, -4f),
-            end = handles.resizeHandle + Offset(4f, 4f),
-            strokeWidth = 2f
+            style = Stroke(width = 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
     }
 
