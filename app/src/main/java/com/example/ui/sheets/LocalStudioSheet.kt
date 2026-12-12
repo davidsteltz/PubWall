@@ -251,10 +251,16 @@ fun LocalArtistStudioSheet(
                         accent = if (isQuotaExhausted) MaterialTheme.colorScheme.error else TerracottaPrimary,
                         modifier = Modifier.weight(1f)
                     )
-                    val toolCountFootnote = if (profile.isStreetKitUnlocked) {
-                        "${profile.unlockedTools().size}/${DrawingTool.entries.size} tools · Street Kit"
-                    } else {
-                        "${profile.unlockedAtelierTools().size}/${DrawingTool.atelierTools.size} tools"
+                    val visibleStudioToolsCount = DrawingTool.atelierTools.size +
+                        (if (profile.isDraftingKitUnlocked) DrawingTool.draftingKitTools.size else 0) +
+                        (if (profile.isStreetKitUnlocked) DrawingTool.streetKitTools.size else 0)
+                    val toolCountFootnote = when {
+                        profile.isStreetKitUnlocked ->
+                            "${profile.unlockedTools().size}/${DrawingTool.entries.size} tools · Drafting & Street"
+                        profile.isDraftingKitUnlocked ->
+                            "${profile.unlockedTools().size}/$visibleStudioToolsCount tools · Drafting Kit"
+                        else ->
+                            "${profile.unlockedAtelierTools().size}/${DrawingTool.atelierTools.size} tools"
                     }
                     LocalMetricCard(
                         title = stringResource(R.string.studio_total_strokes),
@@ -343,10 +349,10 @@ fun LocalArtistStudioSheet(
                 }
             }
 
-            val visibleStudioTools = if (profile.isStreetKitUnlocked) {
-                DrawingTool.entries
-            } else {
-                DrawingTool.atelierTools
+            val visibleStudioTools = buildList {
+                addAll(DrawingTool.atelierTools)
+                if (profile.isDraftingKitUnlocked) addAll(DrawingTool.draftingKitTools)
+                if (profile.isStreetKitUnlocked) addAll(DrawingTool.streetKitTools)
             }
             items(visibleStudioTools) { tool ->
                 val unlocked = tool.isUnlocked(profile.totalStrokes, profile.activeDays)

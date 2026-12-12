@@ -108,6 +108,8 @@ fun toolIcon(tool: DrawingTool): ImageVector = when (tool) {
     DrawingTool.FELT_MARKER -> PubWallIcons.Draw
     DrawingTool.SUMI_BRUSH -> PubWallIcons.Brush
     DrawingTool.GOUACHE_PAINT -> PubWallIcons.FormatPaint
+    DrawingTool.TECHNICAL_PEN -> PubWallIcons.TechnicalPen
+    DrawingTool.BLUEPRINT_CHALK -> PubWallIcons.BlueprintChalk
     DrawingTool.SPRAY_FINE, DrawingTool.SPRAY_MIST, DrawingTool.SPRAY_FAT -> PubWallIcons.SprayCan
 }
 
@@ -377,10 +379,16 @@ fun ArtistStudioSheet(
                         accent = if (uiState.isQuotaExhausted) MaterialTheme.colorScheme.error else TerracottaPrimary,
                         modifier = Modifier.weight(1f)
                     )
-                    val toolCountFootnote = if (uiState.profile.isStreetKitUnlocked) {
-                        "${uiState.profile.unlockedTools().size}/${DrawingTool.entries.size} tools · Street Kit"
-                    } else {
-                        "${uiState.profile.unlockedAtelierTools().size}/${DrawingTool.atelierTools.size} tools"
+                    val visibleStudioToolsCount = DrawingTool.atelierTools.size +
+                        (if (uiState.profile.isDraftingKitUnlocked) DrawingTool.draftingKitTools.size else 0) +
+                        (if (uiState.profile.isStreetKitUnlocked) DrawingTool.streetKitTools.size else 0)
+                    val toolCountFootnote = when {
+                        uiState.profile.isStreetKitUnlocked ->
+                            "${uiState.profile.unlockedTools().size}/${DrawingTool.entries.size} tools · Drafting & Street"
+                        uiState.profile.isDraftingKitUnlocked ->
+                            "${uiState.profile.unlockedTools().size}/$visibleStudioToolsCount tools · Drafting Kit"
+                        else ->
+                            "${uiState.profile.unlockedAtelierTools().size}/${DrawingTool.atelierTools.size} tools"
                     }
                     StudioMetricCard(
                         title = stringResource(R.string.studio_total_strokes),
@@ -469,10 +477,10 @@ fun ArtistStudioSheet(
                 }
             }
 
-            val visibleStudioTools = if (uiState.profile.isStreetKitUnlocked) {
-                DrawingTool.entries
-            } else {
-                DrawingTool.atelierTools
+            val visibleStudioTools = buildList {
+                addAll(DrawingTool.atelierTools)
+                if (uiState.profile.isDraftingKitUnlocked) addAll(DrawingTool.draftingKitTools)
+                if (uiState.profile.isStreetKitUnlocked) addAll(DrawingTool.streetKitTools)
             }
             items(visibleStudioTools) { tool ->
                 val unlocked = tool.isUnlocked(uiState.profile.totalStrokes, uiState.profile.activeDays)

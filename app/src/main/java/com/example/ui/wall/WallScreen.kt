@@ -129,6 +129,7 @@ import com.example.ui.canvas.CameraBoundPresenceOverlay
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.GalleryStrollHelper
 import com.example.ui.canvas.InfiniteWallCanvas
+import com.example.ui.canvas.ActiveDraftingGuideControlBar
 import com.example.ui.canvas.ActiveStencilControlBar
 import com.example.ui.canvas.ConfirmDeleteSelectedStrokesDialog
 import com.example.ui.canvas.PresenceNib
@@ -628,6 +629,8 @@ fun WallScreen(
             surfaceTone = uiState.activeSurfaceTone,
             activeStencil = if (uiState.wallGazerMode) null else uiState.activeStencil,
             onUpdateStencil = { viewModel.updateActiveStencil(it) },
+            activeGuide = if (uiState.wallGazerMode) null else uiState.activeGuide,
+            onUpdateGuide = { viewModel.updateActiveGuide(it) },
             onInspectTap = { worldPoint ->
                 selectedArea = null
                 val hit = StrokeHitTester.findNearestStroke(
@@ -1074,19 +1077,19 @@ fun WallScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (unlocked.isSecretKit) {
-                                        stringResource(R.string.street_kit_surprise_title)
-                                    } else {
-                                        "Medium Unlocked: ${unlocked.displayName}"
+                                    text = when {
+                                        unlocked.isSecretKit -> stringResource(R.string.street_kit_surprise_title)
+                                        unlocked.isDraftingKit -> stringResource(R.string.drafting_kit_unlock_title)
+                                        else -> "Medium Unlocked: ${unlocked.displayName}"
                                     },
                                     style = MaterialTheme.typography.titleSmall,
                                     color = LimestonePaperLight
                                 )
                                 Text(
-                                    text = if (unlocked.isSecretKit) {
-                                        stringResource(R.string.street_kit_surprise_subtitle)
-                                    } else {
-                                        unlocked.subtitle
+                                    text = when {
+                                        unlocked.isSecretKit -> stringResource(R.string.street_kit_surprise_subtitle)
+                                        unlocked.isDraftingKit -> stringResource(R.string.drafting_kit_unlock_subtitle)
+                                        else -> unlocked.subtitle
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = LimestonePaperLight.copy(alpha = 0.78f)
@@ -1097,10 +1100,10 @@ fun WallScreen(
                                 modifier = Modifier.testTag("equip_unlocked_button")
                             ) {
                                 Text(
-                                    text = if (unlocked.isSecretKit) {
-                                        stringResource(R.string.street_kit_surprise_action)
-                                    } else {
-                                        "Equip"
+                                    text = when {
+                                        unlocked.isSecretKit -> stringResource(R.string.street_kit_surprise_action)
+                                        unlocked.isDraftingKit -> stringResource(R.string.drafting_kit_unlock_action)
+                                        else -> "Equip"
                                     },
                                     color = OchreGold
                                 )
@@ -2022,6 +2025,14 @@ fun WallScreen(
                             soundEngine.playStencilTap()
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
+                    },
+                    activeGuide = uiState.activeGuide,
+                    onSelectDraftingGuide = { guideType ->
+                        viewModel.selectDraftingGuide(guideType)
+                        if (guideType != null) {
+                            soundEngine.playStencilTap()
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
                     }
                 )
             }
@@ -2037,6 +2048,20 @@ fun WallScreen(
                     onRotateRight = { viewModel.adjustStencilRotation(15f) },
                     onCenter = { viewModel.centerActiveStencil() },
                     onClear = { viewModel.clearActiveStencil() }
+                )
+            }
+
+            // Floating Drafting Guide Quick Bar when a Ruler, Protractor, or Compass is placed
+            uiState.activeGuide?.let { placedGuide ->
+                ActiveDraftingGuideControlBar(
+                    guide = placedGuide,
+                    onSmaller = { viewModel.adjustGuideSize(0.84f) },
+                    onLarger = { viewModel.adjustGuideSize(1.19f) },
+                    onRotateLeft = { viewModel.adjustGuideRotation(-15f) },
+                    onRotateRight = { viewModel.adjustGuideRotation(15f) },
+                    onResetRotation = { viewModel.resetGuideRotation() },
+                    onCenter = { viewModel.centerActiveGuide() },
+                    onClear = { viewModel.clearActiveGuide() }
                 )
             }
 
@@ -2785,6 +2810,8 @@ private fun CameraBoundWallCanvas(
     surfaceTone: com.example.data.StudioSurfaceTone,
     activeStencil: com.example.data.StencilMask?,
     onUpdateStencil: (com.example.data.StencilMask) -> Unit,
+    activeGuide: com.example.data.DraftingGuide?,
+    onUpdateGuide: (com.example.data.DraftingGuide) -> Unit,
     onInspectTap: (com.example.data.StrokePoint) -> Unit,
     onSelectWorldRect: (Float, Float, Float, Float) -> Unit,
     onViewportSizeChanged: (IntSize) -> Unit,
@@ -2823,6 +2850,8 @@ private fun CameraBoundWallCanvas(
         surfaceTone = surfaceTone,
         activeStencil = activeStencil,
         onUpdateStencil = onUpdateStencil,
+        activeGuide = activeGuide,
+        onUpdateGuide = onUpdateGuide,
         onInspectTap = onInspectTap,
         onSelectWorldRect = onSelectWorldRect,
         onViewportSizeChanged = onViewportSizeChanged,

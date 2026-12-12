@@ -1389,33 +1389,47 @@ html, body {
   flex-shrink: 0;
 }
 
-/* 1,000-Stroke Secret Street Kit & Hold-and-Spray Stencils */
+/* 300-Stroke Drafting Kit & 1,000-Stroke Street Kit */
 .kit-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .kit-tab {
+  flex: 1 1 0;
+  min-width: 0;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: var(--charcoal-elevated);
   color: var(--limestone-paper);
   border-radius: var(--radius-pill);
-  padding: 7px 12px;
+  padding: 7px 10px;
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .kit-tab.selected[data-kit="atelier"] {
   background: var(--terracotta);
   border-color: var(--ochre);
   color: #FFFFFF;
+}
+
+.kit-tab[data-kit="drafting"] {
+  border-color: rgba(122, 166, 214, 0.45);
+  color: #B4D2F0;
+}
+
+.kit-tab.selected[data-kit="drafting"] {
+  background: #2D4B73;
+  border-color: rgba(232, 240, 248, 0.72);
+  color: #FBF8F2;
 }
 
 .kit-tab[data-kit="street"] {
@@ -1471,6 +1485,12 @@ html, body {
   color: var(--espresso);
 }
 
+.stencil-chip.guide-chip.selected {
+  background: #2D4B73;
+  border-color: #E8F0F8;
+  color: #FBF8F2;
+}
+
 .stencil-chip.none-chip.selected {
   background: var(--terracotta);
   border-color: var(--ochre);
@@ -1492,6 +1512,10 @@ html, body {
   scrollbar-width: none;
 }
 
+.stencil-bar.guide-bar {
+  border-color: rgba(122, 166, 214, 0.62);
+}
+
 .stencil-bar::-webkit-scrollbar { display: none; }
 
 .stencil-bar-label {
@@ -1507,6 +1531,10 @@ html, body {
 
 .stencil-bar-label svg {
   color: var(--ochre);
+}
+
+.stencil-bar.guide-bar .stencil-bar-label svg {
+  color: #9BC2EA;
 }
 
 .stencil-bar-btn {

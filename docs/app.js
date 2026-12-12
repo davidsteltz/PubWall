@@ -1,12 +1,14 @@
 import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=43";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
-import { StudioSoundEngine } from "./studio-audio.js?v=40";
+import { StudioSoundEngine } from "./studio-audio.js?v=41";
 import { PresenceNibOverlay } from "./presence.js?v=2";
 import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
   ATELIER_TOOLS,
   BLEND_MODES,
+  DRAFTING_GUIDE_TYPES,
+  DRAFTING_KIT_TOOLS,
   DRAWING_TOOLS,
   GRID_STYLES,
   MASTER_PIGMENTS,
@@ -18,9 +20,12 @@ import {
   WALL_SECTOR_SIZE,
   WallTileCache,
   argbToRgba,
+  beginDraftingGuideSnap,
   chunkIdFor,
+  computeDraftingGuideHandles,
   computeMinimapFitBounds,
   computeStencilScreenHandles,
+  drawActiveDraftingGuideOverlay,
   drawActiveStencilOverlay,
   drawArtistThumbnail,
   drawDraftOpaqueSegments,
@@ -32,20 +37,24 @@ import {
   findContiguousStrokeIds,
   findNearestStroke,
   findStrokesInRect,
+  isDraftingKitUnlocked,
   isMasterPaletteUnlocked,
   isMasterPigment,
   isStreetKitUnlocked,
   isToolUnlocked,
   masterPaletteProgress,
   parseSector,
+  projectDraftingGuidePoints,
   renderNibPreview,
   sanitizeCustomArtistName,
+  sanitizeDraftingGuide,
   sanitizeStencil,
   sectorCoord,
+  snapAngleWithMagnet,
   studioSurfaceToneById,
   toolById,
   toolProgress
-} from "./renderer.js?v=48";
+} from "./renderer.js?v=49";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -416,7 +425,12 @@ const state = {
   strokeOpacity: toolById(localStore.profile.selectedTool).defaultOpacity,
   selectedBlendMode: "normal",
   activeStencil: null,
-  activeKitTab: toolById(localStore.profile.selectedTool).isSecretKit ? "street" : "atelier",
+  activeGuide: null,
+  activeKitTab: toolById(localStore.profile.selectedTool).isSecretKit
+    ? "street"
+    : toolById(localStore.profile.selectedTool).isDraftingKit
+      ? "drafting"
+      : "atelier",
   camera: urlSpot ? { ...urlSpot } : {
     centerX: localStore.profile.lastViewportX,
     centerY: localStore.profile.lastViewportY,
@@ -746,8 +760,12 @@ function clampPublicSelectionIfNeeded() {
     state.strokeOpacity = state.selectedTool.defaultOpacity;
   }
   if (!isStreetKitUnlocked(p.totalStrokes)) {
-    state.activeKitTab = "atelier";
+    if (state.activeKitTab === "street") state.activeKitTab = "atelier";
     state.activeStencil = null;
+  }
+  if (!isDraftingKitUnlocked(p.totalStrokes)) {
+    if (state.activeKitTab === "drafting") state.activeKitTab = "atelier";
+    state.activeGuide = null;
   }
   if (isMasterPigment(state.selectedColor) && !isMasterPaletteUnlocked(p.totalStrokes, p.activeDays)) {
     state.selectedColor = ATELIER_PIGMENTS[0].argb;
@@ -1669,8 +1687,12 @@ const elInspector = document.getElementById("inspector-card");
 const elPigmentDrawer = document.getElementById("pigment-drawer");
 const elKitTabs = document.getElementById("kit-tabs");
 const elKitTabAtelier = document.getElementById("kit-tab-atelier");
+const elKitTabDrafting = document.getElementById("kit-tab-drafting");
 const elKitTabStreet = document.getElementById("kit-tab-street");
 const elToolSectionLabel = document.getElementById("tool-section-label");
+const elGuideSection = document.getElementById("guide-section");
+const elGuideRow = document.getElementById("guide-row");
+const elGuideBar = document.getElementById("guide-bar");
 const elStencilSection = document.getElementById("stencil-section");
 const elStencilRow = document.getElementById("stencil-row");
 const elStencilBar = document.getElementById("stencil-bar");
@@ -1784,6 +1806,20 @@ function stencilShapeIconSvg(shapeId, size = 18) {
   }
 }
 
+function draftingGuideIconSvg(typeId, size = 18) {
+  const attrs = `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"`;
+  switch (typeId) {
+    case "ruler":
+      return `<svg ${attrs}><path d="M3.8 15.8 15.8 3.8l4.4 4.4-12 12-4.4-4.4Z"/><path d="M13.2 6.4l1.7 1.7"/><path d="M10.4 9.2l2.1 2.1"/><path d="M7.6 12l1.7 1.7"/></svg>`;
+    case "protractor":
+      return `<svg ${attrs}><path d="M3 17a9 9 0 0 1 18 0Z"/><path d="M7.8 17a4.2 4.2 0 0 1 8.4 0"/><path d="M12 8v2.6"/><path d="M5.7 10.7l1.8 1.8"/><path d="M18.3 10.7l-1.8 1.8"/></svg>`;
+    case "compass":
+      return `<svg ${attrs}><circle cx="12" cy="5.5" r="2"/><path d="M12 2.5v1"/><path d="M11 7.3L5.5 21"/><path d="M13 7.3L18.5 21"/><path d="M7.8 14.5a6.5 6.5 0 0 0 8.4 0"/></svg>`;
+    default:
+      return stencilShapeIconSvg(null, size);
+  }
+}
+
 function toolSwatchSvg(toolId, colorArgb, opacity = 1) {
   const op = Math.max(0.42, Math.min(1, Number(opacity) || 1));
   const c = (alpha = 1) => argbToRgba(colorArgb, op * alpha);
@@ -1862,6 +1898,23 @@ function toolSwatchSvg(toolId, colorArgb, opacity = 1) {
         <circle cx="47" cy="9.5" r="1.1" fill="${c(0.48)}"/>
         <circle cx="52" cy="14.5" r="1.0" fill="${c(0.42)}"/>
       </svg>`;
+    case "technical_pen":
+      // Razor-crisp architectural fineliner line with precision dimension ticks
+      return `<svg ${attrs}>
+        <path d="M8 15 L56 11" stroke="${c(0.96)}" stroke-width="1.55" stroke-linecap="round"/>
+        <path d="M11 11.5 L11 18.5 M53 7.5 L53 14.5" stroke="${c(0.55)}" stroke-width="1.1" stroke-linecap="round"/>
+        <path d="M24 12.2 L24 15.2 M38 11.1 L38 14.1" stroke="${c(0.45)}" stroke-width="1.0" stroke-linecap="round"/>
+      </svg>`;
+    case "blueprint_chalk":
+      // Crisp fine architectural drafting chalk with light dusty grain
+      return `<svg ${attrs}>
+        <path d="M9 16 L55 10" stroke="${c(0.46)}" stroke-width="4.4" stroke-linecap="round"/>
+        <path d="M9 16 L55 10" stroke="${c(0.86)}" stroke-width="2.1" stroke-linecap="round"/>
+        <circle cx="17" cy="11.5" r="0.85" fill="${c(0.52)}"/>
+        <circle cx="29" cy="16.2" r="0.85" fill="${c(0.48)}"/>
+        <circle cx="41" cy="9.2" r="0.9" fill="${c(0.5)}"/>
+        <circle cx="49" cy="14.2" r="0.8" fill="${c(0.46)}"/>
+      </svg>`;
     case "spray_fat":
       // Heavy bold fat-cap graffiti flare with dense splatter halo & paint drip
       return `<svg ${attrs}>
@@ -1893,6 +1946,10 @@ function toolIconSvg(toolId, size = 15) {
       return `<svg ${attrs}><path d="M19.5 3.5c.8.8.8 2 0 2.8l-6.8 6.8-2.8-2.8 6.8-6.8c.8-.8 2-.8 2.8 0z"/><path d="M9.9 10.3c-2.2.4-3.7 1.9-4.1 4.1-.3 1.7-1.2 2.8-2.3 3.4 2.3.9 5.5.7 7.3-1.1 1.4-1.4 1.6-3.3 1.1-4.8z"/></svg>`;
     case "gouache_paint":
       return `<svg ${attrs}><path d="M16 3l5 5-5.5 5.5-5-5L16 3z"/><path d="M10.5 8.5l5 5"/><path d="M10.5 8.5L5.2 13.8a3.2 3.2 0 0 0 0 4.5l.5.5a3.2 3.2 0 0 0 4.5 0l5.3-5.3"/><path d="M7.5 16.5l2-2"/></svg>`;
+    case "technical_pen":
+      return `<svg ${attrs}><path d="M17.5 3.5l3 3-9.5 9.5-3-3 9.5-9.5z"/><path d="M8 13l-2.5 5.5 5.5-2.5"/><path d="M5.5 18.5L3.5 20.5"/><path d="M14.5 6.5l3 3"/></svg>`;
+    case "blueprint_chalk":
+      return `<svg ${attrs}><path d="M15.5 3.5l5 5-10 10-5-5 10-10z"/><path d="M5.5 13.5L3.5 18l4.5-2"/><path d="M12.5 6.5l5 5"/><circle cx="19" cy="18.5" r="0.9" fill="currentColor" stroke="none"/></svg>`;
     case "spray_fine":
       return `<svg ${attrs}><rect x="5" y="10" width="9" height="11" rx="1.8"/><path d="M7.5 10V7.5h4V10"/><path d="M9.5 7.5V5.5"/><path d="M14.5 6.5h4.5"/><circle cx="20.5" cy="6.5" r="0.9" fill="currentColor" stroke="none"/></svg>`;
     case "spray_mist":
@@ -2375,6 +2432,9 @@ function renderCanvas(options = null) {
 
   if (!state.wallGazer && state.activeStencil) {
     drawActiveStencilOverlay(ctx, state.activeStencil, viewW, viewH, state.camera);
+  }
+  if (!state.wallGazer && state.activeGuide) {
+    drawActiveDraftingGuideOverlay(ctx, state.activeGuide, viewW, viewH, state.camera, activeGuideSnap);
   }
 
   if (state.selectedArea && !state.selectionBox) {
@@ -3439,6 +3499,8 @@ let drawingActive = false;
 let activeStrokePointerId = null;
 let activePenPointerId = null;
 let activeStencilHandle = null; // null | "move" | "rotate" | "resize"
+let activeGuideHandle = null; // null | "move" | "rotate" | "resize"
+let activeGuideSnap = null;
 let sprayHoldTimer = null;
 let sprayHoldAnchor = null;
 let sprayHoldTick = 0;
@@ -3483,10 +3545,22 @@ function hitTestActiveStencilHandle(clientX, clientY) {
   return null;
 }
 
+function hitTestActiveGuideHandle(clientX, clientY) {
+  if (state.wallGazer || !state.activeGuide) return null;
+  const handles = computeDraftingGuideHandles(state.activeGuide, viewW, viewH, state.camera);
+  const hitR = 26;
+  if (Math.hypot(clientX - handles.moveHandle.x, clientY - handles.moveHandle.y) <= hitR) return "move";
+  if (handles.rotateHandle && Math.hypot(clientX - handles.rotateHandle.x, clientY - handles.rotateHandle.y) <= hitR) return "rotate";
+  if (Math.hypot(clientX - handles.resizeHandle.x, clientY - handles.resizeHandle.y) <= hitR) return "resize";
+  return null;
+}
+
 function resetAllCanvasPointers() {
   stopSprayHoldDwell();
   studioAudio.endStroke();
   activeStencilHandle = null;
+  activeGuideHandle = null;
+  activeGuideSnap = null;
   if (drawingActive && state.draftPoints.length > 0) {
     drawingActive = false;
     finishDraftStroke();
@@ -3529,14 +3603,21 @@ function readEventPressure(evt) {
 
 function appendDraftSample(clientX, clientY, pressure = -1) {
   state.hasUserMovedCamera = true;
-  const pt = screenToWorld(clientX, clientY);
-  if (typeof pressure === "number" && pressure >= 0) pt.p = pressure;
-  const prev = state.draftPoints[state.draftPoints.length - 1];
-  if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.2) {
-    state.draftPoints.push(pt);
-    return true;
+  const rawPt = screenToWorld(clientX, clientY);
+  const snappedPts =
+    activeGuideSnap && state.activeGuide
+      ? projectDraftingGuidePoints(state.activeGuide, activeGuideSnap, rawPt)
+      : [rawPt];
+  let added = false;
+  for (const pt of snappedPts) {
+    if (typeof pressure === "number" && pressure >= 0) pt.p = pressure;
+    const prev = state.draftPoints[state.draftPoints.length - 1];
+    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.2) {
+      state.draftPoints.push(pt);
+      added = true;
+    }
   }
-  return false;
+  return added;
 }
 
 // Prevent iOS/iPadOS/Android default scroll, pinch-zoom, and Apple Pencil Scribble from hijacking canvas gestures
@@ -3622,10 +3703,16 @@ if (window.PointerEvent) {
     panVelY = 0;
     panLastMoveTs = performance.now();
 
-    // Check direct-manipulation stencil handles before starting draw or pan
+    // Check direct-manipulation stencil & drafting guide handles before starting draw or pan
     const hitHandle = hitTestActiveStencilHandle(e.clientX, e.clientY);
     if (hitHandle) {
       activeStencilHandle = hitHandle;
+      activeStrokePointerId = e.pointerId;
+      return;
+    }
+    const hitGuideHandle = hitTestActiveGuideHandle(e.clientX, e.clientY);
+    if (hitGuideHandle) {
+      activeGuideHandle = hitGuideHandle;
       activeStrokePointerId = e.pointerId;
       return;
     }
@@ -3651,7 +3738,11 @@ if (window.PointerEvent) {
       drawingActive = true;
       activeStrokePointerId = e.pointerId;
       state.draftSeed = Math.floor(1 + Math.random() * 99999999);
-      const startWorld = screenToWorld(e.clientX, e.clientY);
+      const rawStart = screenToWorld(e.clientX, e.clientY);
+      activeGuideSnap = !state.wallGazer && state.activeGuide
+        ? beginDraftingGuideSnap(state.activeGuide, rawStart, state.camera)
+        : null;
+      const startWorld = activeGuideSnap ? { x: activeGuideSnap.point.x, y: activeGuideSnap.point.y } : rawStart;
       const startP = readEventPressure(e);
       if (startP >= 0) startWorld.p = startP;
       state.draftPoints = [startWorld];
@@ -3680,6 +3771,8 @@ if (window.PointerEvent) {
     if (activePenPointerId === null && touchPts.length >= 2) {
       stopSprayHoldDwell();
       activeStencilHandle = null;
+      activeGuideHandle = null;
+      activeGuideSnap = null;
       const dist = Math.hypot(touchPts[1].x - touchPts[0].x, touchPts[1].y - touchPts[0].y);
       const center = {
         x: (touchPts[0].x + touchPts[1].x) * 0.5,
@@ -3721,6 +3814,32 @@ if (window.PointerEvent) {
         const distPx = Math.hypot(e.clientX - scx, e.clientY - scy);
         const nextRadius = Math.max(28, Math.min(560, distPx / (state.camera.zoom * 1.42 * 1.414)));
         state.activeStencil = sanitizeStencil({ ...st, size: nextRadius });
+      }
+      scheduleRender({ hud: false, minimap: false });
+      return;
+    }
+
+    if (activeGuideHandle && state.activeGuide) {
+      const g = state.activeGuide;
+      const scx = viewW * 0.5 + (g.cx - state.camera.centerX) * state.camera.zoom;
+      const scy = viewH * 0.5 + (g.cy - state.camera.centerY) * state.camera.zoom;
+      if (activeGuideHandle === "move") {
+        state.activeGuide = sanitizeDraftingGuide({
+          ...g,
+          cx: g.cx + dx / state.camera.zoom,
+          cy: g.cy + dy / state.camera.zoom
+        });
+      } else if (activeGuideHandle === "rotate") {
+        const rawAngleDeg = ((Math.atan2(e.clientY - scy, e.clientX - scx) + Math.PI * 0.5) * 180) / Math.PI;
+        state.activeGuide = sanitizeDraftingGuide({ ...g, rotation: snapAngleWithMagnet(rawAngleDeg) });
+      } else if (activeGuideHandle === "resize") {
+        const distWorld = Math.hypot(e.clientX - scx, e.clientY - scy) / Math.max(0.05, state.camera.zoom);
+        if (g.type === "compass") {
+          const armDeg = (Math.atan2(e.clientY - scy, e.clientX - scx) * 180) / Math.PI;
+          state.activeGuide = sanitizeDraftingGuide({ ...g, size: distWorld, rotation: armDeg });
+        } else {
+          state.activeGuide = sanitizeDraftingGuide({ ...g, size: distWorld });
+        }
       }
       scheduleRender({ hud: false, minimap: false });
       return;
@@ -3798,12 +3917,20 @@ if (window.PointerEvent) {
       renderCanvas();
       return;
     }
+    if (activeGuideHandle && wasStrokePointer) {
+      activeGuideHandle = null;
+      activeStrokePointerId = null;
+      renderCanvas();
+      renderHUD();
+      return;
+    }
 
     const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
     if (!multiTouchActive) {
       if (effectiveMode === "draw" && drawingActive && wasStrokePointer) {
         drawingActive = false;
         activeStrokePointerId = null;
+        activeGuideSnap = null;
         finishDraftStroke();
       } else if (effectiveMode === "zoom" && state.zoomBox && wasStrokePointer) {
         const box = state.zoomBox;
@@ -4904,6 +5031,7 @@ function renderHUD() {
   if (state.newlyUnlockedTool) {
     const unlocked = state.newlyUnlockedTool;
     const isSurpriseKit = Boolean(unlocked.isSecretKit);
+    const isDraftingUnlock = Boolean(unlocked.isDraftingKit);
     elUnlockBanner.classList.remove("hidden");
     elUnlockBanner.innerHTML = isSurpriseKit
       ? `
@@ -4911,13 +5039,20 @@ function renderHUD() {
         <button class="banner-action" id="btn-equip-unlocked">Equip Spray</button>
         <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
       `
-      : `
+      : isDraftingUnlock
+        ? `
+        <span><strong>Unlocked: Technical Drawings Kit!</strong> 300 strokes — Ruler, Protractor, Compass &amp; 2 drafting nibs are now in your brush drawer.</span>
+        <button class="banner-action" id="btn-equip-unlocked">Open Drafting</button>
+        <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
+      `
+        : `
         <span>Unlocked <strong>${escapeHtml(unlocked.displayName)}</strong>!</span>
         <button class="banner-action" id="btn-equip-unlocked">Equip</button>
         <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
       `;
     document.getElementById("btn-equip-unlocked").onclick = () => {
       if (isSurpriseKit) state.activeKitTab = "street";
+      else if (isDraftingUnlock) state.activeKitTab = "drafting";
       selectTool(unlocked);
       state.newlyUnlockedTool = null;
       renderHUD();
@@ -5277,24 +5412,43 @@ function renderHUD() {
     });
   }
 
-  // Tool chips & Secret 1,000-Stroke Street Kit (unlocked immediately inside active Private Studios!)
+  // Tool chips, 300-Stroke Drafting Kit & 1,000-Stroke Street Kit (all unlocked inside Private Studios!)
+  const draftingUnlocked = studioAllUnlocked || isDraftingKitUnlocked(profile.totalStrokes);
   const streetUnlocked = studioAllUnlocked || isStreetKitUnlocked(profile.totalStrokes);
   if (!streetUnlocked) {
-    state.activeKitTab = "atelier";
+    if (state.activeKitTab === "street") state.activeKitTab = "atelier";
     if (state.activeStencil) {
       state.activeStencil = null;
     }
   }
+  if (!draftingUnlocked) {
+    if (state.activeKitTab === "drafting") state.activeKitTab = "atelier";
+    if (state.activeGuide) {
+      state.activeGuide = null;
+    }
+  }
+  const hasExtraKits = draftingUnlocked || streetUnlocked;
   if (elKitTabs) {
-    elKitTabs.classList.toggle("hidden", !streetUnlocked);
-    if (streetUnlocked) {
-      elKitTabAtelier?.classList.toggle("selected", state.activeKitTab !== "street");
-      elKitTabAtelier?.setAttribute("aria-selected", state.activeKitTab !== "street" ? "true" : "false");
+    elKitTabs.classList.toggle("hidden", !hasExtraKits);
+    if (hasExtraKits) {
+      elKitTabDrafting?.classList.toggle("hidden", !draftingUnlocked);
+      elKitTabStreet?.classList.toggle("hidden", !streetUnlocked);
+      const isAtelierTab = state.activeKitTab !== "street" && state.activeKitTab !== "drafting";
+      elKitTabAtelier?.classList.toggle("selected", isAtelierTab);
+      elKitTabAtelier?.setAttribute("aria-selected", isAtelierTab ? "true" : "false");
+      elKitTabDrafting?.classList.toggle("selected", state.activeKitTab === "drafting");
+      elKitTabDrafting?.setAttribute("aria-selected", state.activeKitTab === "drafting" ? "true" : "false");
       elKitTabStreet?.classList.toggle("selected", state.activeKitTab === "street");
       elKitTabStreet?.setAttribute("aria-selected", state.activeKitTab === "street" ? "true" : "false");
       if (elKitTabAtelier) {
         elKitTabAtelier.onclick = () => {
           state.activeKitTab = "atelier";
+          renderHUD();
+        };
+      }
+      if (elKitTabDrafting) {
+        elKitTabDrafting.onclick = () => {
+          state.activeKitTab = "drafting";
           renderHUD();
         };
       }
@@ -5307,12 +5461,21 @@ function renderHUD() {
     }
   }
 
+  const showingDrafting = draftingUnlocked && state.activeKitTab === "drafting";
   const showingStreet = streetUnlocked && state.activeKitTab === "street";
   if (elToolSectionLabel) {
-    elToolSectionLabel.textContent = showingStreet ? "SPRAY PAINT CANS" : "BRUSHES & MEDIUMS";
+    elToolSectionLabel.textContent = showingStreet
+      ? "SPRAY PAINT CANS"
+      : showingDrafting
+        ? "DRAFTING NIBS"
+        : "BRUSHES & MEDIUMS";
   }
 
-  const toolsToShow = showingStreet ? STREET_KIT_TOOLS : ATELIER_TOOLS;
+  const toolsToShow = showingStreet
+    ? STREET_KIT_TOOLS
+    : showingDrafting
+      ? DRAFTING_KIT_TOOLS
+      : ATELIER_TOOLS;
   elToolRow.innerHTML = toolsToShow.map((tool) => {
     const unlocked = studioAllUnlocked || isToolUnlocked(tool, profile.totalStrokes, profile.activeDays);
     const selected = state.selectedTool.id === tool.id;
@@ -5329,6 +5492,23 @@ function renderHUD() {
     btn.onclick = () => selectTool(toolById(btn.dataset.tool));
   });
 
+  // Drafting Guide picker inside Drafting Kit tab (bespoke icons — works with any active brush)
+  if (elGuideSection && elGuideRow) {
+    elGuideSection.classList.toggle("hidden", !showingDrafting);
+    if (showingDrafting) {
+      const currentGuide = state.activeGuide?.type || null;
+      elGuideRow.innerHTML = [
+        `<button type="button" class="stencil-chip none-chip ${!currentGuide ? "selected" : ""}" data-guide="" title="No drafting guide" aria-label="No drafting guide" aria-pressed="${!currentGuide ? "true" : "false"}">${draftingGuideIconSvg(null, 17)}</button>`,
+        ...DRAFTING_GUIDE_TYPES.map(
+          (g) => `<button type="button" class="stencil-chip guide-chip ${currentGuide === g.id ? "selected" : ""}" data-guide="${g.id}" title="${escapeHtml(g.displayName)} guide" aria-label="${escapeHtml(g.displayName)} guide" aria-pressed="${currentGuide === g.id ? "true" : "false"}">${draftingGuideIconSvg(g.id, 18)}</button>`
+        )
+      ].join("");
+      elGuideRow.querySelectorAll(".stencil-chip").forEach((btn) => {
+        btn.onclick = () => selectDraftingGuide(btn.dataset.guide || null);
+      });
+    }
+  }
+
   // Stencil picker inside Street Kit tab (bespoke shape icons)
   if (elStencilSection && elStencilRow) {
     elStencilSection.classList.toggle("hidden", !showingStreet);
@@ -5343,6 +5523,64 @@ function renderHUD() {
       elStencilRow.querySelectorAll(".stencil-chip").forEach((btn) => {
         btn.onclick = () => selectStencilShape(btn.dataset.stencil || null);
       });
+    }
+  }
+
+  // Floating Active Drafting Guide Quick Bar above bottom dock
+  if (elGuideBar) {
+    const g = !state.wallGazer && draftingUnlocked ? state.activeGuide : null;
+    elGuideBar.classList.toggle("hidden", !g);
+    if (g) {
+      const guideMeta = DRAFTING_GUIDE_TYPES.find((item) => item.id === g.type) || DRAFTING_GUIDE_TYPES[0];
+      const metric = g.type === "compass" ? `R ${Math.round(g.size)}` : `${Math.round(g.rotation)}°`;
+      const showRotate = g.type !== "compass";
+      elGuideBar.innerHTML = `
+        <span class="stencil-bar-label">${draftingGuideIconSvg(guideMeta.id, 15)}<span>${escapeHtml(guideMeta.displayName)} · ${metric}</span></span>
+        <button class="stencil-bar-btn" id="btn-guide-smaller" title="Smaller guide">−</button>
+        <button class="stencil-bar-btn" id="btn-guide-larger" title="Larger guide">+</button>
+        ${showRotate ? `<button class="stencil-bar-btn" id="btn-guide-rot-l" title="Rotate left 15°">↺</button>` : ""}
+        ${showRotate ? `<button class="stencil-bar-btn" id="btn-guide-rot-r" title="Rotate right 15°">↻</button>` : ""}
+        ${showRotate ? `<button class="stencil-bar-btn" id="btn-guide-level" title="Level to 0°">0°</button>` : ""}
+        <button class="stencil-bar-btn" id="btn-guide-center" title="Center guide in view">Center</button>
+        <button class="stencil-bar-btn danger" id="btn-guide-clear" title="Put away drafting guide">✕</button>
+      `;
+      document.getElementById("btn-guide-smaller").onclick = () => {
+        state.activeGuide = sanitizeDraftingGuide({ ...g, size: g.size * 0.85 });
+        renderCanvas();
+        renderHUD();
+      };
+      document.getElementById("btn-guide-larger").onclick = () => {
+        state.activeGuide = sanitizeDraftingGuide({ ...g, size: g.size * 1.18 });
+        renderCanvas();
+        renderHUD();
+      };
+      if (showRotate) {
+        document.getElementById("btn-guide-rot-l").onclick = () => {
+          state.activeGuide = sanitizeDraftingGuide({ ...g, rotation: snapAngleWithMagnet(g.rotation - 15) });
+          renderCanvas();
+          renderHUD();
+        };
+        document.getElementById("btn-guide-rot-r").onclick = () => {
+          state.activeGuide = sanitizeDraftingGuide({ ...g, rotation: snapAngleWithMagnet(g.rotation + 15) });
+          renderCanvas();
+          renderHUD();
+        };
+        document.getElementById("btn-guide-level").onclick = () => {
+          state.activeGuide = sanitizeDraftingGuide({ ...g, rotation: 0 });
+          renderCanvas();
+          renderHUD();
+        };
+      }
+      document.getElementById("btn-guide-center").onclick = () => {
+        state.activeGuide = sanitizeDraftingGuide({ ...g, cx: state.camera.centerX, cy: state.camera.centerY });
+        renderCanvas();
+      };
+      document.getElementById("btn-guide-clear").onclick = () => {
+        state.activeGuide = null;
+        activeGuideSnap = null;
+        renderCanvas();
+        renderHUD();
+      };
     }
   }
 
@@ -5396,6 +5634,39 @@ function renderHUD() {
   }
 }
 
+function selectDraftingGuide(typeId) {
+  const p = activeProfile();
+  if (!typeId) {
+    state.activeGuide = null;
+    activeGuideSnap = null;
+    renderCanvas();
+    renderHUD();
+    return;
+  }
+  if (isCurrentSpaceReadOnly()) return;
+  if (!allToolsUnlockedInCurrentSpace() && !isDraftingKitUnlocked(p.totalStrokes)) return;
+  const clampedZoom = Math.max(0.35, Math.min(3, state.camera.zoom));
+  const defaultSize =
+    typeId === "ruler"
+      ? Math.max(110, Math.min(340, 210 / clampedZoom))
+      : typeId === "protractor"
+        ? Math.max(84, Math.min(260, 145 / clampedZoom))
+        : Math.max(60, Math.min(240, 120 / clampedZoom));
+  state.activeStencil = null;
+  state.activeGuide = sanitizeDraftingGuide({
+    type: typeId,
+    cx: state.activeGuide ? state.activeGuide.cx : state.camera.centerX,
+    cy: state.activeGuide ? state.activeGuide.cy : state.camera.centerY,
+    size: defaultSize,
+    rotation: 0
+  });
+  activeGuideSnap = null;
+  state.mode = "draw";
+  studioAudio.playStencilTap();
+  renderCanvas();
+  renderHUD();
+}
+
 function selectStencilShape(shapeId) {
   const p = activeProfile();
   if (!shapeId) {
@@ -5407,6 +5678,8 @@ function selectStencilShape(shapeId) {
   if (isCurrentSpaceReadOnly()) return;
   if (!allToolsUnlockedInCurrentSpace() && !isStreetKitUnlocked(p.totalStrokes)) return;
   const defaultRadius = Math.max(48, Math.min(320, 130 / Math.max(0.35, Math.min(3, state.camera.zoom))));
+  state.activeGuide = null;
+  activeGuideSnap = null;
   state.activeStencil = sanitizeStencil(
     state.activeStencil
       ? { ...state.activeStencil, shape: shapeId }
@@ -5431,7 +5704,7 @@ function selectTool(tool) {
   const p = activeProfile();
   const unlocked = allToolsUnlockedInCurrentSpace() || isToolUnlocked(tool, p.totalStrokes, p.activeDays);
   if (!unlocked) {
-    const reqText = tool.isSecretKit || tool.requiredDays <= 0
+    const reqText = tool.isSecretKit || tool.isDraftingKit || tool.requiredDays <= 0
       ? `${tool.requiredStrokes} saved strokes`
       : `${tool.requiredStrokes} strokes or ${tool.requiredDays} active days`;
     showNotice(`Unlock ${tool.displayName} with ${reqText}.`);
@@ -5442,6 +5715,9 @@ function selectTool(tool) {
   if (tool.isSecretKit) {
     state.activeKitTab = "street";
     if (changed) studioAudio.playCanRattle();
+  } else if (tool.isDraftingKit) {
+    state.activeKitTab = "drafting";
+    if (changed) studioAudio.playStudioTick();
   } else if (changed) {
     studioAudio.playStudioTick();
   }
@@ -6336,9 +6612,19 @@ function renderModal(options = {}) {
   if (state.activeModal === "studio") {
     const cookieTag = localStore.deviceId.replace(/^web_/, "").slice(0, 6).toUpperCase();
     const unpublishedCount = localStore.strokes.filter((s) => !localStore.publishedIds.includes(s.id)).length;
+    const draftingUnlocked = isDraftingKitUnlocked(profile.totalStrokes);
     const streetUnlocked = isStreetKitUnlocked(profile.totalStrokes);
-    const visibleStudioTools = streetUnlocked ? DRAWING_TOOLS : ATELIER_TOOLS;
+    const visibleStudioTools = [
+      ...ATELIER_TOOLS,
+      ...(draftingUnlocked ? DRAFTING_KIT_TOOLS : []),
+      ...(streetUnlocked ? STREET_KIT_TOOLS : [])
+    ];
     const unlockedCount = visibleStudioTools.filter((t) => isToolUnlocked(t, profile.totalStrokes, profile.activeDays)).length;
+    const unlockedKitLabel = streetUnlocked
+      ? " · Drafting & Street"
+      : draftingUnlocked
+        ? " · Drafting Kit"
+        : "";
     const perf = perfSettings();
     const slowOn = isSlowConnectionMode(perf);
 
@@ -6385,7 +6671,7 @@ function renderModal(options = {}) {
         <div class="metric-card">
           <span class="metric-label">Saved Strokes</span>
           <span class="metric-value">${profile.totalStrokes}</span>
-          <span class="metric-foot">${unlockedCount}/${visibleStudioTools.length} tools${streetUnlocked ? " · Street Kit" : ""}</span>
+          <span class="metric-foot">${unlockedCount}/${visibleStudioTools.length} tools${unlockedKitLabel}</span>
         </div>
         <div class="metric-card">
           <span class="metric-label">Daily Streak</span>
@@ -8875,6 +9161,8 @@ async function initOptionalFirebase() {
               if (state.mode === "draw") state.mode = "pan";
               state.draftPoints = [];
               state.activeStencil = null;
+              state.activeGuide = null;
+              activeGuideSnap = null;
             }
             renderCanvas();
             renderHUD();

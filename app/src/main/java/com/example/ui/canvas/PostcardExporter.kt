@@ -345,6 +345,14 @@ object PostcardExporter {
                     drawPass(0f, 0f, 1.0f, 1.0f)
                     drawPass(-sw * 0.15f, -sw * 0.15f, 0.28f, 0.24f, Color.WHITE)
                 }
+                "technical_pen" -> {
+                    drawPass(0f, 0f, 1.0f, 1.0f)
+                    drawPass(0f, 0f, 0.48f, 0.45f)
+                }
+                "blueprint_chalk" -> {
+                    drawPass(0f, 0f, 1.04f, 0.56f)
+                    drawPass(0f, 0f, 0.54f, 0.82f)
+                }
                 else -> {
                     drawPass(0f, 0f, 1.0f, 1.0f)
                 }

@@ -7,7 +7,7 @@ import {
   maskRawGoogleNameIfUnchanged,
   sanitizeCustomArtistName,
   studioSurfaceToneById
-} from "./renderer.js?v=40";
+} from "./renderer.js?v=49";
 
 const FB_VERSION = "11.1.0";
 export const PUBLIC_CONTACT_EMAIL = "projects@steltzdesign.com";

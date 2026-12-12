@@ -1,6 +1,35 @@
 export const MAX_STROKES_PER_HOUR = 30;
 export const WALL_SECTOR_SIZE = 1200;
+export const DRAFTING_KIT_UNLOCK_STROKES = 300;
 export const STREET_KIT_UNLOCK_STROKES = 1000;
+
+export const DRAFTING_GUIDE_TYPES = [
+  { id: "ruler", displayName: "Ruler" },
+  { id: "protractor", displayName: "Protractor" },
+  { id: "compass", displayName: "Compass" }
+];
+
+const VALID_GUIDE_IDS = new Set(DRAFTING_GUIDE_TYPES.map((g) => g.id));
+
+export function sanitizeDraftingGuide(g) {
+  if (!g || typeof g !== "object") return null;
+  const type = VALID_GUIDE_IDS.has(g.type) ? g.type : "ruler";
+  const cx = Math.max(-999000, Math.min(999000, Number(g.cx) || 0));
+  const cy = Math.max(-999000, Math.min(999000, Number(g.cy) || 0));
+  const minSize = type === "compass" ? 28 : type === "protractor" ? 64 : 80;
+  const maxSize = type === "ruler" ? 560 : 460;
+  const fallbackSize = type === "ruler" ? 220 : type === "protractor" ? 155 : 125;
+  const size = Math.max(minSize, Math.min(maxSize, Number(g.size) || fallbackSize));
+  const rawRot = Number(g.rotation) || 0;
+  const rotation = ((((rawRot % 360) + 540) % 360) - 180);
+  return {
+    type,
+    cx: Number(cx.toFixed(2)),
+    cy: Number(cy.toFixed(2)),
+    size: Number(size.toFixed(2)),
+    rotation: Number(rotation.toFixed(2))
+  };
+}
 
 export const STENCIL_SHAPES = [
   { id: "circle", displayName: "Circle" },
@@ -118,6 +147,39 @@ export const ATELIER_TOOLS = [
   }
 ];
 
+export const DRAFTING_KIT_TOOLS = [
+  {
+    id: "technical_pen",
+    displayName: "Technical Fineliner",
+    shortName: "Fineliner",
+    subtitle: "Razor-uniform architectural ink nib for crisp technical drafting",
+    requiredStrokes: DRAFTING_KIT_UNLOCK_STROKES,
+    requiredDays: 0,
+    defaultWidth: 2.4,
+    minWidth: 1.0,
+    maxWidth: 6.0,
+    defaultOpacity: 0.96,
+    isDraftingKit: true,
+    isSecretKit: false,
+    isSprayTool: false
+  },
+  {
+    id: "blueprint_chalk",
+    displayName: "Drafting Chalk",
+    shortName: "Chalk",
+    subtitle: "Fine architectural drafting chalk with crisp dusty edge tooth",
+    requiredStrokes: DRAFTING_KIT_UNLOCK_STROKES,
+    requiredDays: 0,
+    defaultWidth: 4.6,
+    minWidth: 1.6,
+    maxWidth: 12.0,
+    defaultOpacity: 0.84,
+    isDraftingKit: true,
+    isSecretKit: false,
+    isSprayTool: false
+  }
+];
+
 export const STREET_KIT_TOOLS = [
   {
     id: "spray_fine",
@@ -130,6 +192,7 @@ export const STREET_KIT_TOOLS = [
     minWidth: 6.0,
     maxWidth: 28.0,
     defaultOpacity: 0.72,
+    isDraftingKit: false,
     isSecretKit: true,
     isSprayTool: true
   },
@@ -144,6 +207,7 @@ export const STREET_KIT_TOOLS = [
     minWidth: 12.0,
     maxWidth: 52.0,
     defaultOpacity: 0.48,
+    isDraftingKit: false,
     isSecretKit: true,
     isSprayTool: true
   },
@@ -158,12 +222,17 @@ export const STREET_KIT_TOOLS = [
     minWidth: 16.0,
     maxWidth: 58.0,
     defaultOpacity: 0.68,
+    isDraftingKit: false,
     isSecretKit: true,
     isSprayTool: true
   }
 ];
 
-export const DRAWING_TOOLS = [...ATELIER_TOOLS, ...STREET_KIT_TOOLS];
+export const DRAWING_TOOLS = [...ATELIER_TOOLS, ...DRAFTING_KIT_TOOLS, ...STREET_KIT_TOOLS];
+
+export function isDraftingKitUnlocked(totalStrokes) {
+  return Number(totalStrokes || 0) >= DRAFTING_KIT_UNLOCK_STROKES;
+}
 
 export function isStreetKitUnlocked(totalStrokes) {
   return Number(totalStrokes || 0) >= STREET_KIT_UNLOCK_STROKES;
@@ -215,7 +284,7 @@ export function toolById(id) {
 
 export function isToolUnlocked(tool, totalStrokes, activeDays) {
   if (tool.requiredStrokes === 0 && tool.requiredDays === 0) return true;
-  if (tool.isSecretKit || tool.requiredDays <= 0) {
+  if (tool.isSecretKit || tool.isDraftingKit || tool.requiredDays <= 0) {
     return Number(totalStrokes || 0) >= tool.requiredStrokes;
   }
   return totalStrokes >= tool.requiredStrokes || activeDays >= tool.requiredDays;
@@ -224,7 +293,7 @@ export function isToolUnlocked(tool, totalStrokes, activeDays) {
 export function toolProgress(tool, totalStrokes, activeDays) {
   if (isToolUnlocked(tool, totalStrokes, activeDays)) return 1;
   const sp = tool.requiredStrokes > 0 ? Math.min(1, totalStrokes / tool.requiredStrokes) : 0;
-  if (tool.isSecretKit || tool.requiredDays <= 0) return sp;
+  if (tool.isSecretKit || tool.isDraftingKit || tool.requiredDays <= 0) return sp;
   const dp = tool.requiredDays > 0 ? Math.min(1, activeDays / tool.requiredDays) : 0;
   return Math.max(sp, dp);
 }
@@ -990,6 +1059,45 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
         return;
       }
 
+      if (toolId === "technical_pen") {
+        applyWorldTransform(0, 0);
+        ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
+        ctx.lineWidth = worldSw;
+        ctx.stroke(worldPath);
+        ctx.strokeStyle = argbToRgba(stroke.colorArgb, Math.min(1, opacity * 0.45));
+        ctx.lineWidth = Math.max(0.5 / zoom, worldSw * 0.48);
+        ctx.stroke(worldPath);
+        ctx.restore();
+        ctx.restore();
+        return;
+      }
+
+      if (toolId === "blueprint_chalk") {
+        applyWorldTransform(0, 0);
+        ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * 0.56);
+        ctx.lineWidth = worldSw * 1.04;
+        ctx.stroke(worldPath);
+        ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * 0.82);
+        ctx.lineWidth = worldSw * 0.54;
+        ctx.stroke(worldPath);
+        ctx.fillStyle = argbToRgba(stroke.colorArgb, opacity * 0.36);
+        const step = Math.max(1, Math.floor(count / 52));
+        ctx.beginPath();
+        for (let i = 0; i < count; i += step) {
+          for (let d = 0; d < 2; d++) {
+            const rx = xs[i] + (rand() - 0.5) * worldSw * 0.92;
+            const ry = ys[i] + (rand() - 0.5) * worldSw * 0.92;
+            const r = Math.max(0.55 / zoom, rand() * worldSw * 0.16);
+            ctx.moveTo(rx + r, ry);
+            ctx.arc(rx, ry, r, 0, Math.PI * 2);
+          }
+        }
+        ctx.fill();
+        ctx.restore();
+        ctx.restore();
+        return;
+      }
+
       // Atelier Gouache impasto body + top highlight ridge
       applyWorldTransform(0, 0);
       ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
@@ -1036,11 +1144,16 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
     return;
   }
 
-  const pressureWidthScale = (p) => 0.30 + 1.05 * Math.pow(Math.max(0.05, Math.min(1, p)), 0.85);
+  const pressureWidthScale = (p) =>
+    toolId === "technical_pen"
+      ? 0.88 + 0.22 * Math.max(0.05, Math.min(1, p))
+      : 0.30 + 1.05 * Math.pow(Math.max(0.05, Math.min(1, p)), 0.85);
   const pressureAlphaScale = (p) =>
-    toolId === "graphite_pencil" || toolId === "vine_charcoal" || toolId === "stone_scratch"
+    toolId === "graphite_pencil" || toolId === "vine_charcoal" || toolId === "stone_scratch" || toolId === "blueprint_chalk"
       ? 0.56 + 0.44 * p
-      : 0.78 + 0.22 * p;
+      : toolId === "technical_pen"
+        ? 0.92 + 0.08 * p
+        : 0.78 + 0.22 * p;
 
   const tracePath = (dx = 0, dy = 0) => {
     ctx.beginPath();
@@ -1190,6 +1303,49 @@ export function drawStrokeTactile(ctx, stroke, w, h, camera, minStrokePx = 1.2, 
       ctx.lineTo(pts[i + 1][0], pts[i + 1][1]);
       ctx.stroke();
     }
+  } else if (toolId === "technical_pen") {
+    if (hasPressure) {
+      drawPressuredPass(0, 0, 1.0, 1.0);
+    } else {
+      tracePath(0, 0);
+      ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity);
+      ctx.lineWidth = sw;
+      ctx.stroke();
+
+      tracePath(0, 0);
+      ctx.strokeStyle = argbToRgba(stroke.colorArgb, Math.min(1, opacity * 0.45));
+      ctx.lineWidth = Math.max(0.5, sw * 0.48);
+      ctx.stroke();
+    }
+  } else if (toolId === "blueprint_chalk") {
+    if (hasPressure) {
+      drawPressuredPass(0, 0, 1.04, 0.56);
+      drawPressuredPass(0, 0, 0.54, 0.82);
+    } else {
+      tracePath(0, 0);
+      ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * 0.56);
+      ctx.lineWidth = sw * 1.04;
+      ctx.stroke();
+
+      tracePath(0, 0);
+      ctx.strokeStyle = argbToRgba(stroke.colorArgb, opacity * 0.82);
+      ctx.lineWidth = sw * 0.54;
+      ctx.stroke();
+    }
+    ctx.fillStyle = argbToRgba(stroke.colorArgb, opacity * 0.36);
+    const step = Math.max(1, Math.floor(ptCount / 52));
+    ctx.beginPath();
+    for (let i = 0; i < ptCount; i += step) {
+      const pScale = hasPressure ? pressureWidthScale(pts[i][2]) : 1;
+      for (let d = 0; d < 2; d++) {
+        const rx = pts[i][0] + (rand() - 0.5) * sw * 0.92 * pScale;
+        const ry = pts[i][1] + (rand() - 0.5) * sw * 0.92 * pScale;
+        const r = Math.max(0.55, rand() * sw * 0.16 * pScale);
+        ctx.moveTo(rx + r, ry);
+        ctx.arc(rx, ry, r, 0, Math.PI * 2);
+      }
+    }
+    ctx.fill();
   } else {
     if (hasPressure) {
       drawPressuredPass(0, 0, 1, 1);
@@ -1920,6 +2076,631 @@ export function drawActiveStencilOverlay(ctx, stencil, w, h, camera) {
   ctx.lineTo(p2x - ux * rBack - vx * rWing, p2y - uy * rBack - vy * rWing);
   ctx.stroke();
 
+  ctx.restore();
+}
+
+export function snapAngleWithMagnet(angleDeg, stepDeg = 15, magnetDeg = 3.0) {
+  const norm = ((((Number(angleDeg) || 0) % 360) + 540) % 360) - 180;
+  const nearest = Math.round(norm / stepDeg) * stepDeg;
+  if (Math.abs(norm - nearest) <= magnetDeg) {
+    return nearest === -180 ? 180 : nearest;
+  }
+  return Number(norm.toFixed(1));
+}
+
+export function computeDraftingGuideHandles(guide, w, h, camera) {
+  const halfW = w * 0.5;
+  const halfH = h * 0.5;
+  const zoom = Math.max(0.05, camera.zoom);
+  const scx = halfW + (Number(guide.cx) - camera.centerX) * zoom;
+  const scy = halfH + (Number(guide.cy) - camera.centerY) * zoom;
+  const screenSize = Math.max(24, Number(guide.size || 160) * zoom);
+  const rad = ((Number(guide.rotation) || 0) * Math.PI) / 180;
+  const cosR = Math.cos(rad);
+  const sinR = Math.sin(rad);
+  const localToScreen = (lx, ly) => ({
+    x: scx + lx * cosR - ly * sinR,
+    y: scy + lx * sinR + ly * cosR
+  });
+  const worldToLocal = (wx, wy) => {
+    const dx = wx - Number(guide.cx);
+    const dy = wy - Number(guide.cy);
+    return {
+      x: dx * cosR + dy * sinR,
+      y: -dx * sinR + dy * cosR
+    };
+  };
+  const localToWorld = (lx, ly) => ({
+    x: Number(guide.cx) + lx * cosR - ly * sinR,
+    y: Number(guide.cy) + lx * sinR + ly * cosR
+  });
+
+  const halfThickScreen = Math.max(22, Math.min(34, screenSize * 0.145));
+  const halfThickWorld = halfThickScreen / zoom;
+
+  if (guide.type === "ruler") {
+    return {
+      center: { x: scx, y: scy },
+      screenSize,
+      halfThickScreen,
+      halfThickWorld,
+      moveHandle: localToScreen(-screenSize, 0),
+      rotateHandle: localToScreen(0, -halfThickScreen - 34),
+      resizeHandle: localToScreen(screenSize, 0),
+      resizeAxisRad: rad,
+      localToScreen,
+      worldToLocal,
+      localToWorld
+    };
+  }
+  if (guide.type === "protractor") {
+    return {
+      center: { x: scx, y: scy },
+      screenSize,
+      halfThickScreen,
+      halfThickWorld,
+      moveHandle: { x: scx, y: scy },
+      rotateHandle: localToScreen(0, -screenSize - 34),
+      resizeHandle: localToScreen(screenSize, 0),
+      resizeAxisRad: rad,
+      localToScreen,
+      worldToLocal,
+      localToWorld
+    };
+  }
+  // Compass
+  return {
+    center: { x: scx, y: scy },
+    screenSize,
+    halfThickScreen,
+    halfThickWorld,
+    moveHandle: { x: scx, y: scy },
+    rotateHandle: null,
+    resizeHandle: localToScreen(screenSize, 0),
+    resizeAxisRad: rad,
+    localToScreen,
+    worldToLocal,
+    localToWorld
+  };
+}
+
+export function beginDraftingGuideSnap(guide, worldPt, camera) {
+  if (!guide || !worldPt || !camera) return null;
+  const zoom = Math.max(0.05, camera.zoom);
+  const tolWorld = 34 / zoom;
+  const rad = ((Number(guide.rotation) || 0) * Math.PI) / 180;
+  const cosR = Math.cos(rad);
+  const sinR = Math.sin(rad);
+  const dx = worldPt.x - Number(guide.cx);
+  const dy = worldPt.y - Number(guide.cy);
+  const lx = dx * cosR + dy * sinR;
+  const ly = -dx * sinR + dy * cosR;
+  const size = Number(guide.size || 160);
+
+  if (guide.type === "ruler") {
+    const screenSize = Math.max(24, size * zoom);
+    const halfThickWorld = Math.max(22, Math.min(34, screenSize * 0.145)) / zoom;
+    if (Math.abs(lx) <= size + tolWorld * 1.15) {
+      const distTop = Math.abs(ly + halfThickWorld);
+      const distBot = Math.abs(ly - halfThickWorld);
+      const minD = Math.min(distTop, distBot);
+      if (minD <= tolWorld) {
+        const edgeSign = distTop <= distBot ? -1 : 1;
+        const snappedY = edgeSign * halfThickWorld;
+        return {
+          mode: "ruler_edge",
+          edgeSign,
+          halfThickWorld,
+          sweptDeg: null,
+          point: {
+            x: Number(guide.cx) + lx * cosR - snappedY * sinR,
+            y: Number(guide.cy) + lx * sinR + snappedY * cosR
+          }
+        };
+      }
+    }
+    return null;
+  }
+
+  if (guide.type === "protractor") {
+    const distFromCenter = Math.hypot(lx, ly);
+    const arcDist = ly <= tolWorld * 0.65 ? Math.abs(distFromCenter - size) : Infinity;
+    const baseDist = Math.abs(lx) <= size + tolWorld * 0.8 ? Math.abs(ly) : Infinity;
+    if (Math.min(arcDist, baseDist) > tolWorld) return null;
+    if (arcDist <= baseDist) {
+      let theta = Math.atan2(ly, lx);
+      if (theta > 0) theta = theta > Math.PI * 0.5 ? -Math.PI : 0;
+      const sx = Math.cos(theta) * size;
+      const sy = Math.sin(theta) * size;
+      return {
+        mode: "protractor_arc",
+        startAngle: theta,
+        lastAngle: theta,
+        unwrappedAngle: theta,
+        sweptDeg: 0,
+        point: {
+          x: Number(guide.cx) + sx * cosR - sy * sinR,
+          y: Number(guide.cy) + sx * sinR + sy * cosR
+        }
+      };
+    }
+    return {
+      mode: "protractor_base",
+      sweptDeg: null,
+      point: {
+        x: Number(guide.cx) + lx * cosR,
+        y: Number(guide.cy) + lx * sinR
+      }
+    };
+  }
+
+  // Compass: snap to outer perimeter circle of radius `size`
+  const dist = Math.hypot(dx, dy);
+  if (Math.abs(dist - size) <= tolWorld) {
+    const theta = Math.atan2(dy, dx);
+    return {
+      mode: "compass_arc",
+      startAngle: theta,
+      lastAngle: theta,
+      unwrappedAngle: theta,
+      sweptDeg: 0,
+      point: {
+        x: Number(guide.cx) + Math.cos(theta) * size,
+        y: Number(guide.cy) + Math.sin(theta) * size
+      }
+    };
+  }
+  return null;
+}
+
+export function projectDraftingGuidePoints(guide, snapState, worldPt) {
+  if (!guide || !snapState || !worldPt) return [worldPt];
+  const rad = ((Number(guide.rotation) || 0) * Math.PI) / 180;
+  const cosR = Math.cos(rad);
+  const sinR = Math.sin(rad);
+  const cx = Number(guide.cx);
+  const cy = Number(guide.cy);
+  const size = Number(guide.size || 160);
+  const dx = worldPt.x - cx;
+  const dy = worldPt.y - cy;
+  const lx = dx * cosR + dy * sinR;
+  const ly = -dx * sinR + dy * cosR;
+
+  if (snapState.mode === "ruler_edge") {
+    const snappedY = snapState.edgeSign * snapState.halfThickWorld;
+    return [
+      {
+        x: cx + lx * cosR - snappedY * sinR,
+        y: cy + lx * sinR + snappedY * cosR
+      }
+    ];
+  }
+
+  if (snapState.mode === "protractor_base") {
+    return [
+      {
+        x: cx + lx * cosR,
+        y: cy + lx * sinR
+      }
+    ];
+  }
+
+  if (snapState.mode === "protractor_arc") {
+    let targetTheta = Math.atan2(ly, lx);
+    if (targetTheta > 0) targetTheta = targetTheta > Math.PI * 0.5 ? -Math.PI : 0;
+    const prevTheta = snapState.lastAngle;
+    const delta = targetTheta - prevTheta;
+    const stepRad = (6 * Math.PI) / 180;
+    const steps = Math.max(1, Math.min(40, Math.ceil(Math.abs(delta) / stepRad)));
+    const pts = [];
+    for (let i = 1; i <= steps; i++) {
+      const a = prevTheta + (delta * i) / steps;
+      const px = Math.cos(a) * size;
+      const py = Math.sin(a) * size;
+      pts.push({
+        x: cx + px * cosR - py * sinR,
+        y: cy + px * sinR + py * cosR
+      });
+    }
+    snapState.lastAngle = targetTheta;
+    snapState.unwrappedAngle = targetTheta;
+    snapState.sweptDeg = Math.min(180, Math.round((Math.abs(targetTheta - snapState.startAngle) * 180) / Math.PI));
+    return pts;
+  }
+
+  if (snapState.mode === "compass_arc") {
+    const rawTheta = Math.atan2(dy, dx);
+    let delta = rawTheta - snapState.lastAngle;
+    while (delta > Math.PI) delta -= Math.PI * 2;
+    while (delta < -Math.PI) delta += Math.PI * 2;
+    const stepRad = (6 * Math.PI) / 180;
+    const steps = Math.max(1, Math.min(48, Math.ceil(Math.abs(delta) / stepRad)));
+    const pts = [];
+    for (let i = 1; i <= steps; i++) {
+      const a = snapState.lastAngle + (delta * i) / steps;
+      pts.push({
+        x: cx + Math.cos(a) * size,
+        y: cy + Math.sin(a) * size
+      });
+    }
+    snapState.lastAngle = rawTheta;
+    snapState.unwrappedAngle += delta;
+    snapState.sweptDeg = Math.min(360, Math.round((Math.abs(snapState.unwrappedAngle - snapState.startAngle) * 180) / Math.PI));
+    return pts;
+  }
+
+  return [worldPt];
+}
+
+function drawGuideHandleKnob(ctx, x, y, fillColor, iconKind, axisRad = 0) {
+  const knobOuterR = 14.5;
+  const knobInnerR = 12;
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.arc(x, y, knobOuterR, 0, Math.PI * 2);
+  ctx.fillStyle = "#FBF8F2";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y, knobInnerR, 0, Math.PI * 2);
+  ctx.fillStyle = fillColor;
+  ctx.fill();
+
+  if (iconKind === "move") {
+    ctx.strokeStyle = "#FBF8F2";
+    ctx.lineWidth = 1.6;
+    const mLen = 6.2;
+    const mHead = 2.25;
+    ctx.beginPath();
+    ctx.moveTo(x - mLen, y);
+    ctx.lineTo(x + mLen, y);
+    ctx.moveTo(x, y - mLen);
+    ctx.lineTo(x, y + mLen);
+    ctx.moveTo(x - mHead, y - mLen + mHead);
+    ctx.lineTo(x, y - mLen);
+    ctx.lineTo(x + mHead, y - mLen + mHead);
+    ctx.moveTo(x - mHead, y + mLen - mHead);
+    ctx.lineTo(x, y + mLen);
+    ctx.lineTo(x + mHead, y + mLen - mHead);
+    ctx.moveTo(x - mLen + mHead, y - mHead);
+    ctx.lineTo(x - mLen, y);
+    ctx.lineTo(x - mLen + mHead, y + mHead);
+    ctx.moveTo(x + mLen - mHead, y - mHead);
+    ctx.lineTo(x + mLen, y);
+    ctx.lineTo(x + mLen - mHead, y + mHead);
+    ctx.stroke();
+  } else if (iconKind === "rotate") {
+    const rotArcR = 5.0;
+    const rotStart = (65 * Math.PI) / 180;
+    const rotEnd = (335 * Math.PI) / 180;
+    ctx.strokeStyle = "#FBF8F2";
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.arc(x, y, rotArcR, rotStart, rotEnd, false);
+    const tipX = x + Math.cos(rotEnd) * rotArcR;
+    const tipY = y + Math.sin(rotEnd) * rotArcR;
+    const backX = Math.sin(rotEnd);
+    const backY = -Math.cos(rotEnd);
+    const normX = Math.cos(rotEnd);
+    const normY = Math.sin(rotEnd);
+    ctx.moveTo(tipX + backX * 3.0 + normX * 2.1, tipY + backY * 3.0 + normY * 2.1);
+    ctx.lineTo(tipX, tipY);
+    ctx.lineTo(tipX + backX * 3.0 - normX * 2.1, tipY + backY * 3.0 - normY * 2.1);
+    ctx.stroke();
+  } else {
+    const ux = Math.cos(axisRad);
+    const uy = Math.sin(axisRad);
+    const vx = -uy;
+    const vy = ux;
+    const rLen = 5.8;
+    const rBack = 2.8;
+    const rWing = 2.5;
+    const p1x = x - ux * rLen;
+    const p1y = y - uy * rLen;
+    const p2x = x + ux * rLen;
+    const p2y = y + uy * rLen;
+    ctx.strokeStyle = "#231F1C";
+    ctx.lineWidth = 1.75;
+    ctx.beginPath();
+    ctx.moveTo(p1x, p1y);
+    ctx.lineTo(p2x, p2y);
+    ctx.moveTo(p1x + ux * rBack + vx * rWing, p1y + uy * rBack + vy * rWing);
+    ctx.lineTo(p1x, p1y);
+    ctx.lineTo(p1x + ux * rBack - vx * rWing, p1y + uy * rBack - vy * rWing);
+    ctx.moveTo(p2x - ux * rBack + vx * rWing, p2y - uy * rBack + vy * rWing);
+    ctx.lineTo(p2x, p2y);
+    ctx.lineTo(p2x - ux * rBack - vx * rWing, p2y - uy * rBack - vy * rWing);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawGuidePillBadge(ctx, x, y, text, accent = false) {
+  ctx.save();
+  ctx.font = "600 11.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+  const metrics = ctx.measureText(text);
+  const padX = 9;
+  const pillW = Math.max(38, metrics.width + padX * 2);
+  const pillH = 22;
+  const rx = x - pillW * 0.5;
+  const ry = y - pillH * 0.5;
+  ctx.beginPath();
+  ctx.roundRect(rx, ry, pillW, pillH, 11);
+  ctx.fillStyle = accent ? "rgba(184, 74, 50, 0.94)" : "rgba(31, 41, 55, 0.90)";
+  ctx.fill();
+  ctx.strokeStyle = accent ? "rgba(251, 248, 242, 0.72)" : "rgba(201, 142, 52, 0.65)";
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+  ctx.fillStyle = "#FBF8F2";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x, y + 0.5);
+  ctx.restore();
+}
+
+export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapState = null) {
+  if (!guide) return;
+  const handles = computeDraftingGuideHandles(guide, w, h, camera);
+  const { center, screenSize, halfThickScreen, moveHandle, rotateHandle, resizeHandle, resizeAxisRad, localToScreen } = handles;
+  const rotRad = ((Number(guide.rotation) || 0) * Math.PI) / 180;
+  const displayAngle = Math.round(Number(guide.rotation) || 0);
+  const isCardinal = Math.abs(displayAngle % 15) === 0;
+
+  ctx.save();
+  if (guide.type === "ruler") {
+    ctx.save();
+    ctx.translate(center.x, center.y);
+    ctx.rotate(rotRad);
+
+    // Frosted drafting acrylic straightedge body
+    ctx.beginPath();
+    ctx.roundRect(-screenSize, -halfThickScreen, screenSize * 2, halfThickScreen * 2, 6);
+    ctx.fillStyle = "rgba(232, 240, 248, 0.78)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(38, 63, 94, 0.84)";
+    ctx.lineWidth = 1.65;
+    ctx.stroke();
+
+    // Active snapped edge warm highlight
+    if (snapState?.mode === "ruler_edge") {
+      const ey = snapState.edgeSign * halfThickScreen;
+      ctx.beginPath();
+      ctx.moveTo(-screenSize, ey);
+      ctx.lineTo(screenSize, ey);
+      ctx.strokeStyle = "#B84A32";
+      ctx.lineWidth = 3.0;
+      ctx.stroke();
+    }
+
+    // Subtle brass center reference hairline
+    ctx.beginPath();
+    ctx.moveTo(-screenSize + 14, 0);
+    ctx.lineTo(screenSize - 14, 0);
+    ctx.strokeStyle = "rgba(184, 134, 52, 0.35)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Graduated ticks along BOTH edges
+    const tickSpacingPx = 10;
+    const maxTick = Math.floor((screenSize - 12) / tickSpacingPx);
+    ctx.strokeStyle = "rgba(38, 63, 94, 0.62)";
+    ctx.beginPath();
+    for (let i = -maxTick; i <= maxTick; i++) {
+      const tx = i * tickSpacingPx;
+      const isMajor = i % 10 === 0;
+      const isMid = !isMajor && i % 5 === 0;
+      const tickLen = isMajor ? 10.5 : isMid ? 7.2 : 4.2;
+      ctx.moveTo(tx, -halfThickScreen);
+      ctx.lineTo(tx, -halfThickScreen + tickLen);
+      ctx.moveTo(tx, halfThickScreen);
+      ctx.lineTo(tx, halfThickScreen - tickLen);
+    }
+    ctx.lineWidth = 1.05;
+    ctx.stroke();
+
+    ctx.restore();
+
+    // Rotate stem
+    const topMid = localToScreen(0, -halfThickScreen);
+    ctx.beginPath();
+    ctx.moveTo(topMid.x, topMid.y);
+    ctx.lineTo(rotateHandle.x, rotateHandle.y);
+    ctx.strokeStyle = "rgba(38, 63, 94, 0.72)";
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Center angle badge
+    drawGuidePillBadge(ctx, center.x, center.y, `${displayAngle}°`, isCardinal);
+    drawGuideHandleKnob(ctx, moveHandle.x, moveHandle.y, "#231F1C", "move");
+    drawGuideHandleKnob(ctx, rotateHandle.x, rotateHandle.y, "#2D4B73", "rotate");
+    drawGuideHandleKnob(ctx, resizeHandle.x, resizeHandle.y, "#C98E34", "resize", resizeAxisRad);
+  } else if (guide.type === "protractor") {
+    const innerR = screenSize * 0.56;
+    ctx.save();
+    ctx.translate(center.x, center.y);
+    ctx.rotate(rotRad);
+
+    // Translucent semicircular body with inner cutout window
+    ctx.beginPath();
+    ctx.arc(0, 0, screenSize, Math.PI, 0, false);
+    ctx.lineTo(screenSize, 0);
+    ctx.lineTo(-screenSize, 0);
+    ctx.closePath();
+    ctx.moveTo(innerR, 0);
+    ctx.arc(0, 0, innerR, 0, Math.PI, true);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(232, 240, 248, 0.76)";
+    ctx.fill("evenodd");
+
+    // Outer arc + baseline border
+    ctx.beginPath();
+    ctx.arc(0, 0, screenSize, Math.PI, 0, false);
+    ctx.closePath();
+    ctx.strokeStyle = "rgba(38, 63, 94, 0.84)";
+    ctx.lineWidth = 1.65;
+    ctx.stroke();
+
+    // Inner cutout rim
+    ctx.beginPath();
+    ctx.arc(0, 0, innerR, Math.PI, 0, false);
+    ctx.strokeStyle = "rgba(38, 63, 94, 0.42)";
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    // Active snap highlight
+    if (snapState?.mode === "protractor_arc") {
+      ctx.beginPath();
+      ctx.arc(0, 0, screenSize, Math.PI, 0, false);
+      ctx.strokeStyle = "#B84A32";
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+    } else if (snapState?.mode === "protractor_base") {
+      ctx.beginPath();
+      ctx.moveTo(-screenSize, 0);
+      ctx.lineTo(screenSize, 0);
+      ctx.strokeStyle = "#B84A32";
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+    }
+
+    // Live swept sector shimmer when drawing an arc
+    if (snapState?.mode === "protractor_arc" && snapState.sweptDeg > 0) {
+      const a0 = snapState.startAngle;
+      const a1 = snapState.lastAngle;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, screenSize, Math.min(a0, a1), Math.max(a0, a1), false);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(184, 74, 50, 0.16)";
+      ctx.fill();
+    }
+
+    // Degree tick marks (every 5°, medium every 15°, major every 45°)
+    ctx.strokeStyle = "rgba(38, 63, 94, 0.65)";
+    ctx.beginPath();
+    for (let deg = 0; deg <= 180; deg += 5) {
+      const a = Math.PI + (deg * Math.PI) / 180;
+      const isMajor = deg % 45 === 0;
+      const isMid = !isMajor && deg % 15 === 0;
+      const tickLen = isMajor ? 12 : isMid ? 8 : 4.5;
+      const r0 = screenSize;
+      const r1 = Math.max(innerR + 2, screenSize - tickLen);
+      ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+      ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+    }
+    ctx.lineWidth = 1.05;
+    ctx.stroke();
+
+    // Degree numerals when large enough to stay legible
+    if (screenSize >= 90) {
+      ctx.fillStyle = "rgba(38, 63, 94, 0.82)";
+      ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const labelR = Math.max(innerR + 12, screenSize - 21);
+      for (const deg of [30, 60, 90, 120, 150]) {
+        const a = Math.PI + (deg * Math.PI) / 180;
+        ctx.fillText(`${deg}°`, Math.cos(a) * labelR, Math.sin(a) * labelR);
+      }
+    }
+
+    // Center crosshair
+    ctx.strokeStyle = "rgba(184, 74, 50, 0.55)";
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(-10, 0);
+    ctx.lineTo(10, 0);
+    ctx.moveTo(0, -10);
+    ctx.lineTo(0, 6);
+    ctx.stroke();
+
+    ctx.restore();
+
+    // Rotate stem
+    const apex = localToScreen(0, -screenSize);
+    ctx.beginPath();
+    ctx.moveTo(apex.x, apex.y);
+    ctx.lineTo(rotateHandle.x, rotateHandle.y);
+    ctx.strokeStyle = "rgba(38, 63, 94, 0.72)";
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Badge above center inside cutout
+    const badgePos = localToScreen(0, -Math.max(26, innerR * 0.54));
+    const badgeText =
+      snapState?.mode === "protractor_arc" && snapState.sweptDeg > 0
+        ? `∠ ${snapState.sweptDeg}°`
+        : `${displayAngle}°`;
+    drawGuidePillBadge(ctx, badgePos.x, badgePos.y, badgeText, snapState?.mode === "protractor_arc" || isCardinal);
+
+    drawGuideHandleKnob(ctx, moveHandle.x, moveHandle.y, "#231F1C", "move");
+    drawGuideHandleKnob(ctx, rotateHandle.x, rotateHandle.y, "#2D4B73", "rotate");
+    drawGuideHandleKnob(ctx, resizeHandle.x, resizeHandle.y, "#C98E34", "resize", resizeAxisRad);
+  } else {
+    // Compass: dashed guide circle + live swept arc sector + brass radius arm + center pin
+    ctx.save();
+
+    if (snapState?.mode === "compass_arc" && snapState.sweptDeg > 0) {
+      const startA = snapState.startAngle;
+      const endA = snapState.unwrappedAngle;
+      const sweep = Math.min(Math.PI * 2, Math.abs(endA - startA));
+      const ccw = endA < startA;
+      ctx.beginPath();
+      ctx.moveTo(center.x, center.y);
+      ctx.arc(center.x, center.y, screenSize, startA, startA + (ccw ? -sweep : sweep), ccw);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(184, 74, 50, 0.12)";
+      ctx.fill();
+    }
+
+    // Perimeter guide circle
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, screenSize, 0, Math.PI * 2);
+    ctx.setLineDash(snapState?.mode === "compass_arc" ? [] : [8, 6]);
+    ctx.strokeStyle = snapState?.mode === "compass_arc" ? "#B84A32" : "rgba(38, 63, 94, 0.80)";
+    ctx.lineWidth = snapState?.mode === "compass_arc" ? 2.4 : 1.75;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Subtle cardinal tick marks on circle rim
+    ctx.strokeStyle = "rgba(38, 63, 94, 0.45)";
+    ctx.lineWidth = 1.15;
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      const tick = i % 2 === 0 ? 8 : 5;
+      ctx.moveTo(center.x + Math.cos(a) * (screenSize - tick), center.y + Math.sin(a) * (screenSize - tick));
+      ctx.lineTo(center.x + Math.cos(a) * (screenSize + 2), center.y + Math.sin(a) * (screenSize + 2));
+    }
+    ctx.stroke();
+
+    // Brass drafting arm from center pin to radius handle
+    ctx.beginPath();
+    ctx.moveTo(center.x, center.y);
+    ctx.lineTo(resizeHandle.x, resizeHandle.y);
+    ctx.strokeStyle = "rgba(201, 142, 52, 0.88)";
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(center.x, center.y);
+    ctx.lineTo(resizeHandle.x, resizeHandle.y);
+    ctx.strokeStyle = "rgba(38, 63, 94, 0.55)";
+    ctx.lineWidth = 1.0;
+    ctx.stroke();
+
+    ctx.restore();
+
+    // Live radius or swept-angle pill badge
+    const badgeLabel =
+      snapState?.mode === "compass_arc" && snapState.sweptDeg > 0
+        ? `${snapState.sweptDeg}°`
+        : `R ${Math.round(Number(guide.size || 125))}`;
+    drawGuidePillBadge(ctx, center.x, center.y - 28, badgeLabel, snapState?.mode === "compass_arc");
+
+    drawGuideHandleKnob(ctx, moveHandle.x, moveHandle.y, "#231F1C", "move");
+    drawGuideHandleKnob(ctx, resizeHandle.x, resizeHandle.y, "#C98E34", "resize", resizeAxisRad);
+  }
   ctx.restore();
 }
 

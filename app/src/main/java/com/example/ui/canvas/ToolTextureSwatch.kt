@@ -243,6 +243,23 @@ fun ToolTextureSwatch(
                     )
                 }
 
+                DrawingTool.TECHNICAL_PEN -> {
+                    drawLine(c(0.96f), p(8f, 15f), p(56f, 11f), strokeWidth = 1.6f * u, cap = StrokeCap.Round)
+                    drawLine(c(0.55f), p(11f, 11.5f), p(11f, 18.5f), strokeWidth = 1.1f * u, cap = StrokeCap.Round)
+                    drawLine(c(0.55f), p(53f, 7.5f), p(53f, 14.5f), strokeWidth = 1.1f * u, cap = StrokeCap.Round)
+                    drawLine(c(0.45f), p(24f, 12.2f), p(24f, 15.2f), strokeWidth = 1.0f * u, cap = StrokeCap.Round)
+                    drawLine(c(0.45f), p(38f, 11.1f), p(38f, 14.1f), strokeWidth = 1.0f * u, cap = StrokeCap.Round)
+                }
+
+                DrawingTool.BLUEPRINT_CHALK -> {
+                    drawLine(c(0.46f), p(9f, 16f), p(55f, 10f), strokeWidth = 4.4f * u, cap = StrokeCap.Round)
+                    drawLine(c(0.86f), p(9f, 16f), p(55f, 10f), strokeWidth = 2.1f * u, cap = StrokeCap.Round)
+                    drawCircle(c(0.52f), 0.85f * u, p(17f, 11.5f))
+                    drawCircle(c(0.48f), 0.85f * u, p(29f, 16.2f))
+                    drawCircle(c(0.50f), 0.90f * u, p(41f, 9.2f))
+                    drawCircle(c(0.46f), 0.80f * u, p(49f, 14.2f))
+                }
+
                 DrawingTool.SPRAY_FINE -> {
                     val jet = Path().apply {
                         moveTo(10f * sx, 15.5f * sy)

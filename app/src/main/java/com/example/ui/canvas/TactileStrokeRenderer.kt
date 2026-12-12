@@ -558,7 +558,7 @@ object TactileStrokeRenderer {
         val canUseCachedWorldPath = !hasPressure &&
             stroke.id.isNotEmpty() &&
             !tool.isSprayTool &&
-            (!richDetail || tool == DrawingTool.FELT_MARKER || tool == DrawingTool.GOUACHE_PAINT || tool == DrawingTool.GRAPHITE_PENCIL || tool == DrawingTool.VINE_CHARCOAL)
+            (!richDetail || tool == DrawingTool.FELT_MARKER || tool == DrawingTool.GOUACHE_PAINT || tool == DrawingTool.GRAPHITE_PENCIL || tool == DrawingTool.VINE_CHARCOAL || tool == DrawingTool.TECHNICAL_PEN || tool == DrawingTool.BLUEPRINT_CHALK)
 
         val drawBody: DrawScope.() -> Unit = if (canUseCachedWorldPath) {
             val worldPath = getOrBuildWorldPath(stroke, count, sc)
@@ -825,6 +825,54 @@ object TactileStrokeRenderer {
                     val rx = (((h and 0xFFL) / 255f) - 0.5f) * worldWidth * 1.8f
                     h = nextHash(h)
                     val ry = (((h and 0xFFL) / 255f) - 0.5f) * worldWidth * 1.8f
+                    drawCircle(
+                        color = dustColor,
+                        radius = r,
+                        center = Offset(stroke.pointsX[i].toFloat() + rx, stroke.pointsY[i].toFloat() + ry),
+                        blendMode = bm
+                    )
+                    i += step
+                }
+            }
+
+            DrawingTool.TECHNICAL_PEN -> {
+                drawPath(
+                    path = worldPath,
+                    color = color.copy(alpha = opacity),
+                    style = Stroke(width = worldWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    blendMode = bm
+                )
+                drawPath(
+                    path = worldPath,
+                    color = color.copy(alpha = (opacity * 0.45f).coerceAtMost(1f)),
+                    style = Stroke(width = max(0.55f / zoom, worldWidth * 0.48f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    blendMode = bm
+                )
+            }
+
+            DrawingTool.BLUEPRINT_CHALK -> {
+                drawPath(
+                    path = worldPath,
+                    color = color.copy(alpha = 0.56f * opacity),
+                    style = Stroke(width = worldWidth * 1.04f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    blendMode = bm
+                )
+                drawPath(
+                    path = worldPath,
+                    color = color.copy(alpha = 0.82f * opacity),
+                    style = Stroke(width = worldWidth * 0.54f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    blendMode = bm
+                )
+                val dustColor = color.copy(alpha = 0.34f * opacity)
+                var h = stroke.seed xor 0x6B3A5519L
+                val step = max(1, count / 48)
+                val r = max(0.55f / zoom, worldWidth * 0.14f)
+                var i = 0
+                while (i < count) {
+                    h = nextHash(h)
+                    val rx = (((h and 0xFFL) / 255f) - 0.5f) * worldWidth * 0.92f
+                    h = nextHash(h)
+                    val ry = (((h and 0xFFL) / 255f) - 0.5f) * worldWidth * 0.92f
                     drawCircle(
                         color = dustColor,
                         radius = r,
@@ -1408,16 +1456,22 @@ object TactileStrokeRenderer {
         )
     }
 
-    private fun pressureWidthScale(p: Float): Float {
+    private fun pressureWidthScale(p: Float, tool: DrawingTool = DrawingTool.GRAPHITE_PENCIL): Float {
         val clamped = p.coerceIn(0.05f, 1f)
-        return 0.30f + 1.05f * clamped.pow(0.85f)
+        return if (tool == DrawingTool.TECHNICAL_PEN) {
+            0.88f + 0.22f * clamped
+        } else {
+            0.30f + 1.05f * clamped.pow(0.85f)
+        }
     }
 
     private fun pressureAlphaScale(p: Float, tool: DrawingTool): Float {
         val clamped = p.coerceIn(0.05f, 1f)
         return when (tool) {
-            DrawingTool.GRAPHITE_PENCIL, DrawingTool.VINE_CHARCOAL, DrawingTool.STONE_SCRATCH ->
+            DrawingTool.GRAPHITE_PENCIL, DrawingTool.VINE_CHARCOAL, DrawingTool.STONE_SCRATCH, DrawingTool.BLUEPRINT_CHALK ->
                 0.56f + 0.44f * clamped
+            DrawingTool.TECHNICAL_PEN ->
+                0.92f + 0.08f * clamped
             else -> 0.78f + 0.22f * clamped
         }
     }
@@ -1439,7 +1493,7 @@ object TactileStrokeRenderer {
         val shift = Offset(offsetX, offsetY)
         for (i in 0 until points.lastIndex) {
             val avgP = (pressures[i] + pressures[i + 1]) * 0.5f
-            val w = max(0.9f, baseScreenWidth * widthMul * pressureWidthScale(avgP))
+            val w = max(0.9f, baseScreenWidth * widthMul * pressureWidthScale(avgP, tool))
             val alpha = (baseAlpha * if (modulateAlpha) pressureAlphaScale(avgP, tool) else 1f).coerceIn(0.04f, 1f)
             drawLine(
                 color = baseColor.copy(alpha = alpha),
@@ -1793,6 +1847,76 @@ object TactileStrokeRenderer {
                             ),
                             blendMode = bm
                         )
+                    }
+                }
+            }
+
+            DrawingTool.TECHNICAL_PEN -> {
+                if (hasPressure && pressures != null) {
+                    drawPressuredSegments(
+                        points, pressures, 0f, 0f, 1.0f, screenWidth,
+                        color, opacity, tool, StrokeCap.Round, bm
+                    )
+                } else {
+                    drawPath(
+                        path = basePath,
+                        color = color.copy(alpha = opacity),
+                        style = Stroke(width = screenWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        blendMode = bm
+                    )
+                    if (richDetail) {
+                        drawPath(
+                            path = basePath,
+                            color = color.copy(alpha = (opacity * 0.45f).coerceAtMost(1f)),
+                            style = Stroke(width = max(0.6f, screenWidth * 0.48f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            blendMode = bm
+                        )
+                    }
+                }
+            }
+
+            DrawingTool.BLUEPRINT_CHALK -> {
+                if (hasPressure && pressures != null) {
+                    drawPressuredSegments(
+                        points, pressures, 0f, 0f, 1.04f, screenWidth,
+                        color, 0.56f * opacity, tool, StrokeCap.Round, bm
+                    )
+                    drawPressuredSegments(
+                        points, pressures, 0f, 0f, 0.54f, screenWidth,
+                        color, 0.82f * opacity, tool, StrokeCap.Round, bm
+                    )
+                } else {
+                    drawPath(
+                        path = basePath,
+                        color = color.copy(alpha = 0.56f * opacity),
+                        style = Stroke(width = screenWidth * 1.04f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        blendMode = bm
+                    )
+                    drawPath(
+                        path = basePath,
+                        color = color.copy(alpha = 0.82f * opacity),
+                        style = Stroke(width = screenWidth * 0.54f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        blendMode = bm
+                    )
+                }
+                if (richDetail) {
+                    val dustColor = color.copy(alpha = 0.34f * opacity)
+                    var h = seed xor 0x6B3A5519L
+                    val step = max(1, points.size / 48)
+                    val r = max(0.6f, screenWidth * 0.14f)
+                    var i = 0
+                    while (i < points.size) {
+                        h = nextHash(h)
+                        val rx = (((h and 0xFFL) / 255f) - 0.5f) * screenWidth * 0.92f
+                        h = nextHash(h)
+                        val ry = (((h and 0xFFL) / 255f) - 0.5f) * screenWidth * 0.92f
+                        drawCircle(
+                            color = dustColor,
+                            radius = r,
+                            center = Offset(points[i].x + rx, points[i].y + ry),
+                            blendMode = bm
+                        )
+                        i += step
                     }
                 }
             }

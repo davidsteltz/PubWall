@@ -244,6 +244,18 @@
     <!-- Background Grid Switcher -->
     <string name="action_cycle_grid">Switch background grid (%1$s)</string>
 
+    <!-- 300-Stroke Technical Drawings Kit (Ruler, Protractor, Compass & Drafting Nibs) -->
+    <string name="kit_tab_drafting">Drafting</string>
+    <string name="drafting_kit_nibs_label">DRAFTING NIBS</string>
+    <string name="drafting_kit_guides_label">DRAFTING GUIDES</string>
+    <string name="drafting_kit_guides_hint">Works with any brush</string>
+    <string name="guide_none">No drafting guide</string>
+    <string name="guide_level">0°</string>
+    <string name="guide_put_away">Put away guide</string>
+    <string name="drafting_kit_unlock_title">Unlocked: Technical Drawings Kit!</string>
+    <string name="drafting_kit_unlock_subtitle">300 strokes milestone — Ruler, Protractor, Compass &amp; 2 drafting nibs are now in your brush drawer.</string>
+    <string name="drafting_kit_unlock_action">Open Drafting</string>
+
     <!-- 1,000-Stroke Surprise Street Kit (Spray Cans & Stencils) -->
     <string name="kit_tab_atelier">Atelier</string>
     <string name="kit_tab_street">Street Kit</string>

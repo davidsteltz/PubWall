@@ -57,6 +57,8 @@ service cloud.firestore {
         'felt_marker',
         'sumi_brush',
         'gouache_paint',
+        'technical_pen',
+        'blueprint_chalk',
         'spray_fine',
         'spray_mist',
         'spray_fat'
@@ -86,6 +88,7 @@ service cloud.firestore {
              (toolId == 'felt_marker' && (profile.totalStrokes >= 25 || profile.activeDays >= 3)) ||
              (toolId == 'sumi_brush' && (profile.totalStrokes >= 50 || profile.activeDays >= 5)) ||
              (toolId == 'gouache_paint' && (profile.totalStrokes >= 85 || profile.activeDays >= 7)) ||
+             (toolId in ['technical_pen', 'blueprint_chalk'] && profile.totalStrokes >= 300) ||
              (toolId in ['spray_fine', 'spray_mist', 'spray_fat'] && profile.totalStrokes >= 1000);
     }
 

@@ -62,6 +62,24 @@ const MEDIUM_PROFILES = {
     gritClicks: false,
     isSpray: false
   },
+  technical_pen: {
+    filterType: "bandpass",
+    baseFreq: 2650,
+    velFreqBoost: 1100,
+    q: 2.4,
+    gain: 0.19,
+    gritClicks: false,
+    isSpray: false
+  },
+  blueprint_chalk: {
+    filterType: "bandpass",
+    baseFreq: 1450,
+    velFreqBoost: 820,
+    q: 1.35,
+    gain: 0.25,
+    gritClicks: false,
+    isSpray: false
+  },
   spray_fine: {
     filterType: "bandpass",
     baseFreq: 4200,

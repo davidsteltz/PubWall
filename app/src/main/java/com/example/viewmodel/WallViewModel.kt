@@ -96,6 +96,7 @@ data class WallUiState(
     val strokeOpacity: Float = DrawingTool.GRAPHITE_PENCIL.defaultOpacity,
     val selectedBlendMode: StrokeBlendMode = StrokeBlendMode.NORMAL,
     val activeStencil: com.example.data.StencilMask? = null,
+    val activeGuide: com.example.data.DraftingGuide? = null,
     val interactionMode: InteractionMode = InteractionMode.DRAW,
     val wallGazerMode: Boolean = false,
     val camera: CameraState = CameraState(),
@@ -1291,6 +1292,7 @@ class WallViewModel(
         _uiState.update {
             it.copy(
                 activeStencil = next,
+                activeGuide = null,
                 interactionMode = InteractionMode.DRAW
             )
         }
@@ -1336,6 +1338,80 @@ class WallViewModel(
 
     fun clearActiveStencil() {
         _uiState.update { it.copy(activeStencil = null) }
+    }
+
+    fun selectDraftingGuide(type: com.example.data.DraftingGuideType?) {
+        val state = _uiState.value
+        if (type == null) {
+            _uiState.update { it.copy(activeGuide = null) }
+            return
+        }
+        if (state.isCurrentSpaceReadOnly) return
+        if (!state.allToolsUnlockedInCurrentSpace && !state.profile.isDraftingKitUnlocked) return
+        val existing = state.activeGuide
+        val cam = _cameraState.value
+        val zoom = cam.zoom.coerceIn(0.35f, 3.0f)
+        val defaultSize = when (type) {
+            com.example.data.DraftingGuideType.RULER -> (230f / zoom).coerceIn(96f, 440f)
+            com.example.data.DraftingGuideType.PROTRACTOR -> (150f / zoom).coerceIn(72f, 320f)
+            com.example.data.DraftingGuideType.COMPASS -> (140f / zoom).coerceIn(64f, 300f)
+        }
+        val next = com.example.data.DraftingGuide(
+            type = type,
+            cx = existing?.cx ?: cam.centerX,
+            cy = existing?.cy ?: cam.centerY,
+            size = defaultSize,
+            rotation = existing?.rotation ?: 0f
+        ).sanitized()
+        _uiState.update {
+            it.copy(
+                activeGuide = next,
+                activeStencil = null,
+                interactionMode = InteractionMode.DRAW
+            )
+        }
+    }
+
+    fun updateActiveGuide(guide: com.example.data.DraftingGuide) {
+        _uiState.update { it.copy(activeGuide = guide.sanitized()) }
+    }
+
+    fun adjustGuideSize(scaleFactor: Float) {
+        _uiState.update { state ->
+            val current = state.activeGuide ?: return@update state
+            state.copy(activeGuide = current.copy(size = current.size * scaleFactor).sanitized())
+        }
+    }
+
+    fun adjustGuideRotation(deltaDegrees: Float) {
+        _uiState.update { state ->
+            val current = state.activeGuide ?: return@update state
+            state.copy(activeGuide = current.copy(rotation = current.rotation + deltaDegrees).sanitized())
+        }
+    }
+
+    fun resetGuideRotation() {
+        _uiState.update { state ->
+            val current = state.activeGuide ?: return@update state
+            state.copy(activeGuide = current.copy(rotation = 0f).sanitized())
+        }
+    }
+
+    fun centerActiveGuide() {
+        val cam = _cameraState.value
+        _uiState.update { state ->
+            val current = state.activeGuide ?: return@update state
+            state.copy(
+                activeGuide = current.copy(
+                    cx = cam.centerX,
+                    cy = cam.centerY
+                ).sanitized()
+            )
+        }
+    }
+
+    fun clearActiveGuide() {
+        _uiState.update { it.copy(activeGuide = null) }
     }
 
     fun updateArtistName(newName: String) {
@@ -2191,7 +2267,8 @@ class WallViewModel(
                         } else {
                             state.interactionMode
                         },
-                        activeStencil = if (becameReadOnly) null else state.activeStencil
+                        activeStencil = if (becameReadOnly) null else state.activeStencil,
+                        activeGuide = if (becameReadOnly) null else state.activeGuide
                     )
                 }
                 if (lostActiveStudio) {
@@ -2332,6 +2409,7 @@ class WallViewModel(
             state.selectedColorArgb
         }
         val safeStencil = if (state.profile.isStreetKitUnlocked) state.activeStencil else null
+        val safeGuide = if (state.profile.isDraftingKitUnlocked) state.activeGuide else null
         draftPointsState.clear()
         _cameraState.value = restoreCam
         _uiState.update {
@@ -2342,6 +2420,7 @@ class WallViewModel(
                 strokeOpacity = safeTool.defaultOpacity,
                 selectedColorArgb = safeColor,
                 activeStencil = safeStencil,
+                activeGuide = safeGuide,
                 studioBookmarks = emptyList()
             )
         }
@@ -2368,6 +2447,7 @@ class WallViewModel(
             it.copy(
                 activeSpace = ActiveWallSpace.PrivateStudioSpace(studioId),
                 activeStencil = if (isReadOnly) null else it.activeStencil,
+                activeGuide = if (isReadOnly) null else it.activeGuide,
                 interactionMode = if (isReadOnly && it.interactionMode == InteractionMode.DRAW) {
                     InteractionMode.PAN
                 } else {

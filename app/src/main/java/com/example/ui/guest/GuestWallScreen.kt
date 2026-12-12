@@ -132,6 +132,7 @@ import com.example.ui.canvas.CameraBoundPresenceOverlay
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.GalleryStrollHelper
 import com.example.ui.canvas.InfiniteWallCanvas
+import com.example.ui.canvas.ActiveDraftingGuideControlBar
 import com.example.ui.canvas.ActiveStencilControlBar
 import com.example.ui.canvas.ConfirmDeleteSelectedStrokesDialog
 import com.example.ui.canvas.PresenceNib
@@ -323,6 +324,7 @@ fun GuestWallScreen(
     var isSigningIn by remember { mutableStateOf(false) }
     var newlyUnlockedTool by remember { mutableStateOf<DrawingTool?>(null) }
     var activeStencil by remember { mutableStateOf<com.example.data.StencilMask?>(null) }
+    var activeGuide by remember { mutableStateOf<com.example.data.DraftingGuide?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var sessionLocalStrokes by remember { mutableIntStateOf(0) }
     var showLocalNudgeDialog by remember { mutableStateOf(false) }
@@ -1120,6 +1122,8 @@ fun GuestWallScreen(
             gridStyle = gridStyle,
             activeStencil = if (isGazer) null else activeStencil,
             onUpdateStencil = { activeStencil = it.sanitized() },
+            activeGuide = if (isGazer) null else activeGuide,
+            onUpdateGuide = { activeGuide = it.sanitized() },
             onInspectTap = { worldPoint ->
                 selectedArea = null
                 inspectedStroke = StrokeHitTester.findNearestStroke(
@@ -1480,10 +1484,12 @@ fun GuestWallScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = if (unlocked.isSecretKit) {
-                                    stringResource(R.string.street_kit_surprise_title) + " " + stringResource(R.string.street_kit_surprise_subtitle)
-                                } else {
-                                    "Unlocked ${unlocked.displayName}!"
+                                text = when {
+                                    unlocked.isSecretKit ->
+                                        stringResource(R.string.street_kit_surprise_title) + " " + stringResource(R.string.street_kit_surprise_subtitle)
+                                    unlocked.isDraftingKit ->
+                                        stringResource(R.string.drafting_kit_unlock_title) + " " + stringResource(R.string.drafting_kit_unlock_subtitle)
+                                    else -> "Unlocked ${unlocked.displayName}!"
                                 },
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = LimestonePaperLight,
@@ -1496,7 +1502,11 @@ fun GuestWallScreen(
                                 }
                             ) {
                                 Text(
-                                    text = if (unlocked.isSecretKit) stringResource(R.string.street_kit_surprise_action) else "Equip",
+                                    text = when {
+                                        unlocked.isSecretKit -> stringResource(R.string.street_kit_surprise_action)
+                                        unlocked.isDraftingKit -> stringResource(R.string.drafting_kit_unlock_action)
+                                        else -> "Equip"
+                                    },
                                     color = OchreGold
                                 )
                             }
@@ -2238,6 +2248,32 @@ fun GuestWallScreen(
                                     rotation = 0.0,
                                     invert = false
                                 )).sanitized()
+                                activeGuide = null
+                                interactionMode = InteractionMode.DRAW
+                                soundEngine.playStencilTap()
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        },
+                        activeGuide = activeGuide,
+                        onSelectDraftingGuide = { guideType ->
+                            if (guideType == null) {
+                                activeGuide = null
+                            } else if (profile.isDraftingKitUnlocked) {
+                                val cam = cameraState.value
+                                val zoom = cam.zoom.coerceIn(0.35f, 3.0f)
+                                val defaultSize = when (guideType) {
+                                    com.example.data.DraftingGuideType.RULER -> (230f / zoom).coerceIn(96f, 440f)
+                                    com.example.data.DraftingGuideType.PROTRACTOR -> (150f / zoom).coerceIn(72f, 320f)
+                                    com.example.data.DraftingGuideType.COMPASS -> (140f / zoom).coerceIn(64f, 300f)
+                                }
+                                activeGuide = com.example.data.DraftingGuide(
+                                    type = guideType,
+                                    cx = activeGuide?.cx ?: cam.centerX,
+                                    cy = activeGuide?.cy ?: cam.centerY,
+                                    size = defaultSize,
+                                    rotation = activeGuide?.rotation ?: 0f
+                                ).sanitized()
+                                activeStencil = null
                                 interactionMode = InteractionMode.DRAW
                                 soundEngine.playStencilTap()
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -2263,6 +2299,26 @@ fun GuestWallScreen(
                             ).sanitized()
                         },
                         onClear = { activeStencil = null }
+                    )
+                }
+
+                // Floating Drafting Guide Quick Bar when a Ruler, Protractor, or Compass is placed
+                activeGuide?.let { placedGuide ->
+                    ActiveDraftingGuideControlBar(
+                        guide = placedGuide,
+                        onSmaller = { activeGuide = placedGuide.copy(size = placedGuide.size * 0.84f).sanitized() },
+                        onLarger = { activeGuide = placedGuide.copy(size = placedGuide.size * 1.19f).sanitized() },
+                        onRotateLeft = { activeGuide = placedGuide.copy(rotation = placedGuide.rotation - 15f).sanitized() },
+                        onRotateRight = { activeGuide = placedGuide.copy(rotation = placedGuide.rotation + 15f).sanitized() },
+                        onResetRotation = { activeGuide = placedGuide.copy(rotation = 0f).sanitized() },
+                        onCenter = {
+                            val cam = cameraState.value
+                            activeGuide = placedGuide.copy(
+                                cx = cam.centerX,
+                                cy = cam.centerY
+                            ).sanitized()
+                        },
+                        onClear = { activeGuide = null }
                     )
                 }
 
@@ -2788,6 +2844,8 @@ private fun GuestCameraBoundWallCanvas(
     gridStyle: WallGridStyle,
     activeStencil: com.example.data.StencilMask?,
     onUpdateStencil: (com.example.data.StencilMask) -> Unit,
+    activeGuide: com.example.data.DraftingGuide?,
+    onUpdateGuide: (com.example.data.DraftingGuide) -> Unit,
     onInspectTap: (StrokePoint) -> Unit,
     onSelectWorldRect: (Float, Float, Float, Float) -> Unit,
     onViewportSizeChanged: (IntSize) -> Unit,
@@ -2825,6 +2883,8 @@ private fun GuestCameraBoundWallCanvas(
         gridStyle = gridStyle,
         activeStencil = activeStencil,
         onUpdateStencil = onUpdateStencil,
+        activeGuide = activeGuide,
+        onUpdateGuide = onUpdateGuide,
         onInspectTap = onInspectTap,
         onSelectWorldRect = onSelectWorldRect,
         onViewportSizeChanged = onViewportSizeChanged,

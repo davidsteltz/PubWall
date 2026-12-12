@@ -7,7 +7,45 @@ import kotlin.math.floor
 
 const val MAX_STROKES_PER_HOUR = 30
 const val WALL_SECTOR_SIZE = 1200f
+const val DRAFTING_KIT_UNLOCK_STROKES = 300
 const val STREET_KIT_UNLOCK_STROKES = 1000
+
+enum class DraftingGuideType(
+    val id: String,
+    val displayName: String
+) {
+    RULER("ruler", "Ruler"),
+    PROTRACTOR("protractor", "Protractor"),
+    COMPASS("compass", "Compass");
+
+    companion object {
+        fun fromId(raw: String?): DraftingGuideType? {
+            return entries.firstOrNull { it.id == raw }
+        }
+    }
+}
+
+data class DraftingGuide(
+    val type: DraftingGuideType,
+    val cx: Float,
+    val cy: Float,
+    val size: Float,
+    val rotation: Float = 0f
+) {
+    val guideType: DraftingGuideType get() = type
+
+    fun sanitized(): DraftingGuide {
+        val minSize = if (type == DraftingGuideType.RULER) 70f else 44f
+        val maxSize = if (type == DraftingGuideType.RULER) 1200f else 680f
+        val normRot = (((rotation % 360f) + 540f) % 360f) - 180f
+        return copy(
+            cx = cx.coerceIn(-999_000f, 999_000f),
+            cy = cy.coerceIn(-999_000f, 999_000f),
+            size = size.coerceIn(minSize, maxSize),
+            rotation = normRot
+        )
+    }
+}
 
 enum class StencilShape(
     val id: String,
@@ -38,7 +76,8 @@ enum class DrawingTool(
     val minWidth: Float,
     val maxWidth: Float,
     val defaultOpacity: Float,
-    val isSecretKit: Boolean = false
+    val isSecretKit: Boolean = false,
+    val isDraftingKit: Boolean = false
 ) {
     STONE_SCRATCH(
         id = "stone_scratch",
@@ -112,6 +151,32 @@ enum class DrawingTool(
         maxWidth = 28.0f,
         defaultOpacity = 0.96f
     ),
+    TECHNICAL_PEN(
+        id = "technical_pen",
+        displayName = "Technical Fineliner",
+        shortName = "Fineliner",
+        subtitle = "Razor-uniform architectural ink nib built for crisp drafted lines",
+        requiredStrokes = DRAFTING_KIT_UNLOCK_STROKES,
+        requiredDays = 0,
+        defaultWidth = 2.4f,
+        minWidth = 1.0f,
+        maxWidth = 6.0f,
+        defaultOpacity = 0.96f,
+        isDraftingKit = true
+    ),
+    BLUEPRINT_CHALK(
+        id = "blueprint_chalk",
+        displayName = "Drafting Chalk",
+        shortName = "Chalk",
+        subtitle = "Fine architectural chalk & mechanical lead with crisp dusty tooth",
+        requiredStrokes = DRAFTING_KIT_UNLOCK_STROKES,
+        requiredDays = 0,
+        defaultWidth = 4.6f,
+        minWidth = 1.6f,
+        maxWidth = 12.0f,
+        defaultOpacity = 0.84f,
+        isDraftingKit = true
+    ),
     SPRAY_FINE(
         id = "spray_fine",
         displayName = "Fine Cap Spray",
@@ -157,7 +222,7 @@ enum class DrawingTool(
 
     fun isUnlocked(totalStrokes: Long, activeDays: Long): Boolean {
         if (requiredStrokes == 0 && requiredDays == 0) return true
-        if (isSecretKit || requiredDays <= 0) {
+        if (isSecretKit || isDraftingKit || requiredDays <= 0) {
             return totalStrokes >= requiredStrokes
         }
         return totalStrokes >= requiredStrokes || activeDays >= requiredDays
@@ -166,7 +231,7 @@ enum class DrawingTool(
     fun progressFraction(totalStrokes: Long, activeDays: Long): Float {
         if (isUnlocked(totalStrokes, activeDays)) return 1f
         val strokeProg = if (requiredStrokes > 0) (totalStrokes.toFloat() / requiredStrokes).coerceIn(0f, 1f) else 0f
-        if (isSecretKit || requiredDays <= 0) return strokeProg
+        if (isSecretKit || isDraftingKit || requiredDays <= 0) return strokeProg
         val dayProg = (activeDays.toFloat() / requiredDays).coerceIn(0f, 1f)
         return maxOf(strokeProg, dayProg)
     }
@@ -174,17 +239,22 @@ enum class DrawingTool(
     fun unlockRequirementText(): String {
         return when {
             requiredStrokes == 0 -> "Starter medium"
-            isSecretKit || requiredDays <= 0 -> "$requiredStrokes saved strokes"
+            isSecretKit || isDraftingKit || requiredDays <= 0 -> "$requiredStrokes saved strokes"
             else -> "$requiredStrokes strokes or $requiredDays active days"
         }
     }
 
     companion object {
-        val atelierTools: List<DrawingTool> = entries.filter { !it.isSecretKit }
+        val atelierTools: List<DrawingTool> = entries.filter { !it.isSecretKit && !it.isDraftingKit }
+        val draftingKitTools: List<DrawingTool> = entries.filter { it.isDraftingKit }
         val streetKitTools: List<DrawingTool> = entries.filter { it.isSecretKit }
 
         fun fromId(raw: String?): DrawingTool {
             return entries.firstOrNull { it.id == raw } ?: GRAPHITE_PENCIL
+        }
+
+        fun isDraftingKitUnlocked(totalStrokes: Long): Boolean {
+            return totalStrokes >= DRAFTING_KIT_UNLOCK_STROKES
         }
 
         fun isStreetKitUnlocked(totalStrokes: Long): Boolean {

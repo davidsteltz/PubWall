@@ -56,6 +56,9 @@ data class UserProfile(
         return DrawingTool.atelierTools.filter { it.isUnlocked(totalStrokes, activeDays) }
     }
 
+    val isDraftingKitUnlocked: Boolean
+        get() = DrawingTool.isDraftingKitUnlocked(totalStrokes)
+
     val isStreetKitUnlocked: Boolean
         get() = DrawingTool.isStreetKitUnlocked(totalStrokes)
 }

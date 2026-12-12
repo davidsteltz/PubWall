@@ -49,6 +49,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import com.example.data.DraftingGuide
+import com.example.data.DraftingGuideType
 import com.example.data.DrawingTool
 import com.example.data.SpatialStrokeIndex
 import com.example.data.StencilMask
@@ -59,6 +61,7 @@ import com.example.data.StudioSurfaceTone
 import com.example.data.WALL_SECTOR_SIZE
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
+import com.example.ui.canvas.DraftingGuideHelper.drawActiveDraftingGuideOverlay
 import com.example.ui.canvas.TactileStrokeRenderer.drawActiveStencilOverlay
 import com.example.ui.canvas.TactileStrokeRenderer.drawDraftOpaqueSegments
 import com.example.ui.canvas.TactileStrokeRenderer.drawDraftSpraySlice
@@ -423,6 +426,8 @@ fun InfiniteWallCanvas(
     surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE,
     activeStencil: StencilMask? = null,
     onUpdateStencil: ((StencilMask) -> Unit)? = null,
+    activeGuide: DraftingGuide? = null,
+    onUpdateGuide: ((DraftingGuide) -> Unit)? = null,
     onStrokeSoundBegin: ((screenX: Float, screenY: Float, viewportWidth: Float) -> Unit)? = null,
     onStrokeSoundMove: ((screenX: Float, screenY: Float, viewportWidth: Float) -> Unit)? = null,
     onStrokeSoundEnd: (() -> Unit)? = null,
@@ -436,6 +441,7 @@ fun InfiniteWallCanvas(
     var selectBoxStart by remember { mutableStateOf<Offset?>(null) }
     var selectBoxCurrent by remember { mutableStateOf<Offset?>(null) }
     var sprayHoldWorldPos by remember { mutableStateOf<StrokePoint?>(null) }
+    var activeGuideSnapSession by remember { mutableStateOf<DraftingGuideSnapSession?>(null) }
     val fallbackSpatialIndexRef = remember { arrayOfNulls<SpatialStrokeIndex>(1) }
     val resolvedSpatialIndex = spatialIndex ?: remember(strokes) {
         SpatialStrokeIndex.updateFrom(fallbackSpatialIndexRef[0], strokes).also {
@@ -502,6 +508,8 @@ fun InfiniteWallCanvas(
     val latestAllowInspectInPan by rememberUpdatedState(allowInspectInPan)
     val latestActiveStencil by rememberUpdatedState(activeStencil)
     val latestOnUpdateStencil by rememberUpdatedState(onUpdateStencil)
+    val latestActiveGuide by rememberUpdatedState(activeGuide)
+    val latestOnUpdateGuide by rememberUpdatedState(onUpdateGuide)
     val latestOnExtendStroke by rememberUpdatedState(onExtendStroke)
     val latestOnStrokeSoundBegin by rememberUpdatedState(onStrokeSoundBegin)
     val latestOnStrokeSoundMove by rememberUpdatedState(onStrokeSoundMove)
@@ -632,10 +640,35 @@ fun InfiniteWallCanvas(
                         }
                     }
 
-                    if (activeStencilHandle == 0) {
+                    // Check direct-manipulation drafting guide handles before starting draw/pan
+                    var activeGuideHandle: DraftingGuideHandle? = null
+                    var dragGuideOrigin: DraftingGuide? = null
+                    val currentGuide = latestActiveGuide
+                    if (activeStencilHandle == 0 && currentGuide != null && latestOnUpdateGuide != null && latestSize.width > 0) {
+                        val hitGuide = DraftingGuideHelper.hitTestHandle(
+                            guide = currentGuide,
+                            screenPoint = firstDown.position,
+                            camera = latestCamera,
+                            halfW = latestSize.width * 0.5f,
+                            halfH = latestSize.height * 0.5f
+                        )
+                        if (hitGuide != null) {
+                            activeGuideHandle = hitGuide
+                            dragGuideOrigin = currentGuide
+                            firstDown.consume()
+                        }
+                    }
+
+                    if (activeStencilHandle == 0 && activeGuideHandle == null) {
                         when (modeAtStart) {
                             InteractionMode.DRAW -> {
-                                val worldStart = screenToWorld(firstDown.position, readStylusPressure(firstDown))
+                                val rawStart = screenToWorld(firstDown.position, readStylusPressure(firstDown))
+                                val guide = latestActiveGuide
+                                val snapSession = if (guide != null) {
+                                    DraftingGuideHelper.beginSnap(guide, rawStart, latestCamera)
+                                } else null
+                                activeGuideSnapSession = snapSession
+                                val worldStart = snapSession?.startPoint ?: rawStart
                                 onBeginStroke(worldStart)
                                 latestOnStrokeSoundBegin?.invoke(
                                     firstDown.position.x,
@@ -670,8 +703,9 @@ fun InfiniteWallCanvas(
 
                         if (pressedChanges.isEmpty()) {
                             sprayHoldWorldPos = null
+                            activeGuideSnapSession = null
                             // Gesture finished
-                            if (!inMultiTouch && activeStencilHandle == 0) {
+                            if (!inMultiTouch && activeStencilHandle == 0 && activeGuideHandle == null) {
                                 when (modeAtStart) {
                                     InteractionMode.DRAW -> if (strokeStarted) {
                                         latestOnStrokeSoundEnd?.invoke()
@@ -737,6 +771,8 @@ fun InfiniteWallCanvas(
                         if (pressedChanges.size >= 2) {
                             sprayHoldWorldPos = null
                             activeStencilHandle = 0
+                            activeGuideHandle = null
+                            activeGuideSnapSession = null
                             if (!inMultiTouch) {
                                 inMultiTouch = true
                                 if (strokeStarted) {
@@ -795,24 +831,90 @@ fun InfiniteWallCanvas(
                                     }
                                     active.consume()
                                 }
+                            } else if (activeGuideHandle != null) {
+                                val base = latestActiveGuide ?: dragGuideOrigin
+                                val updater = latestOnUpdateGuide
+                                if (base != null && updater != null && active.positionChanged()) {
+                                    val cam = latestCamera
+                                    val zoom = cam.zoom.coerceAtLeast(0.05f)
+                                    val halfW = latestSize.width * 0.5f
+                                    val halfH = latestSize.height * 0.5f
+                                    val scx = (base.cx - cam.centerX) * zoom + halfW
+                                    val scy = (base.cy - cam.centerY) * zoom + halfH
+                                    when (activeGuideHandle) {
+                                        DraftingGuideHandle.MOVE -> {
+                                            val dxWorld = (pos.x - lastSinglePos.x) / zoom
+                                            val dyWorld = (pos.y - lastSinglePos.y) / zoom
+                                            updater(base.copy(cx = base.cx + dxWorld, cy = base.cy + dyWorld).sanitized())
+                                        }
+                                        DraftingGuideHandle.ROTATE -> {
+                                            val rawDeg = Math.toDegrees(
+                                                atan2((pos.y - scy).toDouble(), (pos.x - scx).toDouble()) + PI * 0.5
+                                            ).toFloat()
+                                            val snappedDeg = DraftingGuideHelper.snapAngleWithMagnet(rawDeg)
+                                            updater(base.copy(rotation = snappedDeg).sanitized())
+                                        }
+                                        DraftingGuideHandle.RESIZE -> {
+                                            val distPx = hypot((pos.x - scx).toDouble(), (pos.y - scy).toDouble()).toFloat()
+                                            val nextSize = (distPx / zoom).coerceIn(48f, 640f)
+                                            if (base.guideType == DraftingGuideType.COMPASS) {
+                                                val armDeg = Math.toDegrees(
+                                                    atan2((pos.y - scy).toDouble(), (pos.x - scx).toDouble())
+                                                ).toFloat()
+                                                updater(base.copy(size = nextSize, rotation = armDeg).sanitized())
+                                            } else {
+                                                updater(base.copy(size = nextSize).sanitized())
+                                            }
+                                        }
+                                        null -> Unit
+                                    }
+                                    active.consume()
+                                }
                             } else {
                                 when (modeAtStart) {
                                     InteractionMode.DRAW -> {
                                         if (strokeStarted && active.positionChanged()) {
                                             val pressure = readStylusPressure(active)
-                                            for (hist in active.historical) {
-                                                onExtendStroke(screenToWorld(hist.position, pressure))
+                                            val guide = latestActiveGuide
+                                            val snapSession = activeGuideSnapSession
+                                            if (guide != null && snapSession != null) {
+                                                for (hist in active.historical) {
+                                                    val projectedHist = DraftingGuideHelper.projectPoints(
+                                                        guide = guide,
+                                                        session = snapSession,
+                                                        worldPt = screenToWorld(hist.position, pressure)
+                                                    )
+                                                    for (pt in projectedHist) {
+                                                        onExtendStroke(pt)
+                                                    }
+                                                }
+                                                val rawPos = screenToWorld(pos, pressure)
+                                                val projected = DraftingGuideHelper.projectPoints(
+                                                    guide = guide,
+                                                    session = snapSession,
+                                                    worldPt = rawPos
+                                                )
+                                                for (pt in projected) {
+                                                    onExtendStroke(pt)
+                                                }
+                                                if (latestTool.isSprayTool) {
+                                                    sprayHoldWorldPos = projected.lastOrNull() ?: rawPos
+                                                }
+                                            } else {
+                                                for (hist in active.historical) {
+                                                    onExtendStroke(screenToWorld(hist.position, pressure))
+                                                }
+                                                val worldPos = screenToWorld(pos, pressure)
+                                                onExtendStroke(worldPos)
+                                                if (latestTool.isSprayTool) {
+                                                    sprayHoldWorldPos = worldPos
+                                                }
                                             }
-                                            val worldPos = screenToWorld(pos, pressure)
-                                            onExtendStroke(worldPos)
                                             latestOnStrokeSoundMove?.invoke(
                                                 pos.x,
                                                 pos.y,
                                                 latestSize.width.toFloat()
                                             )
-                                            if (latestTool.isSprayTool) {
-                                                sprayHoldWorldPos = worldPos
-                                            }
                                             active.consume()
                                         }
                                     }
@@ -1188,6 +1290,15 @@ fun InfiniteWallCanvas(
         // 4b. Translucent hold-and-spray stencil sheet + direct-manipulation handles
         activeStencil?.let { stencil ->
             drawActiveStencilOverlay(stencil = stencil, camera = camera)
+        }
+
+        // 4c. Interactive Drafting Guide (Ruler, Protractor, Compass) + snap readout
+        activeGuide?.let { guide ->
+            drawActiveDraftingGuideOverlay(
+                guide = guide,
+                camera = camera,
+                snapSession = activeGuideSnapSession
+            )
         }
 
         // 5. Persistent selected world-space area box (when marquee selection is active)

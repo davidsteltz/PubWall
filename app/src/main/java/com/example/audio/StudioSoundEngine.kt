@@ -751,6 +751,34 @@ class StudioSoundEngine {
             sustainOnHold = false,
             bodyGain = 0.24f
         )
+        DrawingTool.TECHNICAL_PEN -> ToolAcousticProfile(
+            whiteMix = 0.62f,
+            baseFreqHz = 2650f,
+            speedFreqHz = 1100f,
+            qFactor = 2.4f,
+            isLowPass = false,
+            baseGain = 0.07f,
+            speedGain = 0.20f,
+            gritRate = 0.001f,
+            flutterHz = 14f,
+            flutterDepth = 0.04f,
+            sustainOnHold = false,
+            bodyGain = 0.06f
+        )
+        DrawingTool.BLUEPRINT_CHALK -> ToolAcousticProfile(
+            whiteMix = 0.44f,
+            baseFreqHz = 1450f,
+            speedFreqHz = 820f,
+            qFactor = 1.35f,
+            isLowPass = false,
+            baseGain = 0.10f,
+            speedGain = 0.27f,
+            gritRate = 0.004f,
+            flutterHz = 12f,
+            flutterDepth = 0.09f,
+            sustainOnHold = false,
+            bodyGain = 0.14f
+        )
         DrawingTool.SPRAY_FINE -> ToolAcousticProfile(
             whiteMix = 0.86f,
             baseFreqHz = 3400f,

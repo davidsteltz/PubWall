@@ -54,6 +54,8 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AtelierPalette
 import com.example.data.AtelierPigment
+import com.example.data.DraftingGuide
+import com.example.data.DraftingGuideType
 import com.example.data.DrawingTool
 import com.example.data.StencilMask
 import com.example.data.StencilShape
@@ -99,14 +101,34 @@ fun PigmentCraftDrawer(
     onSelectTool: ((DrawingTool) -> Unit)? = null,
     activeStencil: StencilMask? = null,
     onSelectStencilShape: ((StencilShape?) -> Unit)? = null,
+    activeGuide: DraftingGuide? = null,
+    onSelectDraftingGuide: ((DraftingGuideType?) -> Unit)? = null,
     allToolsUnlocked: Boolean = false,
     stylusDetected: Boolean = false,
     surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE
 ) {
+    val draftingKitUnlocked = allToolsUnlocked || DrawingTool.isDraftingKitUnlocked(totalStrokes)
     val streetKitUnlocked = allToolsUnlocked || DrawingTool.isStreetKitUnlocked(totalStrokes)
-    var showingStreetTab by remember(streetKitUnlocked, selectedTool.isSecretKit) {
-        mutableStateOf(streetKitUnlocked && (selectedTool.isSecretKit || activeStencil != null))
+    val initialKitTab = when {
+        streetKitUnlocked && (selectedTool.isSecretKit || activeStencil != null) -> "street"
+        draftingKitUnlocked && (selectedTool.isDraftingKit || activeGuide != null) -> "drafting"
+        else -> "atelier"
     }
+    var activeKitTab by remember(
+        draftingKitUnlocked,
+        streetKitUnlocked,
+        selectedTool.isDraftingKit,
+        selectedTool.isSecretKit
+    ) {
+        mutableStateOf(initialKitTab)
+    }
+    val effectiveKitTab = when {
+        activeKitTab == "street" && streetKitUnlocked -> "street"
+        activeKitTab == "drafting" && draftingKitUnlocked -> "drafting"
+        else -> "atelier"
+    }
+    val blueprintSlate = Color(0xFF2D4B73)
+    val blueprintTint = Color(0xFF9AC2EE)
 
     Surface(
         color = CharcoalPanel.copy(alpha = 0.97f),
@@ -123,26 +145,27 @@ fun PigmentCraftDrawer(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (onSelectTool != null) {
-                if (streetKitUnlocked) {
+                if (draftingKitUnlocked || streetKitUnlocked) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val isAtelier = effectiveKitTab == "atelier"
                         Surface(
-                            onClick = { showingStreetTab = false },
+                            onClick = { activeKitTab = "atelier" },
                             shape = RoundedCornerShape(50),
-                            color = if (!showingStreetTab) TerracottaPrimary else CharcoalPanelElevated,
+                            color = if (isAtelier) TerracottaPrimary else CharcoalPanelElevated,
                             border = BorderStroke(
                                 1.dp,
-                                if (!showingStreetTab) OchreGold else LimestonePaperLight.copy(alpha = 0.14f)
+                                if (isAtelier) OchreGold else LimestonePaperLight.copy(alpha = 0.14f)
                             ),
                             modifier = Modifier
                                 .weight(1f)
                                 .minimumInteractiveComponentSize()
                                 .semantics {
                                     role = Role.Tab
-                                    selected = !showingStreetTab
+                                    selected = isAtelier
                                 }
                                 .testTag("kit_tab_atelier")
                         ) {
@@ -153,68 +176,117 @@ fun PigmentCraftDrawer(
                                 Text(
                                     text = stringResource(R.string.kit_tab_atelier),
                                     style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (!showingStreetTab) FontWeight.Bold else FontWeight.Medium
+                                        fontWeight = if (isAtelier) FontWeight.Bold else FontWeight.Medium
                                     ),
                                     color = LimestonePaperLight
                                 )
                             }
                         }
-                        Surface(
-                            onClick = { showingStreetTab = true },
-                            shape = RoundedCornerShape(50),
-                            color = if (showingStreetTab) OchreGold else CharcoalPanelElevated,
-                            border = BorderStroke(
-                                1.dp,
-                                if (showingStreetTab) LimestonePaperLight.copy(alpha = 0.6f) else OchreGold.copy(alpha = 0.45f)
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .minimumInteractiveComponentSize()
-                                .semantics {
-                                    role = Role.Tab
-                                    selected = showingStreetTab
-                                }
-                                .testTag("kit_tab_street")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(vertical = 7.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
+                        if (draftingKitUnlocked) {
+                            val isDrafting = effectiveKitTab == "drafting"
+                            Surface(
+                                onClick = { activeKitTab = "drafting" },
+                                shape = RoundedCornerShape(50),
+                                color = if (isDrafting) blueprintSlate else CharcoalPanelElevated,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isDrafting) Color(0xFFD6E6FA) else blueprintTint.copy(alpha = 0.5f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .semantics {
+                                        role = Role.Tab
+                                        selected = isDrafting
+                                    }
+                                    .testTag("kit_tab_drafting")
                             ) {
-                                Icon(
-                                    imageVector = PubWallIcons.SprayCan,
-                                    contentDescription = null,
-                                    tint = if (showingStreetTab) EspressoInk else OchreGold,
-                                    modifier = Modifier
-                                        .padding(end = 5.dp)
-                                        .size(15.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.kit_tab_street),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (showingStreetTab) FontWeight.Bold else FontWeight.SemiBold
-                                    ),
-                                    color = if (showingStreetTab) EspressoInk else OchreGold
-                                )
+                                Row(
+                                    modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = PubWallIcons.DraftingCompass,
+                                        contentDescription = null,
+                                        tint = if (isDrafting) Color(0xFFF3F8FF) else blueprintTint,
+                                        modifier = Modifier
+                                            .padding(end = 4.dp)
+                                            .size(15.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.kit_tab_drafting),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (isDrafting) FontWeight.Bold else FontWeight.SemiBold
+                                        ),
+                                        color = if (isDrafting) Color(0xFFF3F8FF) else blueprintTint
+                                    )
+                                }
+                            }
+                        }
+                        if (streetKitUnlocked) {
+                            val isStreet = effectiveKitTab == "street"
+                            Surface(
+                                onClick = { activeKitTab = "street" },
+                                shape = RoundedCornerShape(50),
+                                color = if (isStreet) OchreGold else CharcoalPanelElevated,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isStreet) LimestonePaperLight.copy(alpha = 0.6f) else OchreGold.copy(alpha = 0.45f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .semantics {
+                                        role = Role.Tab
+                                        selected = isStreet
+                                    }
+                                    .testTag("kit_tab_street")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = PubWallIcons.SprayCan,
+                                        contentDescription = null,
+                                        tint = if (isStreet) EspressoInk else OchreGold,
+                                        modifier = Modifier
+                                            .padding(end = 4.dp)
+                                            .size(15.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.kit_tab_street),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (isStreet) FontWeight.Bold else FontWeight.SemiBold
+                                        ),
+                                        color = if (isStreet) EspressoInk else OchreGold
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                val toolsToShow = if (streetKitUnlocked && showingStreetTab) {
-                    DrawingTool.streetKitTools
-                } else {
-                    DrawingTool.atelierTools
+                val toolsToShow = when (effectiveKitTab) {
+                    "street" -> DrawingTool.streetKitTools
+                    "drafting" -> DrawingTool.draftingKitTools
+                    else -> DrawingTool.atelierTools
                 }
 
                 Text(
-                    text = if (streetKitUnlocked && showingStreetTab) {
-                        stringResource(R.string.street_kit_cans_label)
-                    } else {
-                        stringResource(R.string.brushes_section_label)
+                    text = when (effectiveKitTab) {
+                        "street" -> stringResource(R.string.street_kit_cans_label)
+                        "drafting" -> stringResource(R.string.drafting_kit_nibs_label)
+                        else -> stringResource(R.string.brushes_section_label)
                     },
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (streetKitUnlocked && showingStreetTab) OchreGold else LimestonePaperLight.copy(alpha = 0.72f)
+                    color = when (effectiveKitTab) {
+                        "street" -> OchreGold
+                        "drafting" -> blueprintTint
+                        else -> LimestonePaperLight.copy(alpha = 0.72f)
+                    }
                 )
                 ToolTextureGrid(
                     tools = toolsToShow,
@@ -227,8 +299,85 @@ fun PigmentCraftDrawer(
                     allToolsUnlocked = allToolsUnlocked
                 )
 
+                // Drafting Guides Row (only shown in Drafting tab once unlocked at 300 strokes)
+                if (effectiveKitTab == "drafting" && onSelectDraftingGuide != null) {
+                    Text(
+                        text = stringResource(R.string.drafting_kit_guides_label),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = LimestonePaperLight.copy(alpha = 0.72f)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val noneSelected = activeGuide == null
+                        Surface(
+                            onClick = { onSelectDraftingGuide(null) },
+                            shape = RoundedCornerShape(11.dp),
+                            color = if (noneSelected) TerracottaPrimary else CharcoalPanelElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (noneSelected) OchreGold else LimestonePaperLight.copy(alpha = 0.14f)
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .semantics {
+                                    role = Role.RadioButton
+                                    selected = noneSelected
+                                }
+                                .testTag("guide_chip_none")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.size(width = 44.dp, height = 36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = PubWallIcons.StencilOff,
+                                    contentDescription = stringResource(R.string.guide_none),
+                                    tint = LimestonePaperLight,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        DraftingGuideType.entries.forEach { guideType ->
+                            val isActive = activeGuide?.guideType == guideType
+                            Surface(
+                                onClick = { onSelectDraftingGuide(guideType) },
+                                shape = RoundedCornerShape(11.dp),
+                                color = if (isActive) blueprintSlate else CharcoalPanelElevated,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isActive) Color(0xFFD6E6FA) else LimestonePaperLight.copy(alpha = 0.14f)
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .semantics {
+                                        role = Role.RadioButton
+                                        selected = isActive
+                                    }
+                                    .testTag("guide_chip_${guideType.id}")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.size(width = 44.dp, height = 36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = PubWallIcons.forDraftingGuide(guideType),
+                                        contentDescription = "${guideType.displayName} guide",
+                                        tint = if (isActive) Color(0xFFF3F8FF) else LimestonePaperLight,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Stencils Row (only shown in Street Kit tab once unlocked at 1,000 strokes)
-                if (streetKitUnlocked && showingStreetTab && onSelectStencilShape != null) {
+                if (effectiveKitTab == "street" && onSelectStencilShape != null) {
                     Text(
                         text = stringResource(R.string.street_kit_stencils_label),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -921,6 +1070,194 @@ fun ActiveStencilControlBar(
                     Icon(
                         imageVector = Icons.Filled.Close,
                         contentDescription = stringResource(R.string.stencil_lift),
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact floating drafting guide control strip shown above the bottom dock whenever a
+ * Ruler, Protractor, or Compass is placed on the wall.
+ */
+@Composable
+fun ActiveDraftingGuideControlBar(
+    guide: DraftingGuide,
+    onSmaller: () -> Unit,
+    onLarger: () -> Unit,
+    onRotateLeft: () -> Unit,
+    onRotateRight: () -> Unit,
+    onResetRotation: () -> Unit,
+    onCenter: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val guideType = guide.guideType
+    val normalizedAngle = (((guide.rotation.roundToInt() % 360) + 360) % 360)
+    val metricLabel = if (guideType == DraftingGuideType.COMPASS) {
+        "R ${guide.size.roundToInt()}"
+    } else {
+        "${normalizedAngle}°"
+    }
+    val blueprintBorder = Color(0xFF6B97C9).copy(alpha = 0.68f)
+    val blueprintTint = Color(0xFF9AC2EE)
+
+    Surface(
+        color = CharcoalPanel.copy(alpha = 0.95f),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, blueprintBorder),
+        shadowElevation = 8.dp,
+        modifier = modifier.testTag("active_guide_control_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = PubWallIcons.forDraftingGuide(guideType),
+                    contentDescription = null,
+                    tint = blueprintTint,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "${guideType.displayName} · $metricLabel",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = LimestonePaperLight
+                )
+            }
+
+            // Size - / +
+            Surface(
+                onClick = onSmaller,
+                shape = CircleShape,
+                color = CharcoalPanelElevated,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("guide_smaller_button")
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = PubWallIcons.Remove,
+                        contentDescription = "Smaller guide",
+                        tint = LimestonePaperLight,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+            Surface(
+                onClick = onLarger,
+                shape = CircleShape,
+                color = CharcoalPanelElevated,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("guide_larger_button")
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "Larger guide",
+                        tint = LimestonePaperLight,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            // Rotate -15 / +15
+            Surface(
+                onClick = onRotateLeft,
+                shape = CircleShape,
+                color = CharcoalPanelElevated,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("guide_rotate_left_button")
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = PubWallIcons.RotateLeft,
+                        contentDescription = "Rotate guide left",
+                        tint = LimestonePaperLight,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+            Surface(
+                onClick = onRotateRight,
+                shape = CircleShape,
+                color = CharcoalPanelElevated,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("guide_rotate_right_button")
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = PubWallIcons.RotateRight,
+                        contentDescription = "Rotate guide right",
+                        tint = LimestonePaperLight,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            // Level to 0° (Ruler & Protractor)
+            if (guideType != DraftingGuideType.COMPASS) {
+                Surface(
+                    onClick = onResetRotation,
+                    shape = RoundedCornerShape(50),
+                    color = CharcoalPanelElevated,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("guide_level_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.guide_level),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = blueprintTint,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            // Center in view
+            Surface(
+                onClick = onCenter,
+                shape = RoundedCornerShape(50),
+                color = CharcoalPanelElevated,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("guide_center_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.stencil_center),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LimestonePaperLight,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                )
+            }
+
+            // Lift / Clear guide
+            Surface(
+                onClick = onClear,
+                shape = CircleShape,
+                color = TerracottaPrimary.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("guide_clear_button")
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.guide_put_away),
                         tint = Color.White,
                         modifier = Modifier.size(15.dp)
                     )

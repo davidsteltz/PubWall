@@ -575,6 +575,47 @@ object PubWallIcons {
         com.example.data.StencilShape.ARCH -> StencilArch
         com.example.data.StencilShape.STAR -> StencilStar
     }
+
+    val DraftingCompass: ImageVector by lazy {
+        icon(
+            "DraftingCompass",
+            "M12,2.5c-0.55,0 -1,0.45 -1,1v0.68C9.84,4.55 9,5.64 9,6.9c0,0.88 0.4,1.67 1.03,2.2L5.3,20.6c-0.21,0.51 0.03,1.1 0.54,1.31 0.51,0.21 1.1,-0.03 1.31,-0.54l1.72,-4.17c0.98,0.45 2.04,0.7 3.13,0.7s2.15,-0.25 3.13,-0.7l1.72,4.17c0.16,0.39 0.53,0.62 0.92,0.62 0.13,0 0.26,-0.03 0.39,-0.08 0.51,-0.21 0.75,-0.8 0.54,-1.31L13.97,9.1C14.6,8.57 15,7.78 15,6.9c0,-1.26 -0.84,-2.35 -2,-2.72V3.5c0,-0.55 -0.45,-1 -1,-1zM12,6c0.55,0 1,0.45 1,1s-0.45,1 -1,1 -1,-0.45 -1,-1 0.45,-1 1,-1zM12,15.9c-0.79,0 -1.56,-0.17 -2.27,-0.49L12,9.89l2.27,5.52c-0.71,0.32 -1.48,0.49 -2.27,0.49z"
+        )
+    }
+
+    val GuideRuler: ImageVector by lazy {
+        icon(
+            "GuideRuler",
+            "M15.8,3.2L3.2,15.8c-0.78,0.78 -0.78,2.05 0,2.83l2.17,2.17c0.78,0.78 2.05,0.78 2.83,0L20.8,8.2c0.78,-0.78 0.78,-2.05 0,-2.83L18.63,3.2c-0.78,-0.78 -2.05,-0.78 -2.83,0zM6.79,19.39L4.61,17.21l2.2,-2.2 1.35,1.35 1.06,-1.06 -1.35,-1.35 1.75,-1.75 1.85,1.85 1.06,-1.06 -1.85,-1.85 1.75,-1.75 1.35,1.35 1.06,-1.06 -1.35,-1.35 2.2,-2.2 2.18,2.18L6.79,19.39z"
+        )
+    }
+
+    val GuideProtractor: ImageVector by lazy {
+        icon(
+            "GuideProtractor",
+            "M12,6C6.48,6 2,10.48 2,16v2h20v-2c0,-5.52 -4.48,-10 -10,-10zM12,8c3.64,0 6.72,2.44 7.68,5.78l-1.92,0.55C17.07,11.83 14.76,10 12,10s-5.07,1.83 -5.76,4.33l-1.92,-0.55C5.28,10.44 8.36,8 12,8zM7.6,16c0.46,-2.05 2.27,-3.6 4.4,-3.6s3.94,1.55 4.4,3.6H7.6z"
+        )
+    }
+
+    val TechnicalPen: ImageVector by lazy {
+        icon(
+            "TechnicalPen",
+            "M17.66,3.41c-0.78,-0.78 -2.05,-0.78 -2.83,0L6.9,11.34L4.25,18.25L2.9,19.6l1.5,1.5 1.35,-1.35 6.91,-2.65 7.93,-7.93c0.78,-0.78 0.78,-2.05 0,-2.83l-2.93,-2.93zM11.62,15.32l-4.24,1.62 1.62,-4.24 5.15,-5.15 2.62,2.62 -5.15,5.15z"
+        )
+    }
+
+    val BlueprintChalk: ImageVector by lazy {
+        icon(
+            "BlueprintChalk",
+            "M15.8,3.2l5,5L10.4,18.6l-5.6,1.6 1.6,-5.6L15.8,3.2zM8.3,15.5l-0.6,2.1 2.1,-0.6 7.8,-7.8 -1.5,-1.5 -7.8,7.8zM18.5,18.5m-1.3,0a1.3,1.3 0,1 1,2.6 0a1.3,1.3 0,1 1,-2.6 0"
+        )
+    }
+
+    fun forDraftingGuide(type: com.example.data.DraftingGuideType): ImageVector = when (type) {
+        com.example.data.DraftingGuideType.RULER -> GuideRuler
+        com.example.data.DraftingGuideType.PROTRACTOR -> GuideProtractor
+        com.example.data.DraftingGuideType.COMPASS -> DraftingCompass
+    }
 }
 
 
