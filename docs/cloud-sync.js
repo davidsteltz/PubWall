@@ -78,6 +78,7 @@ export class CloudWallBridge {
     this.unsubStudioStrokes = null;
     this.studioSubGeneration = 0;
     this.unsubStudioBookmarks = null;
+    this._pointsPRejectedByRules = false;
   }
 
   async init(onAuthStateChange) {
@@ -621,7 +622,7 @@ export class CloudWallBridge {
       maxY: strokeData.maxY,
       createdAt: this.sdk.serverTimestamp()
     };
-    if (Array.isArray(strokeData.pointsP) && strokeData.pointsP.length === strokeData.pointsX.length) {
+    if (!this._pointsPRejectedByRules && Array.isArray(strokeData.pointsP) && strokeData.pointsP.length === strokeData.pointsX.length) {
       strokePayload.pointsP = strokeData.pointsP;
     }
     if (strokeData.stencil && typeof strokeData.stencil === "object") {
@@ -657,6 +658,7 @@ export class CloudWallBridge {
       await commitWithPayload(strokePayload);
     } catch (err) {
       if (strokePayload.pointsP && err?.code === "permission-denied") {
+        this._pointsPRejectedByRules = true;
         const fallbackPayload = { ...strokePayload };
         delete fallbackPayload.pointsP;
         await commitWithPayload(fallbackPayload);
@@ -1379,7 +1381,7 @@ export class CloudWallBridge {
       maxY: strokeData.maxY,
       createdAt: this.sdk.serverTimestamp()
     };
-    if (Array.isArray(strokeData.pointsP) && strokeData.pointsP.length === strokeData.pointsX.length) {
+    if (!this._pointsPRejectedByRules && Array.isArray(strokeData.pointsP) && strokeData.pointsP.length === strokeData.pointsX.length) {
       payload.pointsP = strokeData.pointsP;
     }
     if (strokeData.stencil && typeof strokeData.stencil === "object") {
@@ -1396,6 +1398,7 @@ export class CloudWallBridge {
       await this.sdk.setDoc(strokeRef, payload);
     } catch (err) {
       if (payload.pointsP && err?.code === "permission-denied") {
+        this._pointsPRejectedByRules = true;
         const fallbackPayload = { ...payload };
         delete fallbackPayload.pointsP;
         await this.sdk.setDoc(strokeRef, fallbackPayload);

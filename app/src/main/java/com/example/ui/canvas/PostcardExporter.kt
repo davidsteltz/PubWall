@@ -80,10 +80,13 @@ object PostcardExporter {
             val dir = File(context.cacheDir, "postcards").apply { mkdirs() }
             val prefix = if (studioTitle.isNullOrBlank()) "pubwall_postcard" else "pubwall_studio"
             val outFile = File(dir, "${prefix}_${System.currentTimeMillis()}.png")
-            FileOutputStream(outFile).use { stream ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 96, stream)
+            try {
+                FileOutputStream(outFile).use { stream ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 96, stream)
+                }
+            } finally {
+                bitmap.recycle()
             }
-            bitmap.recycle()
 
             // Clean up older temporary postcard files
             dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(5)?.forEach {

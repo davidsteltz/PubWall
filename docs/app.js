@@ -1,4 +1,4 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=41";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=42";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
 import { StudioSoundEngine } from "./studio-audio.js?v=40";
 import { PresenceNibOverlay } from "./presence.js?v=2";
@@ -45,7 +45,7 @@ import {
   studioSurfaceToneById,
   toolById,
   toolProgress
-} from "./renderer.js?v=46";
+} from "./renderer.js?v=47";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -1549,6 +1549,7 @@ const elBlendRow = document.getElementById("blend-row");
 const elDock = document.getElementById("atelier-dock");
 const elGazerBar = document.getElementById("gazer-bar");
 const elGazerStrollBtn = document.getElementById("btn-gazer-stroll");
+const elGazerStrollIcon = document.getElementById("gazer-stroll-icon");
 const elGazerStrollLabel = document.getElementById("gazer-stroll-label");
 const elToolRow = document.getElementById("tool-row");
 const elPigmentToggle = document.getElementById("btn-pigment-toggle");
@@ -1556,24 +1557,48 @@ const elActiveToolIcon = document.getElementById("active-tool-icon");
 const elActiveToolLabel = document.getElementById("active-tool-label");
 const elPigmentDot = document.getElementById("pigment-dot");
 
+let lastNibPreviewKey = "";
 function updateNibPreview() {
   if (!elNibPreviewCanvas || state.wallGazer || !state.showPigments) return;
+  const toolId = state.selectedTool?.id || "graphite_pencil";
+  const surfaceTone = activeSurfaceTone();
+  const rectW = Math.round(elNibPreviewCanvas.clientWidth || 0);
+  const rectH = Math.round(elNibPreviewCanvas.clientHeight || 0);
+  const key = [
+    toolId,
+    state.selectedColor,
+    state.strokeWidth,
+    state.strokeOpacity,
+    state.selectedBlendMode || "normal",
+    surfaceTone,
+    state.stylusDetected ? 1 : 0,
+    rectW,
+    rectH
+  ].join("|");
+  if (key === lastNibPreviewKey) return;
+  lastNibPreviewKey = key;
+
   renderNibPreview(elNibPreviewCanvas, {
-    toolId: state.selectedTool?.id || "graphite_pencil",
+    toolId,
     colorArgb: state.selectedColor,
     strokeWidth: state.strokeWidth,
     opacity: state.strokeOpacity,
     blendMode: state.selectedBlendMode || "normal",
-    surfaceTone: activeSurfaceTone(),
+    surfaceTone,
     simulatePressure: true
   });
+  const toolName = state.selectedTool?.displayName || "Pencil";
   if (elNibPreviewTool) {
-    elNibPreviewTool.textContent = state.selectedTool?.displayName || "Pencil";
+    elNibPreviewTool.textContent = toolName;
   }
   if (elNibPressurePill) {
     elNibPressurePill.classList.toggle("active", Boolean(state.stylusDetected));
     elNibPressurePill.textContent = state.stylusDetected ? "Stylus pressure active" : "Stylus ready";
   }
+  elNibPreviewCanvas.setAttribute(
+    "aria-label",
+    `Live brush preview: ${toolName}, ${Math.round(state.strokeWidth)} point, ${Math.round(state.strokeOpacity * 100)} percent opacity, ${state.stylusDetected ? "stylus pressure active" : "stylus ready"}`
+  );
 }
 
 function lockIconSvg(size = 14) {
@@ -2617,7 +2642,9 @@ function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360, onDon
   const startZ = state.camera.zoom;
   if (!perfSettings().animationsEnabled || (Math.hypot(tx - startX, ty - startY) < 2 && Math.abs(tz - startZ) < 0.01)) {
     state.camera = { centerX: tx, centerY: ty, zoom: tz };
-    scheduleViewportSave();
+    if (!fromStroll) {
+      scheduleViewportSave();
+    }
     renderCanvas();
     renderHUD();
     if (typeof onDone === "function") onDone();
@@ -2639,7 +2666,9 @@ function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360, onDon
       state.cameraGlideRaf = requestAnimationFrame(step);
     } else {
       state.cameraGlideRaf = null;
-      scheduleViewportSave();
+      if (!fromStroll) {
+        scheduleViewportSave();
+      }
       if (typeof onDone === "function") onDone();
     }
   };
@@ -4978,10 +5007,21 @@ function renderHUD() {
   elGazerBar.classList.toggle("hidden", !state.wallGazer);
   elDock.classList.toggle("hidden", state.wallGazer);
   if (elGazerStrollBtn) {
-    elGazerStrollBtn.classList.toggle("strolling", Boolean(state.galleryStroll && state.wallGazer));
-    elGazerStrollBtn.setAttribute("aria-pressed", state.galleryStroll && state.wallGazer ? "true" : "false");
+    const strolling = Boolean(state.galleryStroll && state.wallGazer);
+    elGazerStrollBtn.classList.toggle("strolling", strolling);
+    elGazerStrollBtn.setAttribute("aria-pressed", strolling ? "true" : "false");
+    elGazerStrollBtn.setAttribute("aria-label", strolling ? "Pause Gallery Stroll" : "Start Gallery Stroll");
     if (elGazerStrollLabel) {
-      elGazerStrollLabel.textContent = state.galleryStroll && state.wallGazer ? "Pause" : "Stroll";
+      elGazerStrollLabel.textContent = strolling ? "Pause" : "Stroll";
+    }
+    if (elGazerStrollIcon) {
+      const nextIconState = strolling ? "pause" : "play";
+      if (elGazerStrollIcon.dataset.state !== nextIconState) {
+        elGazerStrollIcon.dataset.state = nextIconState;
+        elGazerStrollIcon.innerHTML = strolling
+          ? '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>'
+          : '<polygon points="6 4 20 12 6 20 6 4"/>';
+      }
     }
   }
   elPigmentDrawer.classList.toggle("hidden", state.wallGazer || !state.showPigments);
@@ -6447,7 +6487,7 @@ function renderModal(options = {}) {
         </div>
       ` : ""}
 
-      <div class="atlas-places-list">
+      <div class="atlas-places-list" role="tabpanel" aria-labelledby="atlas-tab-${resolvedTab}">
         ${resolvedTab === "marks"
           ? (recentMarks.length === 0
               ? `<div class="metric-card"><span class="metric-foot">Your recent drawing spots appear here automatically — so you can always jump right back even if you forget to pin.</span></div>`
@@ -6461,7 +6501,7 @@ function renderModal(options = {}) {
                         <div class="medium-name">Sector (${mx}, ${my}) · ${formatRelativeMarkTime(m.updatedAtMs)}</div>
                         <div class="medium-desc">${m.strokeCount || 1} stroke${(m.strokeCount || 1) === 1 ? "" : "s"} · ${escapeHtml(tool?.shortName || "Sketch")} · X ${Math.round(m.x)}, Y ${Math.round(m.y)}</div>
                       </div>
-                      ${!isCurrentSpaceReadOnly() ? `<button type="button" class="recent-mark-pin-btn" data-pin-mark="${escapeHtml(m.id)}" title="Save this spot permanently">Pin</button>` : ""}
+                      ${!isCurrentSpaceReadOnly() ? `<button type="button" class="recent-mark-pin-btn" data-pin-mark="${escapeHtml(m.id)}" title="Save this spot permanently" aria-label="Pin Sector (${mx}, ${my}) to Saved Corners">Pin</button>` : ""}
                     </div>
                   `;
                 }).join(""))
@@ -8510,6 +8550,9 @@ function resetSignedOutUserState() {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
+    if (state.galleryStroll) {
+      stopGalleryStroll(false);
+    }
     flushPendingCloudPrefs();
     saveStrokeCacheNow();
     if (!state.bgSleepTimer && cloud.configured && cloud.initialized) {

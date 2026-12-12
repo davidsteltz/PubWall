@@ -34,6 +34,9 @@ class WallRepository(
         )
     )
 
+    @Volatile
+    private var pointsPRejectedByRules: Boolean = false
+
     private fun requireUserId(): String {
         return auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
@@ -711,7 +714,7 @@ class WallRepository(
                 put("chunkId", chunkId)
                 put("pointsX", pointsX)
                 put("pointsY", pointsY)
-                if (pointsP != null) {
+                if (pointsP != null && !pointsPRejectedByRules) {
                     put("pointsP", pointsP)
                 }
                 put("minX", minX)
@@ -739,7 +742,8 @@ class WallRepository(
                 batch.update(userRef, profileUpdate)
                 batch.commit().await()
             } catch (err: FirebaseFirestoreException) {
-                if (pointsP != null && err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                if (strokePayload.containsKey("pointsP") && err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    pointsPRejectedByRules = true
                     val fallbackBatch = db.batch()
                     fallbackBatch.set(strokeRef, strokePayload - "pointsP")
                     fallbackBatch.update(userRef, profileUpdate)

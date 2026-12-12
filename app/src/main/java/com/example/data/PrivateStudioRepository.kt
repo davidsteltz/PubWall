@@ -34,6 +34,9 @@ class PrivateStudioRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth
 ) {
+    @Volatile
+    private var pointsPRejectedByRules: Boolean = false
+
     private fun requireUserId(): String {
         val uid = auth.currentUser?.uid
         check(!uid.isNullOrBlank()) { "Sign in with Google to access Private Studios." }
@@ -650,17 +653,19 @@ class PrivateStudioRepository(
                 "maxY" to maxY,
                 "createdAt" to FieldValue.serverTimestamp()
             )
-            if (pointsP != null) {
-                payload["pointsP"] = pointsP
+            val includePointsP = pointsP != null && !pointsPRejectedByRules
+            if (includePointsP) {
+                payload["pointsP"] = pointsP!!
             }
             if (cleanStencil != null) {
                 payload["stencil"] = cleanStencil.toFirestoreMap()
             }
-            var savedPointsP = pointsP.orEmpty()
+            var savedPointsP = if (includePointsP) pointsP.orEmpty() else emptyList()
             try {
                 strokeRef.set(payload).await()
             } catch (err: FirebaseFirestoreException) {
-                if (pointsP != null && err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                if (includePointsP && err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    pointsPRejectedByRules = true
                     payload.remove("pointsP")
                     savedPointsP = emptyList()
                     strokeRef.set(payload).await()

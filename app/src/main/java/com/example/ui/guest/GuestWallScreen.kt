@@ -88,8 +88,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -546,8 +549,8 @@ fun GuestWallScreen(
     }
 
     // Debounced on-demand sector-chunked loader (only active if cold bootstrap hit 1,200 cap)
-    LaunchedEffect(publicWallRepository, viewportSize, isPublicWallCapped, allowLiveCloudStreams) {
-        if (!isPublicWallCapped || !allowLiveCloudStreams) return@LaunchedEffect
+    LaunchedEffect(publicWallRepository, viewportSize, isPublicWallCapped, allowLiveCloudStreams, isStrolling) {
+        if (!isPublicWallCapped || !allowLiveCloudStreams || isStrolling) return@LaunchedEffect
         cameraState.collectLatest { cam ->
             delay(550L)
             val visibleIds = WallSectorMath.visibleSectorIds(
@@ -917,6 +920,18 @@ fun GuestWallScreen(
 
     LaunchedEffect(isGazer) {
         if (!isGazer) isStrolling = false
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val strollLifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                isStrolling = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(strollLifecycleObserver)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(strollLifecycleObserver)
+        }
     }
 
     val latestGuestStrokesForStroll by rememberUpdatedState(displayedWallStrokes)
@@ -2055,6 +2070,7 @@ fun GuestWallScreen(
                                     interactionMode = InteractionMode.ZOOM_REGION
                                 }
                             )
+                            val strollContentDesc = stringResource(R.string.gazer_stroll_content_desc)
                             Surface(
                                 color = if (isStrolling) SageSync else CharcoalPanelElevated,
                                 shape = RoundedCornerShape(50),
@@ -2064,6 +2080,11 @@ fun GuestWallScreen(
                                 ),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
+                                    .semantics(mergeDescendants = true) {
+                                        role = Role.Switch
+                                        contentDescription = strollContentDesc
+                                        stateDescription = if (isStrolling) "Active" else "Paused"
+                                    }
                                     .clickable {
                                         if (isStrolling) {
                                             isStrolling = false
@@ -2087,7 +2108,7 @@ fun GuestWallScreen(
                                 ) {
                                     Icon(
                                         imageVector = if (isStrolling) PubWallIcons.Pause else PubWallIcons.PlayArrow,
-                                        contentDescription = stringResource(R.string.gazer_stroll_content_desc),
+                                        contentDescription = null,
                                         tint = if (isStrolling) EspressoInk else LimestonePaperLight,
                                         modifier = Modifier.size(16.dp)
                                     )

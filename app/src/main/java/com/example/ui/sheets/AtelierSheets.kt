@@ -61,6 +61,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -1417,6 +1422,10 @@ fun WallAtlasSheet(
                                         modifier = Modifier
                                             .minimumInteractiveComponentSize()
                                             .clip(RoundedCornerShape(10.dp))
+                                            .semantics(mergeDescendants = true) {
+                                                role = Role.Button
+                                                contentDescription = "Pin $title to saved corners"
+                                            }
                                             .clickable { onPinRecentMark(mark) }
                                             .testTag("atlas_pin_recent_${mark.id}")
                                     ) {
@@ -1427,7 +1436,7 @@ fun WallAtlasSheet(
                                         ) {
                                             Icon(
                                                 imageVector = PubWallIcons.BookmarkAdd,
-                                                contentDescription = stringResource(R.string.atlas_recent_pin_action),
+                                                contentDescription = null,
                                                 tint = OchreGold,
                                                 modifier = Modifier.size(14.dp)
                                             )
@@ -1847,7 +1856,12 @@ private fun AtlasSegmentTab(
         color = if (selected) EspressoInk else Color.Transparent,
         shape = RoundedCornerShape(9.dp),
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(9.dp))
+            .semantics {
+                role = Role.Tab
+                this.selected = selected
+            }
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {

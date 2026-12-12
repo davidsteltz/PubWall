@@ -2508,17 +2508,19 @@ export function renderNibPreview(canvas, opts = {}) {
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+  const toneKey = opts.surfaceTone || "limestone";
   const toneBg = {
-    limestone: "#F5F0E6",
-    parchment: "#F3E8D2",
-    plaster: "#F8F6F1",
-    slate: "#32302E"
-  }[opts.surfaceTone || "limestone"] || "#F5F0E6";
+    limestone: "#F3EFE6",
+    paper: "#FAF7F0",
+    slate: "#232528",
+    blueprint: "#1B3654"
+  }[toneKey] || "#F3EFE6";
+  const isDarkTone = toneKey === "slate" || toneKey === "blueprint";
   ctx.fillStyle = toneBg;
   ctx.fillRect(0, 0, w, h);
 
   // Subtle reference rule line so light pigments & multiply/screen blend modes stay legible
-  ctx.strokeStyle = opts.surfaceTone === "slate" ? "rgba(247,241,232,0.12)" : "rgba(46,36,31,0.08)";
+  ctx.strokeStyle = isDarkTone ? "rgba(247,241,232,0.16)" : "rgba(46,36,31,0.09)";
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(12, h * 0.5);

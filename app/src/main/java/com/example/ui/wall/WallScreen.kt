@@ -88,6 +88,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -458,6 +459,23 @@ fun WallScreen(
         }
     }
 
+    LaunchedEffect(isStrolling) {
+        viewModel.setAmbientStrollActive(isStrolling)
+    }
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val strollLifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                isStrolling = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(strollLifecycleObserver)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(strollLifecycleObserver)
+            viewModel.setAmbientStrollActive(false)
+        }
+    }
+
     val latestStrokesForStroll by rememberUpdatedState(strokes)
     LaunchedEffect(isStrolling, uiState.wallGazerMode, recentMarksSpaceKey) {
         if (!isStrolling || !uiState.wallGazerMode) return@LaunchedEffect
@@ -478,7 +496,8 @@ fun WallScreen(
                 worldY = stop.worldY,
                 targetZoom = stop.zoom,
                 animate = true,
-                durationMs = 2200L
+                durationMs = 2200L,
+                persistViewport = false
             )
             delay(7600L)
         }
@@ -1856,6 +1875,7 @@ fun WallScreen(
                                     viewModel.selectMode(InteractionMode.ZOOM_REGION)
                                 }
                             )
+                            val strollContentDesc = stringResource(R.string.gazer_stroll_content_desc)
                             Surface(
                                 color = if (isStrolling) SageSync else CharcoalPanelElevated,
                                 shape = RoundedCornerShape(50),
@@ -1865,6 +1885,11 @@ fun WallScreen(
                                 ),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
+                                    .semantics(mergeDescendants = true) {
+                                        role = Role.Switch
+                                        contentDescription = strollContentDesc
+                                        stateDescription = if (isStrolling) "Active" else "Paused"
+                                    }
                                     .clickable {
                                         if (isStrolling) {
                                             isStrolling = false
@@ -1888,7 +1913,7 @@ fun WallScreen(
                                 ) {
                                     Icon(
                                         imageVector = if (isStrolling) PubWallIcons.Pause else PubWallIcons.PlayArrow,
-                                        contentDescription = stringResource(R.string.gazer_stroll_content_desc),
+                                        contentDescription = null,
                                         tint = if (isStrolling) EspressoInk else LimestonePaperLight,
                                         modifier = Modifier.size(16.dp)
                                     )

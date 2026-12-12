@@ -225,6 +225,7 @@ class WallViewModel(
     private val isGlobalWallCappedFlow = MutableStateFlow(false)
     private val adminConsoleOpenFlow = MutableStateFlow(false)
     private val appInForegroundFlow = MutableStateFlow(true)
+    private val ambientStrollActiveFlow = MutableStateFlow(false)
 
     private val activeSpaceFlow = _uiState
         .map { it.activeSpace }
@@ -582,14 +583,19 @@ class WallViewModel(
         }
     }
 
+    fun setAmbientStrollActive(active: Boolean) {
+        ambientStrollActiveFlow.value = active
+    }
+
     private fun observeVisibleSectorChunks() {
         viewModelScope.launch {
             combine(
                 _cameraState,
                 viewportSizeFlow,
-                isGlobalWallCappedFlow
-            ) { cam, size, isCapped ->
-                if (!isCapped) {
+                isGlobalWallCappedFlow,
+                ambientStrollActiveFlow
+            ) { cam, size, isCapped, isStrolling ->
+                if (!isCapped || isStrolling) {
                     emptyList()
                 } else {
                     WallSectorMath.visibleSectorIds(
@@ -1670,7 +1676,8 @@ class WallViewModel(
         worldY: Float,
         targetZoom: Float = 1f,
         animate: Boolean = true,
-        durationMs: Long? = null
+        durationMs: Long? = null,
+        persistViewport: Boolean = true
     ) {
         hasUserMovedCamera = true
         val clampedX = worldX.coerceIn(-WORLD_LIMIT, WORLD_LIMIT)
@@ -1686,7 +1693,9 @@ class WallViewModel(
         )
         if (!shouldAnimate || (delta < 2.0 && kotlin.math.abs(clampedZ - start.zoom) < 0.01f)) {
             _cameraState.value = CameraState(clampedX, clampedY, clampedZ)
-            scheduleViewportAndPreferenceSync()
+            if (persistViewport) {
+                scheduleViewportAndPreferenceSync()
+            }
             return
         }
 
@@ -1710,7 +1719,9 @@ class WallViewModel(
                 delay(16L)
             }
             cameraGlideJob = null
-            scheduleViewportAndPreferenceSync()
+            if (persistViewport) {
+                scheduleViewportAndPreferenceSync()
+            }
         }
     }
 

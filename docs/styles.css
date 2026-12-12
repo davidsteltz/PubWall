@@ -3856,15 +3856,15 @@ textarea:focus-visible,
   display: none !important;
 }
 
-/* Live Nib Preview inside Pigment Drawer */
+/* Live Nib Preview inside Pigment Drawer (dark charcoal surface) */
 .nib-preview-wrap {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 6px 8px 7px;
+  gap: 6px;
+  padding: 7px 8px 8px;
   border-radius: 13px;
-  background: rgba(46, 36, 31, 0.045);
-  border: 1px solid rgba(46, 36, 31, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.10);
 }
 
 #nib-preview-canvas {
@@ -3872,7 +3872,7 @@ textarea:focus-visible,
   width: 100%;
   height: 44px;
   border-radius: 9px;
-  border: 1px solid rgba(46, 36, 31, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .nib-preview-meta {
@@ -3884,9 +3884,9 @@ textarea:focus-visible,
 }
 
 .nib-preview-tool {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 700;
-  color: var(--ink);
+  color: #F7F1E8;
   letter-spacing: 0.01em;
 }
 
@@ -3894,20 +3894,20 @@ textarea:focus-visible,
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.02em;
-  color: var(--muted);
-  background: rgba(46, 36, 31, 0.06);
-  border: 1px solid rgba(46, 36, 31, 0.12);
+  color: rgba(247, 241, 232, 0.86);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
 }
 
 .nib-pressure-pill.active {
-  color: #7A4B11;
-  background: rgba(201, 142, 52, 0.18);
-  border-color: rgba(201, 142, 52, 0.48);
+  color: #F6E6C2;
+  background: rgba(66, 104, 89, 0.42);
+  border-color: rgba(128, 186, 163, 0.72);
 }
 
 /* My Marks return banner & promote-to-pin action in Wall Atlas */
@@ -3917,11 +3917,12 @@ textarea:focus-visible,
   justify-content: space-between;
   gap: 10px;
   width: 100%;
-  padding: 9px 12px;
+  min-height: 44px;
+  padding: 10px 12px;
   border-radius: 12px;
-  border: 1px solid rgba(201, 142, 52, 0.45);
-  background: rgba(201, 142, 52, 0.16);
-  color: #F7F1E8;
+  border: 1px solid rgba(201, 142, 52, 0.52);
+  background: rgba(201, 142, 52, 0.2);
+  color: #FAF4E9;
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 700;
@@ -3931,23 +3932,30 @@ textarea:focus-visible,
 }
 
 .atlas-return-pill:hover {
-  background: rgba(201, 142, 52, 0.25);
+  background: rgba(201, 142, 52, 0.28);
+}
+
+.atlas-return-pill:focus-visible {
+  outline: 2.5px solid var(--ochre);
+  outline-offset: 2px;
 }
 
 .atlas-return-pill-sub {
   font-size: 11px;
   font-weight: 600;
-  color: rgba(247, 241, 232, 0.78);
+  color: rgba(250, 244, 233, 0.84);
 }
 
 .recent-mark-pin-btn {
-  padding: 6px 10px;
-  border-radius: 9px;
-  border: 1px solid rgba(184, 74, 50, 0.34);
-  background: rgba(184, 74, 50, 0.08);
-  color: var(--terracotta);
+  min-height: 40px;
+  min-width: 44px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(184, 74, 50, 0.42);
+  background: rgba(184, 74, 50, 0.10);
+  color: #8F321E;
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
   flex-shrink: 0;
@@ -3955,23 +3963,34 @@ textarea:focus-visible,
 }
 
 .recent-mark-pin-btn:hover {
-  background: rgba(184, 74, 50, 0.16);
+  background: rgba(184, 74, 50, 0.18);
 }
 
-/* Gallery Stroll active indicator in Wall Gazer bar */
+.recent-mark-pin-btn:focus-visible {
+  outline: 2.5px solid var(--ochre);
+  outline-offset: 2px;
+}
+
+/* Gallery Stroll active indicator in dark Wall Gazer bar */
 .gazer-stroll-btn.strolling {
-  background: rgba(201, 142, 52, 0.22);
-  border-color: rgba(201, 142, 52, 0.62);
-  color: #6B3E09;
+  background: #6E9E89;
+  border: 1px solid rgba(247, 241, 232, 0.55);
+  color: #191512;
 }
 
 .gazer-stroll-btn.strolling svg {
   animation: stroll-pulse 1.9s ease-in-out infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .gazer-stroll-btn.strolling svg {
+    animation: none;
+  }
+}
+
 @keyframes stroll-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.6; transform: scale(0.92); }
+  50% { opacity: 0.65; transform: scale(0.94); }
 }
 
 

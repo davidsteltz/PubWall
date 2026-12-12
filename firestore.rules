@@ -207,7 +207,7 @@ service cloud.firestore {
              data.pointsY is list &&
              data.pointsY.size() == data.pointsX.size() &&
              data.pointsY[0] is number &&
-             (!('pointsP' in data) || (data.pointsP is list && data.pointsP.size() == data.pointsX.size() && data.pointsP[0] is number)) &&
+             (!('pointsP' in data) || (data.pointsP is list && data.pointsP.size() == data.pointsX.size() && data.pointsP[0] is number && data.pointsP[0] >= 0.0 && data.pointsP[0] <= 1.0)) &&
              data.minX is number && data.minX >= -1000000 && data.minX <= 1000000 &&
              data.minY is number && data.minY >= -1000000 && data.minY <= 1000000 &&
              data.maxX is number && data.maxX >= data.minX && data.maxX <= 1000000 &&
@@ -268,7 +268,7 @@ service cloud.firestore {
              data.pointsY is list &&
              data.pointsY.size() == data.pointsX.size() &&
              data.pointsY[0] is number &&
-             (!('pointsP' in data) || (data.pointsP is list && data.pointsP.size() == data.pointsX.size() && data.pointsP[0] is number)) &&
+             (!('pointsP' in data) || (data.pointsP is list && data.pointsP.size() == data.pointsX.size() && data.pointsP[0] is number && data.pointsP[0] >= 0.0 && data.pointsP[0] <= 1.0)) &&
              data.minX is number && data.minX >= -1000000 && data.minX <= 1000000 &&
              data.minY is number && data.minY >= -1000000 && data.minY <= 1000000 &&
              data.maxX is number && data.maxX >= data.minX && data.maxX <= 1000000 &&

@@ -77,7 +77,12 @@ fun LiveNibPreviewCard(
     val previewSeed = remember(selectedTool) {
         (selectedTool.ordinal.toLong() + 1L) * 42_197L + 13_371L
     }
-    val canvasDesc = stringResource(R.string.nib_preview_canvas_desc)
+    val canvasBaseDesc = stringResource(R.string.nib_preview_canvas_desc)
+    val stylusDesc = stringResource(
+        if (stylusDetected) R.string.nib_preview_stylus_active else R.string.nib_preview_stylus_ready
+    )
+    val canvasDesc = "$canvasBaseDesc: ${selectedTool.displayName}, ${strokeWidth.roundToInt()} point, " +
+        "${(strokeOpacity * 100f).roundToInt()} percent opacity, $stylusDesc"
     val surfaceBg = remember(surfaceTone) { Color(surfaceTone.backgroundArgb) }
     val subtleBorder = remember(surfaceTone) {
         if (surfaceTone.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.12f)
