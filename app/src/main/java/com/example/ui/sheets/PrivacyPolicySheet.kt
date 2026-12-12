@@ -51,6 +51,7 @@ fun PrivacyPolicySheet(
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val externalUrl = stringResource(R.string.privacy_policy_url).trim()
+    val childSafetyUrl = stringResource(R.string.child_safety_url).trim()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -95,46 +96,53 @@ fun PrivacyPolicySheet(
                 PrivacySectionCard(
                     heading = "1. Optional Sign-In & On-Device Storage",
                     body = "Google Sign-In is completely optional in PubWall. Without signing in, PubWall generates a random local device identifier " +
-                        "(device cookie) stored strictly in on-device app storage (SharedPreferences) to save your drawings, enforce the 30 strokes/hour pace, " +
-                        "and track your daily streak and unlocked mediums across app restarts. If you choose to sign in with Google via Android Credential Manager " +
-                        "and Firebase Authentication, we store your Firebase User ID (UID) and editable artist display name."
+                        "(device cookie) stored strictly in private on-device storage (SharedPreferences) alongside an on-device wall cache to save your " +
+                        "drawings, recent sketch spots (My Marks), 30 strokes/hour pace, daily streak, and unlocked tools across Atelier, Technical Drawings, " +
+                        "and Street Kits. If you choose to sign in with Google via Android Credential Manager and Firebase Authentication, we store your " +
+                        "Firebase User ID (UID) and editable artist signature."
                 )
             }
 
             item {
                 PrivacySectionCard(
-                    heading = "2. Shared Wall Artwork & Studio Sync",
-                    body = "When signed in with Google, your strokes (coordinates, drawing medium, color, width, opacity, sector, timestamp, and artist signature) " +
-                        "are stored in Google Cloud Firestore and displayed publicly in real time to signed-in artists. " +
-                        "Your private profile also syncs your hourly stroke quota (30/hr), daily practice streak, unlocked tools, " +
-                        "last explored viewport, guidelines acceptance, and blocked artist list across devices."
+                    heading = "2. Public Wall, Wall Archive & Private Studios",
+                    body = "When signed in, strokes you publish on the Public Wall (coordinates, stylus pressure if used, medium, color, width, opacity, " +
+                        "blend mode, stencil data, sector, timestamp, and artist signature) are stored in Cloud Firestore and displayed publicly in real time " +
+                        "to anyone viewing PubWall, including signed-out guests and pubwall.art visitors. Automated 4K snapshots of the public wall are also " +
+                        "periodically published to the public Wall Archive. If you create or join an invite-only Private Studio, its name, surface setting, " +
+                        "member UIDs, invite code, shared bookmarks, and private strokes are stored in Firestore and visible only to studio members (and " +
+                        "PubWall administrators if needed for safety or lease support). Your private profile also syncs your hourly quota, daily streak, " +
+                        "unlocked kits, saved corners, admires, last viewport, guidelines acceptance, and hidden artist list."
                 )
             }
 
             item {
                 PrivacySectionCard(
-                    heading = "3. Safety Reports & AI Studio Muse",
-                    body = "Moderation reports you submit are stored privately in Firestore with the flagged stroke ID, category, and optional note. " +
-                        "If you choose to use Studio Muse, your prompt text—and when tapping Analyze Wall, a 512x512 canvas snapshot—is sent through " +
-                        "Firebase AI Logic (protected by Firebase App Check / reCAPTCHA Enterprise) to Google Gemini models to return critiques and sketch ideas."
+                    heading = "3. Safety Reports & App Integrity",
+                    body = "Moderation reports you submit are stored privately in Firestore with the flagged stroke ID, artist ID, violation category, " +
+                        "optional note, and timestamp so moderators can review and remove violating content. On release builds, PubWall also uses " +
+                        "Firebase App Check with reCAPTCHA Enterprise to verify requests come from the genuine app and prevent automated abuse."
                 )
             }
 
             item {
                 PrivacySectionCard(
-                    heading = "4. Data Sharing & No Ads",
-                    body = "PubWall does not sell your personal data and contains no third-party advertising SDKs or ad tracking. " +
-                        "Data is processed only by Google Firebase / Google Cloud infrastructure (Authentication, Firestore, App Check, and AI Logic) " +
-                        "with encryption in transit (HTTPS/TLS), and published strokes are visible to other signed-in PubWall artists."
+                    heading = "4. Data Sharing, Infrastructure & No Ads",
+                    body = "PubWall does not sell your personal data and contains no third-party advertising SDKs or cross-app ad tracking. " +
+                        "Cloud data is processed by Google Firebase / Google Cloud infrastructure (Authentication, Cloud Firestore, and App Check) " +
+                        "with encryption in transit (HTTPS/TLS). Static public Wall Archive snapshots and wall seed data are served via GitHub Pages (pubwall.art). " +
+                        "Your local signed-out strokes, private profile, hidden artist list, and submitted reports are never shared with other users."
                 )
             }
 
             item {
                 PrivacySectionCard(
-                    heading = "5. Retention, Deletion & Age Policy",
-                    body = "PubWall is intended for users aged 18+ and is not directed to children under 13. " +
-                        "You can undo individual strokes anytime, erase all on-device cookie data via Artist Studio → Clear Device Cookie & Local Strokes, " +
-                        "or permanently delete your signed-in cloud profile, etched strokes, submitted reports, and account via Artist Studio → Delete Account & Data."
+                    heading = "5. Retention, Deletion, Age Policy & Contact",
+                    body = "PubWall is intended for users aged 18+ and is not directed to children under 13. You can undo or delete your own strokes anytime, " +
+                        "erase local data via Artist Studio → Clear Device Cookie & Local Strokes, or permanently delete your cloud profile, authored public " +
+                        "strokes, admires, saved corners, submitted reports, and sign-in account via Artist Studio → Delete Account & Data. Delete any owned " +
+                        "Private Studios in Private Studios → Studio Settings beforehand if you want them removed. Previously archived 4K public snapshots may " +
+                        "retain historical wall imagery until refreshed or removed by request. Questions or requests: projects@steltzdesign.com."
                 )
             }
 
@@ -166,6 +174,39 @@ fun PrivacyPolicySheet(
                         Text(
                             text = stringResource(R.string.privacy_policy_open_web),
                             color = TerracottaPrimary
+                        )
+                    }
+                }
+            }
+
+            if (childSafetyUrl.startsWith("https://") || childSafetyUrl.startsWith("http://")) {
+                item {
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(childSafetyUrl))
+                                context.startActivity(intent)
+                            } catch (_: ActivityNotFoundException) {
+                                // Ignore if no browser is installed
+                            }
+                        },
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("open_child_safety_web_button")
+                    ) {
+                        Icon(
+                            imageVector = PubWallIcons.Shield,
+                            contentDescription = null,
+                            tint = EspressoInk,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.child_safety_open_web),
+                            color = EspressoInk
                         )
                     }
                 }

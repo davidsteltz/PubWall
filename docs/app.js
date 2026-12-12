@@ -7570,7 +7570,7 @@ function renderModal(options = {}) {
     inner = `
       <div class="sheet-handle"></div>
       <h2 class="sheet-title" id="modal-sheet-title">Delete PubWall Account?</h2>
-      <p class="sheet-subtitle">This permanently deletes your artist profile, daily streak, all strokes you etched on the live wall, submitted reports, and your sign-in account.</p>
+      <p class="sheet-subtitle">This permanently deletes your artist profile, daily streak, public wall strokes, admires, saved corners, submitted reports, and sign-in account. Delete any owned Private Studios first if you want them removed. This action cannot be undone.</p>
       <div class="btn-row">
         <button class="btn" id="btn-close-modal">Cancel</button>
         <button class="btn terracotta" id="btn-confirm-delete">Delete Permanently</button>

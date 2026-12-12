@@ -125,7 +125,7 @@
     <string name="safety_report_submit">Submit Report</string>
     <string name="delete_account_action">Delete Account &amp; Data</string>
     <string name="delete_account_title">Delete PubWall Account?</string>
-    <string name="delete_account_message">This permanently deletes your artist profile, daily streak, all strokes you etched on PubWall, any reports you submitted, and your sign-in account. This action cannot be undone.</string>
+    <string name="delete_account_message">This permanently deletes your artist profile, daily streak, public wall strokes, admires, saved corners, submitted reports, and sign-in account. Delete any owned Private Studios first if you want them removed. This action cannot be undone.</string>
     <string name="delete_account_confirm">Delete Permanently</string>
     <string name="action_cancel">Cancel</string>
 
@@ -150,22 +150,15 @@
     <string name="server_quota_contact_action">Contact</string>
     <string name="server_quota_dismiss_desc">Dismiss server usage notice</string>
 
-    <!-- Studio Muse (Gemini AI) -->
-    <string name="muse_title">Studio Muse</string>
-    <string name="muse_subtitle">Visual critiques &amp; creative sketch ideas powered by Gemini</string>
-    <string name="muse_open_action">Open Studio Muse AI assistant</string>
-    <string name="muse_analyze_wall">Analyze Wall</string>
-    <string name="muse_sketch_ideas">3 Sketch Ideas</string>
-    <string name="muse_send_question">Send question to Studio Muse</string>
-    <string name="muse_thinking">Observing the wall…</string>
-
-    <!-- Privacy Policy -->
+    <!-- Privacy Policy & Child Safety -->
     <string name="privacy_policy_action">Privacy Policy</string>
     <string name="privacy_policy_title">PubWall Privacy Policy</string>
-    <string name="privacy_policy_effective_date">Effective December 1, 2026 · com.aistudio.etchwall.krmzvp</string>
+    <string name="privacy_policy_effective_date">Effective December 12, 2026 · com.aistudio.etchwall.krmzvp</string>
     <string name="privacy_policy_open_web">View Online Privacy Policy</string>
-    <!-- Set this to your publicly hosted https:// URL (e.g., GitHub Pages docs/privacy-policy.html) -->
+    <string name="child_safety_open_web">Child Safety Standards</string>
+    <!-- Set these to your publicly hosted https:// URLs (e.g., GitHub Pages docs/*.html) -->
     <string name="privacy_policy_url" translatable="false">https://pubwall.art/privacy-policy.html</string>
+    <string name="child_safety_url" translatable="false">https://pubwall.art/child-safety.html</string>
 
     <!-- Navigation Tip & Artist Signature Hints -->
     <string name="nav_tip_title">Toolbox &amp; Navigation</string>
