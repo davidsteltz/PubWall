@@ -329,7 +329,9 @@ class WallViewModel(
     private var studioCacheSaveJob: Job? = null
 
     private var wallSeedGeneratedAt: String = ""
+    private var wallSeedStrokeCount: Int = 0
     private var wallSeedCheckedAtMs: Long = 0L
+    private var needsSeedReconcile: Boolean = false
     private var wallWatermarkMs: Long = 0L
     private var studioWatermarkMs: Long = 0L
     private var admiresLoadedAtMs: Long = 0L
@@ -362,7 +364,8 @@ class WallViewModel(
                     seedGeneratedAt = wallSeedGeneratedAt,
                     seedCheckedAtMs = wallSeedCheckedAtMs,
                     watermarkMs = wallWatermarkMs,
-                    strokes = snapshot
+                    strokes = snapshot,
+                    seedStrokeCount = wallSeedStrokeCount
                 )
             }
         }
@@ -400,7 +403,9 @@ class WallViewModel(
             strokeCacheStore?.loadCache()?.let { cached ->
                 if (cached.strokes.isNotEmpty()) {
                     wallSeedGeneratedAt = cached.seedGeneratedAt
+                    wallSeedStrokeCount = cached.seedStrokeCount
                     wallSeedCheckedAtMs = cached.seedCheckedAtMs
+                    needsSeedReconcile = cached.needsSeedReconcile
                     wallWatermarkMs = cached.watermarkMs
                     isGlobalWallCappedFlow.value = false
                     manualWallStrokes.value = cached.strokes
@@ -408,15 +413,20 @@ class WallViewModel(
                 }
             }
 
-            // 2. Refresh historical baseline from zero-read CDN wall-seed.json (at most every 4h)
+            // 2. Refresh historical baseline from zero-read CDN archive index / wall-seed.json
+            val reconcilingLegacyCache = needsSeedReconcile
             strokeCacheStore?.fetchCdnSeedIfNeeded(
                 currentSeedGeneratedAt = wallSeedGeneratedAt,
                 currentSeedCheckedAtMs = wallSeedCheckedAtMs,
                 hasExistingStrokes = manualWallStrokes.value.isNotEmpty(),
+                existingStrokeCount = manualWallStrokes.value.size,
+                needsReconcile = reconcilingLegacyCache,
                 force = false
             )?.let { seed ->
                 wallSeedGeneratedAt = seed.seedGeneratedAt
+                wallSeedStrokeCount = seed.seedStrokeCount
                 wallSeedCheckedAtMs = seed.seedCheckedAtMs
+                needsSeedReconcile = false
                 if (seed.strokes.isNotEmpty()) {
                     val merged = WallStrokeCacheStore.mergeSeedBaseline(
                         seedStrokes = seed.strokes,
@@ -425,7 +435,11 @@ class WallViewModel(
                         deletedIds = deletedStrokeIdsFlow.value
                     )
                     manualWallStrokes.value = merged
-                    wallWatermarkMs = WallStrokeCacheStore.computeWatermarkMs(merged, seed.watermarkMs)
+                    wallWatermarkMs = if (reconcilingLegacyCache && seed.watermarkMs > 0L) {
+                        seed.watermarkMs
+                    } else {
+                        WallStrokeCacheStore.computeWatermarkMs(merged, seed.watermarkMs)
+                    }
                     isGlobalWallCappedFlow.value = false
                     wallSyncMetaFlow.value = WallSyncMeta(loaded = true, errorMessage = null)
                     schedulePersistStrokeCache()
@@ -881,22 +895,34 @@ class WallViewModel(
                 }
                 return@launch
             }
-            if (manualWallStrokes.value.isEmpty()) {
-                strokeCacheStore?.fetchCdnSeedIfNeeded(
-                    currentSeedGeneratedAt = wallSeedGeneratedAt,
-                    currentSeedCheckedAtMs = wallSeedCheckedAtMs,
-                    hasExistingStrokes = false,
-                    force = true
-                )?.let { seed ->
-                    wallSeedGeneratedAt = seed.seedGeneratedAt
-                    wallSeedCheckedAtMs = seed.seedCheckedAtMs
-                    if (seed.strokes.isNotEmpty()) {
-                        manualWallStrokes.value = seed.strokes
-                        wallWatermarkMs = seed.watermarkMs
-                        isGlobalWallCappedFlow.value = false
-                        wallSyncMetaFlow.value = WallSyncMeta(loaded = true, errorMessage = null)
-                        schedulePersistStrokeCache()
+            strokeCacheStore?.fetchCdnSeedIfNeeded(
+                currentSeedGeneratedAt = wallSeedGeneratedAt,
+                currentSeedCheckedAtMs = wallSeedCheckedAtMs,
+                hasExistingStrokes = manualWallStrokes.value.isNotEmpty(),
+                existingStrokeCount = manualWallStrokes.value.size,
+                needsReconcile = true,
+                force = true
+            )?.let { seed ->
+                wallSeedGeneratedAt = seed.seedGeneratedAt
+                wallSeedStrokeCount = seed.seedStrokeCount
+                wallSeedCheckedAtMs = seed.seedCheckedAtMs
+                needsSeedReconcile = false
+                if (seed.strokes.isNotEmpty()) {
+                    val merged = WallStrokeCacheStore.mergeSeedBaseline(
+                        seedStrokes = seed.strokes,
+                        seedWatermarkMs = seed.watermarkMs,
+                        existingStrokes = manualWallStrokes.value,
+                        deletedIds = deletedStrokeIdsFlow.value
+                    )
+                    manualWallStrokes.value = merged
+                    wallWatermarkMs = if (seed.watermarkMs > 0L) {
+                        seed.watermarkMs
+                    } else {
+                        WallStrokeCacheStore.computeWatermarkMs(merged, wallWatermarkMs)
                     }
+                    isGlobalWallCappedFlow.value = false
+                    wallSyncMetaFlow.value = WallSyncMeta(loaded = true, errorMessage = null)
+                    schedulePersistStrokeCache()
                 }
             }
             val res = repository.fetchPublicWallStrokesDeltaOnce(

@@ -1,4 +1,4 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=42";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=43";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
 import { StudioSoundEngine } from "./studio-audio.js?v=40";
 import { PresenceNibOverlay } from "./presence.js?v=2";
@@ -60,6 +60,11 @@ const STROKE_CACHE_KEY = "pubwall_stroke_cache_v1";
 const STUDIO_CACHE_PREFIX = "pubwall_studio_cache_v1_";
 const RECENT_MARKS_KEY = "pubwall_recent_marks_v1";
 const WALL_SEED_URL = "./archive/wall-seed.json";
+const WALL_ARCHIVE_INDEX_URL = "./archive/index.json";
+const WALL_CACHE_IDB_NAME = "pubwall_wall_cache_v1";
+const WALL_CACHE_IDB_STORE = "snapshots";
+const WALL_CACHE_IDB_KEY = "public_wall";
+const WALL_SEED_CHECK_COOLDOWN_MS = 5 * 60 * 1000;
 const WALL_SEED_REFRESH_MS = 4 * 60 * 60 * 1000;
 const ADMIRES_REFRESH_MS = 5 * 60 * 1000;
 const NAV_TIP_KEY = "pubwall_nav_tip_dismissed_v1";
@@ -462,7 +467,9 @@ const state = {
   wallIsCapped: false,
   wallWatermarkMs: 0,
   wallSeedGeneratedAt: "",
+  wallSeedStrokeCount: 0,
   wallSeedCheckedAtMs: 0,
+  needsSeedReconcile: false,
   wallCacheSaveTimer: null,
   admiresLoadedAtMs: 0,
   admiresLoading: false,
@@ -948,6 +955,12 @@ function normalizeStrokeRecord(raw) {
     maxY: Number.isFinite(Number(raw.maxY)) ? Number(raw.maxY) : Math.max(...pointsY),
     createdAtMs: safeMs
   };
+  if (Array.isArray(raw.pointsP) && raw.pointsP.length === pointsX.length) {
+    normalized.pointsP = raw.pointsP.map((p) => {
+      const n = Number(p);
+      return Number.isFinite(n) ? Math.max(0.05, Math.min(1, n)) : 0.5;
+    });
+  }
   if (raw.stencil && typeof raw.stencil === "object") {
     normalized.stencil = sanitizeStencil(raw.stencil);
   }
@@ -976,6 +989,9 @@ function serializeStrokeForCache(s) {
     maxY: roundCacheNum(s.maxY),
     createdAtMs: ms < Number.MAX_SAFE_INTEGER && ms > 0 ? ms : Date.now()
   };
+  if (Array.isArray(s.pointsP) && s.pointsP.length === out.pointsX.length) {
+    out.pointsP = s.pointsP.map((p) => Math.round(Math.max(0.05, Math.min(1, Number(p) || 0.5)) * 1000) / 1000);
+  }
   if (s.stencil && typeof s.stencil === "object") {
     out.stencil = s.stencil;
   }
@@ -993,18 +1009,83 @@ function computeWatermarkMs(strokes, floorMs = 0) {
   return maxMs;
 }
 
-function loadStrokeCacheFromStorage() {
+let wallCacheIdbPromise = null;
+function openWallCacheDb() {
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  if (wallCacheIdbPromise) return wallCacheIdbPromise;
+  wallCacheIdbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(WALL_CACHE_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(WALL_CACHE_IDB_STORE)) {
+          db.createObjectStore(WALL_CACHE_IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return wallCacheIdbPromise;
+}
+
+async function readWallCacheFromIdb() {
+  const db = await openWallCacheDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(WALL_CACHE_IDB_STORE, "readonly");
+      const req = tx.objectStore(WALL_CACHE_IDB_STORE).get(WALL_CACHE_IDB_KEY);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function writeWallCacheToIdb(payload) {
+  const db = await openWallCacheDb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(WALL_CACHE_IDB_STORE, "readwrite");
+      tx.objectStore(WALL_CACHE_IDB_STORE).put(payload, WALL_CACHE_IDB_KEY);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function loadStrokeCacheFromStorage() {
   try {
-    const raw = localStorage.getItem(STROKE_CACHE_KEY);
-    if (!raw) return false;
-    const parsed = JSON.parse(raw);
+    let parsed = await readWallCacheFromIdb();
+    let loadedFromLegacyLocalStorage = false;
+    if (!parsed) {
+      const raw = localStorage.getItem(STROKE_CACHE_KEY);
+      if (raw) {
+        parsed = JSON.parse(raw);
+        loadedFromLegacyLocalStorage = true;
+      }
+    }
     if (!parsed || !Array.isArray(parsed.strokes) || parsed.strokes.length === 0) return false;
     const strokes = parsed.strokes.map(normalizeStrokeRecord).filter(Boolean);
     if (strokes.length === 0) return false;
     strokes.sort((a, b) => strokeTimestampMs(a) - strokeTimestampMs(b));
+    const savedSeedCount = Number(parsed.seedStrokeCount || 0);
     state.cloudStrokes = strokes;
     state.wallSeedGeneratedAt = String(parsed.seedGeneratedAt || "");
+    state.wallSeedStrokeCount = savedSeedCount;
     state.wallSeedCheckedAtMs = Number(parsed.seedCheckedAtMs || 0);
+    // Heal any older localStorage cache that may have been silently truncated at 1,200 strokes
+    state.needsSeedReconcile =
+      loadedFromLegacyLocalStorage ||
+      !savedSeedCount ||
+      strokes.length < savedSeedCount;
     state.wallWatermarkMs = computeWatermarkMs(strokes, Number(parsed.watermarkMs || 0));
     state.knownCloudIds = new Set(strokes.map((s) => s.id));
     state.wallIsCapped = false;
@@ -1021,27 +1102,32 @@ function saveStrokeCacheNow() {
     state.wallCacheSaveTimer = null;
   }
   if (!state.cloudStrokes.length) return;
-  const writePayload = (list) => {
-    const payload = {
-      version: 1,
-      savedAtMs: Date.now(),
-      seedGeneratedAt: state.wallSeedGeneratedAt || "",
-      seedCheckedAtMs: state.wallSeedCheckedAtMs || 0,
-      watermarkMs: computeWatermarkMs(list, state.wallWatermarkMs),
-      strokes: list.map(serializeStrokeForCache)
-    };
-    localStorage.setItem(STROKE_CACHE_KEY, JSON.stringify(payload));
+  const payload = {
+    version: 2,
+    savedAtMs: Date.now(),
+    seedGeneratedAt: state.wallSeedGeneratedAt || "",
+    seedStrokeCount: state.wallSeedStrokeCount || 0,
+    seedCheckedAtMs: state.wallSeedCheckedAtMs || 0,
+    watermarkMs: computeWatermarkMs(state.cloudStrokes, state.wallWatermarkMs),
+    strokes: state.cloudStrokes.map(serializeStrokeForCache)
   };
-  try {
-    writePayload(state.cloudStrokes);
-  } catch {
-    // If browser localStorage quota is tight, persist the latest 1,200 strokes
-    try {
-      writePayload(state.cloudStrokes.slice(-1200));
-    } catch {
-      // Ignore storage quota errors gracefully
+  writeWallCacheToIdb(payload).then((ok) => {
+    if (ok) {
+      // Remove legacy bloated localStorage stroke cache once IndexedDB holds the full wall
+      try {
+        localStorage.removeItem(STROKE_CACHE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    } else {
+      // Only fall back to localStorage if the FULL list fits — never silently truncate
+      try {
+        localStorage.setItem(STROKE_CACHE_KEY, JSON.stringify(payload));
+      } catch {
+        // Leave localStorage untouched so next boot fetches the full zero-read CDN seed cleanly
+      }
     }
-  }
+  });
 }
 
 function scheduleSaveStrokeCache() {
@@ -1049,18 +1135,56 @@ function scheduleSaveStrokeCache() {
   state.wallCacheSaveTimer = setTimeout(saveStrokeCacheNow, 1200);
 }
 
+async function fetchArchiveIndexMeta(cacheBucket) {
+  try {
+    const res = await fetch(`${WALL_ARCHIVE_INDEX_URL}?b=${cacheBucket}`, { cache: "no-cache" });
+    if (!res.ok) return null;
+    const idx = await res.json();
+    const latest = Array.isArray(idx?.snapshots) && idx.snapshots.length > 0 ? idx.snapshots[0] : null;
+    return {
+      updatedAt: String(idx?.updatedAt || latest?.capturedAt || ""),
+      strokeCount: Number(latest?.strokeCount || 0),
+      latestCreatedAtMs: Number(latest?.latestCreatedAtMs || 0)
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function fetchCdnWallSeedIfNeeded(force = false) {
   const now = Date.now();
+  const hasStrokes = state.cloudStrokes.length > 0;
+  const needsReconcile = Boolean(state.needsSeedReconcile);
   if (
     !force &&
-    state.cloudStrokes.length > 0 &&
+    !needsReconcile &&
+    hasStrokes &&
     state.wallSeedCheckedAtMs > 0 &&
-    (now - state.wallSeedCheckedAtMs) < WALL_SEED_REFRESH_MS
+    (now - state.wallSeedCheckedAtMs) < WALL_SEED_CHECK_COOLDOWN_MS
   ) {
     return false;
   }
   try {
     const cacheBucket = Math.floor(now / 300000); // 5-minute CDN bucket
+    // Check tiny ~5 KB archive index first so we skip downloading the multi-MB wall-seed.json
+    // whenever our IndexedDB cache already holds 100% of the latest baseline.
+    if (!force && hasStrokes) {
+      const meta = await fetchArchiveIndexMeta(cacheBucket);
+      if (meta && meta.updatedAt && meta.strokeCount > 0) {
+        const sameGen = meta.updatedAt === state.wallSeedGeneratedAt;
+        const hasAllSeedStrokes = state.cloudStrokes.length >= meta.strokeCount;
+        if (sameGen && hasAllSeedStrokes) {
+          state.wallSeedCheckedAtMs = now;
+          state.wallSeedStrokeCount = meta.strokeCount;
+          state.needsSeedReconcile = false;
+          scheduleSaveStrokeCache();
+          return false;
+        }
+      } else if (!needsReconcile && state.wallSeedCheckedAtMs > 0 && (now - state.wallSeedCheckedAtMs) < WALL_SEED_REFRESH_MS) {
+        return false;
+      }
+    }
+
     const res = await fetch(`${WALL_SEED_URL}?b=${cacheBucket}`, { cache: "no-cache" });
     if (!res.ok) return false;
     const data = await res.json();
@@ -1068,7 +1192,16 @@ async function fetchCdnWallSeedIfNeeded(force = false) {
 
     state.wallSeedCheckedAtMs = now;
     const seedGenAt = String(data.generatedAt || "");
-    if (!force && seedGenAt && seedGenAt === state.wallSeedGeneratedAt && state.cloudStrokes.length > 0) {
+    const seedStrokeCount = Number(data.strokeCount || data.strokes.length || 0);
+    if (
+      !force &&
+      !needsReconcile &&
+      seedGenAt &&
+      seedGenAt === state.wallSeedGeneratedAt &&
+      state.cloudStrokes.length >= seedStrokeCount &&
+      state.cloudStrokes.length > 0
+    ) {
+      state.wallSeedStrokeCount = seedStrokeCount;
       scheduleSaveStrokeCache();
       return false;
     }
@@ -1094,7 +1227,11 @@ async function fetchCdnWallSeedIfNeeded(force = false) {
     merged.sort((a, b) => strokeTimestampMs(a) - strokeTimestampMs(b));
     state.cloudStrokes = merged;
     state.wallSeedGeneratedAt = seedGenAt;
-    state.wallWatermarkMs = computeWatermarkMs(merged, seedLatestMs);
+    state.wallSeedStrokeCount = seedStrokeCount;
+    state.needsSeedReconcile = false;
+    state.wallWatermarkMs = (force || needsReconcile) && seedLatestMs > 0
+      ? seedLatestMs
+      : computeWatermarkMs(merged, seedLatestMs);
     state.wallIsCapped = false;
     state.knownCloudIds = new Set(merged.map((s) => s.id));
     rebuildMergedCloudStrokes();
@@ -5429,9 +5566,7 @@ async function manualRefreshWall() {
       ingestStudioStrokeDelta(activeStudio.id, { addedOrModified: strokes, removedIds: [], isBootstrap });
       showNotice(`${activeStudio.name} up to date · ${state.studioStrokes.length} strokes`);
     } else {
-      if (state.cloudStrokes.length === 0) {
-        await fetchCdnWallSeedIfNeeded(true);
-      }
+      await fetchCdnWallSeedIfNeeded(true);
       const { strokes, isBootstrap } = await cloud.fetchPublicWallDeltaOnce(
         state.wallWatermarkMs,
         state.user ? state.user.uid : null
@@ -8586,13 +8721,13 @@ window.addEventListener("pagehide", () => {
 });
 
 async function initOptionalFirebase() {
-  // 1. Instant 0-read hydration from browser local cache
-  if (loadStrokeCacheFromStorage()) {
+  // 1. Instant 0-read hydration from browser IndexedDB stroke cache
+  if (await loadStrokeCacheFromStorage()) {
     tryApplyPendingFrontierSpawn(state.cloudStrokes);
     renderCanvas();
     renderHUD();
   }
-  // 2. Refresh from zero-read CDN wall-seed.json BEFORE attaching Firestore delta listener
+  // 2. Refresh from zero-read CDN archive index / wall-seed.json BEFORE attaching Firestore delta listener
   await fetchCdnWallSeedIfNeeded(false);
 
   if (!cloud.configured) return;

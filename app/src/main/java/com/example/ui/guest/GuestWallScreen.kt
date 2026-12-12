@@ -387,7 +387,9 @@ fun GuestWallScreen(
     var admiresLoadedAtMs by remember { mutableLongStateOf(0L) }
     var wallWatermarkMs by remember { mutableLongStateOf(0L) }
     var wallSeedGeneratedAt by remember { mutableStateOf("") }
+    var wallSeedStrokeCount by remember { mutableIntStateOf(0) }
     var wallSeedCheckedAtMs by remember { mutableLongStateOf(0L) }
+    var needsSeedReconcile by remember { mutableStateOf(false) }
     var wallCacheHydrated by remember { mutableStateOf(false) }
     var isPublicWallCapped by remember { mutableStateOf(false) }
     var hasInitializedPublicIds by remember { mutableStateOf(false) }
@@ -463,24 +465,28 @@ fun GuestWallScreen(
             val snapshot = nextList
             val wm = wallWatermarkMs
             val gen = wallSeedGeneratedAt
+            val seedCount = wallSeedStrokeCount
             val chk = wallSeedCheckedAtMs
             scope.launch {
                 strokeCacheStore.saveCache(
                     seedGeneratedAt = gen,
                     seedCheckedAtMs = chk,
                     watermarkMs = wm,
-                    strokes = snapshot
+                    strokes = snapshot,
+                    seedStrokeCount = seedCount
                 )
             }
         }
     }
 
-    // Step 1 + 2: Hydrate from on-device cache & zero-read CDN wall-seed.json before opening Firestore
+    // Step 1 + 2: Hydrate from on-device cache & zero-read CDN archive index / wall-seed.json before opening Firestore
     LaunchedEffect(strokeCacheStore, publicWallRepository) {
         strokeCacheStore.loadCache()?.let { cached ->
             if (cached.strokes.isNotEmpty()) {
                 wallSeedGeneratedAt = cached.seedGeneratedAt
+                wallSeedStrokeCount = cached.seedStrokeCount
                 wallSeedCheckedAtMs = cached.seedCheckedAtMs
+                needsSeedReconcile = cached.needsSeedReconcile
                 wallWatermarkMs = cached.watermarkMs
                 publicWallStrokes = cached.strokes
                 knownPublicIds = cached.strokes.map { it.id }.toSet()
@@ -489,14 +495,19 @@ fun GuestWallScreen(
             }
         }
 
+        val reconcilingLegacyCache = needsSeedReconcile
         strokeCacheStore.fetchCdnSeedIfNeeded(
             currentSeedGeneratedAt = wallSeedGeneratedAt,
             currentSeedCheckedAtMs = wallSeedCheckedAtMs,
             hasExistingStrokes = publicWallStrokes.isNotEmpty(),
+            existingStrokeCount = publicWallStrokes.size,
+            needsReconcile = reconcilingLegacyCache,
             force = false
         )?.let { seed ->
             wallSeedGeneratedAt = seed.seedGeneratedAt
+            wallSeedStrokeCount = seed.seedStrokeCount
             wallSeedCheckedAtMs = seed.seedCheckedAtMs
+            needsSeedReconcile = false
             if (seed.strokes.isNotEmpty()) {
                 val merged = WallStrokeCacheStore.mergeSeedBaseline(
                     seedStrokes = seed.strokes,
@@ -504,7 +515,11 @@ fun GuestWallScreen(
                     existingStrokes = publicWallStrokes
                 )
                 publicWallStrokes = merged
-                wallWatermarkMs = WallStrokeCacheStore.computeWatermarkMs(merged, seed.watermarkMs)
+                wallWatermarkMs = if (reconcilingLegacyCache && seed.watermarkMs > 0L) {
+                    seed.watermarkMs
+                } else {
+                    WallStrokeCacheStore.computeWatermarkMs(merged, seed.watermarkMs)
+                }
                 knownPublicIds = merged.map { it.id }.toSet()
                 hasInitializedPublicIds = true
                 isPublicWallCapped = false
@@ -512,7 +527,8 @@ fun GuestWallScreen(
                     seedGeneratedAt = wallSeedGeneratedAt,
                     seedCheckedAtMs = wallSeedCheckedAtMs,
                     watermarkMs = wallWatermarkMs,
-                    strokes = merged
+                    strokes = merged,
+                    seedStrokeCount = wallSeedStrokeCount
                 )
             }
         }
@@ -811,22 +827,40 @@ fun GuestWallScreen(
         if (isRefreshingWall) return
         isRefreshingWall = true
         scope.launch {
-            if (publicWallStrokes.isEmpty()) {
-                strokeCacheStore.fetchCdnSeedIfNeeded(
-                    currentSeedGeneratedAt = wallSeedGeneratedAt,
-                    currentSeedCheckedAtMs = wallSeedCheckedAtMs,
-                    hasExistingStrokes = false,
-                    force = true
-                )?.let { seed ->
-                    wallSeedGeneratedAt = seed.seedGeneratedAt
-                    wallSeedCheckedAtMs = seed.seedCheckedAtMs
-                    if (seed.strokes.isNotEmpty()) {
-                        publicWallStrokes = seed.strokes
-                        wallWatermarkMs = seed.watermarkMs
-                        knownPublicIds = seed.strokes.map { it.id }.toSet()
-                        hasInitializedPublicIds = true
-                        isPublicWallCapped = false
+            strokeCacheStore.fetchCdnSeedIfNeeded(
+                currentSeedGeneratedAt = wallSeedGeneratedAt,
+                currentSeedCheckedAtMs = wallSeedCheckedAtMs,
+                hasExistingStrokes = publicWallStrokes.isNotEmpty(),
+                existingStrokeCount = publicWallStrokes.size,
+                needsReconcile = true,
+                force = true
+            )?.let { seed ->
+                wallSeedGeneratedAt = seed.seedGeneratedAt
+                wallSeedStrokeCount = seed.seedStrokeCount
+                wallSeedCheckedAtMs = seed.seedCheckedAtMs
+                needsSeedReconcile = false
+                if (seed.strokes.isNotEmpty()) {
+                    val merged = WallStrokeCacheStore.mergeSeedBaseline(
+                        seedStrokes = seed.strokes,
+                        seedWatermarkMs = seed.watermarkMs,
+                        existingStrokes = publicWallStrokes
+                    )
+                    publicWallStrokes = merged
+                    wallWatermarkMs = if (seed.watermarkMs > 0L) {
+                        seed.watermarkMs
+                    } else {
+                        WallStrokeCacheStore.computeWatermarkMs(merged, wallWatermarkMs)
                     }
+                    knownPublicIds = merged.map { it.id }.toSet()
+                    hasInitializedPublicIds = true
+                    isPublicWallCapped = false
+                    strokeCacheStore.saveCache(
+                        seedGeneratedAt = wallSeedGeneratedAt,
+                        seedCheckedAtMs = wallSeedCheckedAtMs,
+                        watermarkMs = wallWatermarkMs,
+                        strokes = merged,
+                        seedStrokeCount = wallSeedStrokeCount
+                    )
                 }
             }
             val result = publicWallRepository.fetchPublicWallStrokesDeltaOnce(sinceMs = wallWatermarkMs)

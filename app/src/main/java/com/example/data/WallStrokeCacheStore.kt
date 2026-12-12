@@ -15,9 +15,11 @@ import kotlin.math.roundToLong
 
 data class CachedWallSnapshot(
     val seedGeneratedAt: String = "",
+    val seedStrokeCount: Int = 0,
     val seedCheckedAtMs: Long = 0L,
     val watermarkMs: Long = 0L,
-    val strokes: List<WallStroke> = emptyList()
+    val strokes: List<WallStroke> = emptyList(),
+    val needsSeedReconcile: Boolean = false
 )
 
 data class WallStrokeDeltaBatch(
@@ -51,11 +53,16 @@ class WallStrokeCacheStore(context: Context) {
             val strokes = parseStrokeArray(arr)
             if (strokes.isEmpty()) return@withContext null
             val watermark = computeWatermarkMs(strokes, root.optLong("watermarkMs", 0L))
+            val seedStrokeCount = root.optInt("seedStrokeCount", 0)
+            // Automatically heal older caches that may have been truncated at the legacy 4,000 cap
+            val needsReconcile = seedStrokeCount <= 0 || strokes.size < seedStrokeCount
             CachedWallSnapshot(
                 seedGeneratedAt = root.optString("seedGeneratedAt", ""),
+                seedStrokeCount = seedStrokeCount,
                 seedCheckedAtMs = root.optLong("seedCheckedAtMs", 0L),
                 watermarkMs = watermark,
-                strokes = strokes
+                strokes = strokes,
+                needsSeedReconcile = needsReconcile
             )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to read local wall stroke cache", e)
@@ -67,7 +74,8 @@ class WallStrokeCacheStore(context: Context) {
         seedGeneratedAt: String,
         seedCheckedAtMs: Long,
         watermarkMs: Long,
-        strokes: List<WallStroke>
+        strokes: List<WallStroke>,
+        seedStrokeCount: Int = 0
     ) = withContext(Dispatchers.IO) {
         if (strokes.isEmpty()) return@withContext
         try {
@@ -81,9 +89,10 @@ class WallStrokeCacheStore(context: Context) {
                 arr.put(serializeStroke(s))
             }
             val root = JSONObject().apply {
-                put("version", 1)
+                put("version", 2)
                 put("savedAtMs", System.currentTimeMillis())
                 put("seedGeneratedAt", seedGeneratedAt)
+                put("seedStrokeCount", seedStrokeCount)
                 put("seedCheckedAtMs", seedCheckedAtMs)
                 put("watermarkMs", computeWatermarkMs(capped, watermarkMs))
                 put("strokes", arr)
@@ -159,34 +168,99 @@ class WallStrokeCacheStore(context: Context) {
         }
     }
 
+    private data class ArchiveIndexMeta(
+        val updatedAt: String,
+        val strokeCount: Int,
+        val latestCreatedAtMs: Long
+    )
+
+    private fun fetchArchiveIndexMeta(bucket: Long): ArchiveIndexMeta? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("$WALL_ARCHIVE_INDEX_URL?b=$bucket")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 6_000
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            if (body.isBlank()) return null
+            val root = JSONObject(body)
+            val snapshots = root.optJSONArray("snapshots")
+            val latest = if (snapshots != null && snapshots.length() > 0) snapshots.optJSONObject(0) else null
+            val updatedAt = root.optString("updatedAt", "").ifBlank {
+                latest?.optString("capturedAt", "").orEmpty()
+            }
+            ArchiveIndexMeta(
+                updatedAt = updatedAt,
+                strokeCount = latest?.optInt("strokeCount", 0) ?: 0,
+                latestCreatedAtMs = latest?.optLong("latestCreatedAtMs", 0L) ?: 0L
+            )
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     /**
-     * Downloads the static CDN wall seed if our local copy is missing or stale.
-     * Gracefully returns null if offline or if `wall-seed.json` has not been published yet (404).
+     * Downloads the static CDN wall seed if our local copy is missing, truncated, or stale.
+     * Checks the tiny ~5 KB `archive/index.json` first so unchanged clients skip downloading
+     * the multi-MB `wall-seed.json` while still detecting new snapshots or missing strokes.
      */
     suspend fun fetchCdnSeedIfNeeded(
         currentSeedGeneratedAt: String,
         currentSeedCheckedAtMs: Long,
         hasExistingStrokes: Boolean,
+        existingStrokeCount: Int = 0,
+        needsReconcile: Boolean = false,
         force: Boolean = false
     ): CachedWallSnapshot? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         if (
             !force &&
+            !needsReconcile &&
             hasExistingStrokes &&
             currentSeedCheckedAtMs > 0L &&
-            (now - currentSeedCheckedAtMs) < SEED_REFRESH_INTERVAL_MS
+            (now - currentSeedCheckedAtMs) < SEED_CHECK_COOLDOWN_MS
         ) {
             return@withContext null
         }
 
+        val bucket = now / 300_000L // 5-minute CDN bucket
+        if (!force && hasExistingStrokes) {
+            val meta = fetchArchiveIndexMeta(bucket)
+            if (meta != null && meta.updatedAt.isNotBlank() && meta.strokeCount > 0) {
+                val sameGen = meta.updatedAt == currentSeedGeneratedAt
+                val hasAllSeedStrokes = existingStrokeCount >= meta.strokeCount
+                if (sameGen && hasAllSeedStrokes) {
+                    return@withContext CachedWallSnapshot(
+                        seedGeneratedAt = meta.updatedAt,
+                        seedStrokeCount = meta.strokeCount,
+                        seedCheckedAtMs = now,
+                        watermarkMs = meta.latestCreatedAtMs,
+                        strokes = emptyList(), // signal "checked & unchanged"
+                        needsSeedReconcile = false
+                    )
+                }
+            } else if (
+                !needsReconcile &&
+                currentSeedCheckedAtMs > 0L &&
+                (now - currentSeedCheckedAtMs) < SEED_REFRESH_INTERVAL_MS
+            ) {
+                return@withContext null
+            }
+        }
+
         var conn: HttpURLConnection? = null
         try {
-            val bucket = now / 300_000L // 5-minute CDN bucket
             val url = URL("$WALL_SEED_URL?b=$bucket")
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 6_000
-                readTimeout = 8_000
+                connectTimeout = 10_000
+                readTimeout = 25_000
                 setRequestProperty("Accept", "application/json")
             }
             val code = conn.responseCode
@@ -198,21 +272,33 @@ class WallStrokeCacheStore(context: Context) {
             val root = JSONObject(body)
             val generatedAt = root.optString("generatedAt", "")
             val arr = root.optJSONArray("strokes") ?: return@withContext null
-            if (!force && generatedAt.isNotBlank() && generatedAt == currentSeedGeneratedAt && hasExistingStrokes) {
+            val seedCount = root.optInt("strokeCount", arr.length()).coerceAtLeast(arr.length())
+            if (
+                !force &&
+                !needsReconcile &&
+                generatedAt.isNotBlank() &&
+                generatedAt == currentSeedGeneratedAt &&
+                hasExistingStrokes &&
+                existingStrokeCount >= seedCount
+            ) {
                 return@withContext CachedWallSnapshot(
                     seedGeneratedAt = generatedAt,
+                    seedStrokeCount = seedCount,
                     seedCheckedAtMs = now,
                     watermarkMs = root.optLong("latestCreatedAtMs", 0L),
-                    strokes = emptyList() // signal "checked & unchanged"
+                    strokes = emptyList(), // signal "checked & unchanged"
+                    needsSeedReconcile = false
                 )
             }
             val strokes = parseStrokeArray(arr)
             val watermark = computeWatermarkMs(strokes, root.optLong("latestCreatedAtMs", 0L))
             CachedWallSnapshot(
                 seedGeneratedAt = generatedAt,
+                seedStrokeCount = seedCount,
                 seedCheckedAtMs = now,
                 watermarkMs = watermark,
-                strokes = strokes
+                strokes = strokes,
+                needsSeedReconcile = false
             )
         } catch (e: Exception) {
             Log.d(TAG, "CDN wall-seed.json unavailable (${e.message}); will use cache/delta fallback")
@@ -250,6 +336,17 @@ class WallStrokeCacheStore(context: Context) {
                 if (y > calcMaxY) calcMaxY = y
             }
 
+            val ppArr = obj.optJSONArray("pointsP")
+            val pointsP = if (ppArr != null && ppArr.length() == count) {
+                ArrayList<Double>(count).apply {
+                    for (j in 0 until count) {
+                        add(ppArr.optDouble(j, 0.5).coerceIn(0.05, 1.0))
+                    }
+                }
+            } else {
+                emptyList()
+            }
+
             val stencilObj = obj.optJSONObject("stencil")
             val stencil = stencilObj?.let { s ->
                 StencilMask(
@@ -284,6 +381,7 @@ class WallStrokeCacheStore(context: Context) {
                     ),
                     pointsX = pointsX,
                     pointsY = pointsY,
+                    pointsP = pointsP,
                     minX = if (obj.has("minX")) obj.optDouble("minX", calcMinX) else calcMinX,
                     minY = if (obj.has("minY")) obj.optDouble("minY", calcMinY) else calcMinY,
                     maxX = if (obj.has("maxX")) obj.optDouble("maxX", calcMaxX) else calcMaxX,
@@ -315,6 +413,14 @@ class WallStrokeCacheStore(context: Context) {
             put("chunkId", s.chunkId)
             put("pointsX", px)
             put("pointsY", py)
+            if (s.pointsP.size == s.pointsX.size && s.pointsP.isNotEmpty()) {
+                val pp = JSONArray()
+                for (p in s.pointsP) {
+                    val clamped = p.coerceIn(0.05, 1.0)
+                    pp.put((clamped * 1000.0).roundToLong() / 1000.0)
+                }
+                put("pointsP", pp)
+            }
             put("minX", round1(s.minX))
             put("minY", round1(s.minY))
             put("maxX", round1(s.maxX))
@@ -344,8 +450,10 @@ class WallStrokeCacheStore(context: Context) {
         private const val TAG = "WallStrokeCacheStore"
         private const val CACHE_FILE_NAME = "pubwall_stroke_cache_v1.json"
         private const val WALL_SEED_URL = "https://pubwall.art/archive/wall-seed.json"
+        private const val WALL_ARCHIVE_INDEX_URL = "https://pubwall.art/archive/index.json"
+        private const val SEED_CHECK_COOLDOWN_MS = 5L * 60L * 1000L
         private const val SEED_REFRESH_INTERVAL_MS = 4L * 60L * 60L * 1000L
-        private const val MAX_CACHED_STROKES = 4_000
+        private const val MAX_CACHED_STROKES = 50_000
 
         fun strokeTimestampMs(stroke: WallStroke): Long {
             val ts = stroke.createdAt ?: return 0L

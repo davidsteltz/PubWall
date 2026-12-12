@@ -321,6 +321,36 @@ export class CloudWallBridge {
     if (this.unsubWall) return;
 
     const gen = ++this.wallSubGeneration;
+    const backfillDeltaGap = async (cutoffTs, initialCursorDoc) => {
+      let cursor = initialCursorDoc;
+      const maxBackfillPages = 12; // Up to 3,000 catch-up strokes max
+      for (let page = 0; page < maxBackfillPages; page++) {
+        if (!cursor || gen !== this.wallSubGeneration) return;
+        try {
+          const nextQuery = this.sdk.query(
+            this.sdk.collection(this.db, "wall_strokes"),
+            this.sdk.where("visibility", "==", "public"),
+            this.sdk.where("createdAt", ">", cutoffTs),
+            this.sdk.orderBy("createdAt", "desc"),
+            this.sdk.startAfter(cursor),
+            this.sdk.limit(250)
+          );
+          const pageSnap = await this.sdk.getDocs(nextQuery);
+          if (gen !== this.wallSubGeneration) return;
+          const batch = this._mapStrokeSnapshot(pageSnap, this.wallForUid);
+          if (batch.length > 0 && this.wallOnStrokes) {
+            this.wallOnStrokes({ addedOrModified: batch, removedIds: [], isBootstrap: false });
+          }
+          if (pageSnap.docs.length < 250) return;
+          cursor = pageSnap.docs[pageSnap.docs.length - 1];
+        } catch (err) {
+          if (gen !== this.wallSubGeneration) return;
+          if (this.wallOnError) this.wallOnError(err);
+          return;
+        }
+      }
+    };
+
     const attachDeltaListener = (watermarkMs) => {
       if (gen !== this.wallSubGeneration) return;
       const safeSince = Math.max(0, Number(watermarkMs || 0) - 5000);
@@ -332,6 +362,7 @@ export class CloudWallBridge {
         this.sdk.orderBy("createdAt", "desc"),
         this.sdk.limit(250)
       );
+      let didCheckBackfill = false;
       this.unsubWall = this.sdk.onSnapshot(
         deltaQuery,
         (qs) => {
@@ -347,6 +378,13 @@ export class CloudWallBridge {
           const addedOrModified = this._mapStrokeSnapshot(qs, this.wallForUid);
           if (this.wallOnStrokes) {
             this.wallOnStrokes({ addedOrModified, removedIds, isBootstrap: false });
+          }
+          if (!didCheckBackfill) {
+            didCheckBackfill = true;
+            if (qs.docs && qs.docs.length >= 250) {
+              const lastDoc = qs.docs[qs.docs.length - 1];
+              backfillDeltaGap(cutoffTs, lastDoc);
+            }
           }
         },
         (err) => {
@@ -393,15 +431,32 @@ export class CloudWallBridge {
       return { strokes: all, isBootstrap: true };
     }
     const cutoffTs = this.sdk.Timestamp.fromMillis(Math.max(0, validSince - 5000));
-    const deltaQuery = this.sdk.query(
-      this.sdk.collection(this.db, "wall_strokes"),
-      this.sdk.where("visibility", "==", "public"),
-      this.sdk.where("createdAt", ">", cutoffTs),
-      this.sdk.orderBy("createdAt", "desc"),
-      this.sdk.limit(limitCount)
+    const allById = new Map();
+    let cursor = null;
+    const maxPages = 12; // Up to 3,000 catch-up strokes max
+    for (let page = 0; page < maxPages; page++) {
+      const constraints = [
+        this.sdk.where("visibility", "==", "public"),
+        this.sdk.where("createdAt", ">", cutoffTs),
+        this.sdk.orderBy("createdAt", "desc")
+      ];
+      if (cursor) {
+        constraints.push(this.sdk.startAfter(cursor));
+      }
+      constraints.push(this.sdk.limit(limitCount));
+      const deltaQuery = this.sdk.query(this.sdk.collection(this.db, "wall_strokes"), ...constraints);
+      const qs = await this.sdk.getDocs(deltaQuery);
+      const mapped = this._mapStrokeSnapshot(qs, forUid);
+      for (const s of mapped) {
+        if (s && s.id) allById.set(s.id, s);
+      }
+      if (!qs.docs || qs.docs.length < limitCount) break;
+      cursor = qs.docs[qs.docs.length - 1];
+    }
+    const strokes = Array.from(allById.values()).sort(
+      (a, b) => this._strokeTimestampMs(a) - this._strokeTimestampMs(b)
     );
-    const qs = await this.sdk.getDocs(deltaQuery);
-    return { strokes: this._mapStrokeSnapshot(qs, forUid), isBootstrap: false };
+    return { strokes, isBootstrap: false };
   }
 
   async fetchPublicWallOnce(forUid = null, limitCount = WALL_GLOBAL_LIMIT) {

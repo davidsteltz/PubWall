@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.tasks.await
 import java.util.Date
 import kotlin.math.max
@@ -157,13 +158,14 @@ class WallRepository(
     ): Flow<WallStrokeDeltaBatch> {
         val safeSinceMs = (sinceMs - 5_000L).coerceAtLeast(0L)
         val cutoff = Timestamp(Date(safeSinceMs))
+        var didCheckBackfill = false
         return db.collection("wall_strokes")
             .whereEqualTo("visibility", "public")
             .whereGreaterThan("createdAt", cutoff)
             .orderBy("createdAt", Query.Direction.DESCENDING)
             .limit(limitCount)
             .snapshots()
-            .map { snapshot ->
+            .transform { snapshot ->
                 val rawGoogleName = if (forUserId != null) auth.currentUser?.displayName else null
                 val removedIds = snapshot.documentChanges
                     .asSequence()
@@ -182,11 +184,53 @@ class WallRepository(
                     }
                     stroke.copy(authorName = displayAuthor)
                 }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
-                WallStrokeDeltaBatch(
-                    addedOrModified = strokes,
-                    removedIds = removedIds,
-                    isBootstrap = false
+                emit(
+                    WallStrokeDeltaBatch(
+                        addedOrModified = strokes,
+                        removedIds = removedIds,
+                        isBootstrap = false
+                    )
                 )
+                if (!didCheckBackfill) {
+                    didCheckBackfill = true
+                    if (snapshot.documents.size >= limitCount.toInt()) {
+                        var cursor: DocumentSnapshot? = snapshot.documents.lastOrNull()
+                        val maxBackfillPages = 12 // Up to 3,000 catch-up strokes max
+                        for (page in 0 until maxBackfillPages) {
+                            val pageCursor = cursor ?: break
+                            val pageSnap = db.collection("wall_strokes")
+                                .whereEqualTo("visibility", "public")
+                                .whereGreaterThan("createdAt", cutoff)
+                                .orderBy("createdAt", Query.Direction.DESCENDING)
+                                .startAfter(pageCursor)
+                                .limit(limitCount)
+                                .get()
+                                .await()
+                            val pageStrokes = pageSnap.toObjects(
+                                WallStroke::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            ).map { stroke ->
+                                val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
+                                    maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
+                                } else {
+                                    sanitizeArtistName(stroke.authorName)
+                                }
+                                stroke.copy(authorName = displayAuthor)
+                            }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                            if (pageStrokes.isNotEmpty()) {
+                                emit(
+                                    WallStrokeDeltaBatch(
+                                        addedOrModified = pageStrokes,
+                                        removedIds = emptySet(),
+                                        isBootstrap = false
+                                    )
+                                )
+                            }
+                            if (pageSnap.documents.size < limitCount.toInt()) break
+                            cursor = pageSnap.documents.lastOrNull()
+                        }
+                    }
+                }
             }
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
@@ -202,8 +246,9 @@ class WallRepository(
     }
 
     /**
-     * One-shot delta fetch when `sinceMs > 0` (1 read when idle), or one-time bootstrap fetch
-     * (up to 1,200 strokes) when neither local cache nor CDN `wall-seed.json` is available yet.
+     * One-shot delta fetch when `sinceMs > 0` (1 read when idle, paginated if >250 strokes arrived),
+     * or one-time bootstrap fetch (up to 1,200 strokes) when neither local cache nor CDN `wall-seed.json`
+     * is available yet.
      */
     suspend fun fetchPublicWallStrokesDeltaOnce(
         sinceMs: Long = 0L,
@@ -213,37 +258,70 @@ class WallRepository(
         val path = "wall_strokes"
         return try {
             val isBootstrap = sinceMs <= 0L
-            val query = if (isBootstrap) {
-                db.collection("wall_strokes")
+            val rawGoogleName = if (forUserId != null) auth.currentUser?.displayName else null
+            if (isBootstrap) {
+                val snapshot = db.collection("wall_strokes")
                     .whereEqualTo("visibility", "public")
                     .orderBy("createdAt", Query.Direction.DESCENDING)
                     .limit(WALL_GLOBAL_BOOTSTRAP_LIMIT)
-            } else {
-                val cutoff = Timestamp(Date((sinceMs - 5_000L).coerceAtLeast(0L)))
-                db.collection("wall_strokes")
+                    .get()
+                    .await()
+                val list = snapshot.toObjects(
+                    WallStroke::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).map { stroke ->
+                    val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
+                        maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
+                    } else {
+                        sanitizeArtistName(stroke.authorName)
+                    }
+                    stroke.copy(authorName = displayAuthor)
+                }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                return Result.success(
+                    WallStrokeDeltaBatch(
+                        addedOrModified = list,
+                        removedIds = emptySet(),
+                        isBootstrap = true
+                    )
+                )
+            }
+
+            val cutoff = Timestamp(Date((sinceMs - 5_000L).coerceAtLeast(0L)))
+            val byId = LinkedHashMap<String, WallStroke>()
+            var cursor: DocumentSnapshot? = null
+            val maxPages = 12 // Up to 3,000 catch-up strokes max
+            for (page in 0 until maxPages) {
+                var q: Query = db.collection("wall_strokes")
                     .whereEqualTo("visibility", "public")
                     .whereGreaterThan("createdAt", cutoff)
                     .orderBy("createdAt", Query.Direction.DESCENDING)
-                    .limit(limitCount)
-            }
-            val snapshot = query.get().await()
-            val rawGoogleName = if (forUserId != null) auth.currentUser?.displayName else null
-            val list = snapshot.toObjects(
-                WallStroke::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ).map { stroke ->
-                val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
-                    maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
-                } else {
-                    sanitizeArtistName(stroke.authorName)
+                if (cursor != null) {
+                    q = q.startAfter(cursor)
                 }
-                stroke.copy(authorName = displayAuthor)
-            }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                val snapshot = q.limit(limitCount).get().await()
+                val mapped = snapshot.toObjects(
+                    WallStroke::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).map { stroke ->
+                    val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
+                        maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
+                    } else {
+                        sanitizeArtistName(stroke.authorName)
+                    }
+                    stroke.copy(authorName = displayAuthor)
+                }
+                for (s in mapped) {
+                    if (s.id.isNotBlank()) byId[s.id] = s
+                }
+                if (snapshot.documents.size < limitCount.toInt()) break
+                cursor = snapshot.documents.lastOrNull()
+            }
+            val list = byId.values.sortedBy { it.createdAt ?: Timestamp(0, 0) }
             Result.success(
                 WallStrokeDeltaBatch(
                     addedOrModified = list,
                     removedIds = emptySet(),
-                    isBootstrap = isBootstrap
+                    isBootstrap = false
                 )
             )
         } catch (e: CancellationException) {

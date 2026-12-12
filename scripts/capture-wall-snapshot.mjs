@@ -250,6 +250,12 @@ function writeWallSeedJson(strokes, generatedAtIso) {
       maxY: roundCoord1(s.maxY),
       createdAtMs: safeMs
     };
+    if (Array.isArray(s.pointsP) && s.pointsP.length === s.pointsX.length) {
+      item.pointsP = s.pointsP.map((p) => {
+        const n = Number(p);
+        return Number.isFinite(n) ? Math.round(Math.max(0.05, Math.min(1, n)) * 1000) / 1000 : 0.5;
+      });
+    }
     if (s.stencil && typeof s.stencil === "object") {
       item.stencil = s.stencil;
     }
