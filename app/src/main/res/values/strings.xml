@@ -226,6 +226,7 @@
     <!-- Master Pigments, Opacity & Blending -->
     <string name="brushes_section_label">BRUSHES &amp; MEDIUMS</string>
     <string name="pigments_starter_label">STUDIO PIGMENTS</string>
+    <string name="pigments_custom_name">Custom</string>
     <string name="pigments_master_label">MASTER PIGMENTS</string>
     <string name="pigments_master_locked_hint">Unlock all 6 tools</string>
     <string name="pigments_master_unlocked_badge">UNLOCKED</string>

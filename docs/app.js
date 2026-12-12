@@ -271,10 +271,12 @@ function currentMarksSpaceKey() {
   return state.activeSpace === "private" && state.activeStudioId ? `studio:${state.activeStudioId}` : "public";
 }
 
+const MAX_RECENT_MARKS = 5;
+
 function activeRecentMarks() {
   const all = loadAllRecentMarks();
   const list = all[currentMarksSpaceKey()];
-  return Array.isArray(list) ? list : [];
+  return Array.isArray(list) ? list.slice(0, MAX_RECENT_MARKS) : [];
 }
 
 function recordRecentMark(cx, cy, zoom, toolId) {
@@ -311,7 +313,7 @@ function recordRecentMark(cx, cy, zoom, toolId) {
         updatedAtMs: now
       });
     }
-    all[key] = list.slice(0, 10);
+    all[key] = list.slice(0, MAX_RECENT_MARKS);
     localStorage.setItem(RECENT_MARKS_KEY, JSON.stringify(all));
   } catch {
     // Ignore storage quota errors
@@ -1673,6 +1675,7 @@ const elStencilSection = document.getElementById("stencil-section");
 const elStencilRow = document.getElementById("stencil-row");
 const elStencilBar = document.getElementById("stencil-bar");
 const elSwatchRow = document.getElementById("swatch-row");
+const elActivePigmentName = document.getElementById("active-pigment-name");
 const elMasterSwatchRow = document.getElementById("master-swatch-row");
 const elMasterPigmentMeta = document.getElementById("master-pigment-meta");
 const elTipSlider = document.getElementById("tip-slider");
@@ -1749,6 +1752,16 @@ function isLightPigmentArgb(argb) {
   const b = n & 255;
   const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   return lum > 0.72;
+}
+
+function swatchCheckSvg(argb) {
+  const n = Number(argb) >>> 0;
+  const r = (n >>> 16) & 255;
+  const g = (n >>> 8) & 255;
+  const b = n & 255;
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  const stroke = lum > 0.54 ? "#1D1917" : "#FAF6F0";
+  return `<svg class="swatch-check-svg" viewBox="0 0 24 24" fill="none" stroke="${stroke}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
 }
 
 function toolSwatchSvg(toolId, colorArgb, opacity = 1) {
@@ -5195,10 +5208,19 @@ function renderHUD() {
   }
   updateNibPreview();
 
+  // Active pigment readout in Studio Pigments header
+  if (elActivePigmentName) {
+    const activePigment = ALL_PIGMENTS.find((p) => p.argb === state.selectedColor);
+    const activeLabel = activePigment ? activePigment.name : "Custom";
+    const dotColor = activePigment ? activePigment.hex : argbToRgba(state.selectedColor, 1);
+    elActivePigmentName.innerHTML = `<span class="active-pigment-dot" style="background:${dotColor}" aria-hidden="true"></span><span>${escapeHtml(activeLabel)}</span>`;
+  }
+
   // Studio Pigment swatches
-  elSwatchRow.innerHTML = ATELIER_PIGMENTS.map(
-    (p) => `<button type="button" class="swatch-btn ${p.argb === state.selectedColor ? "selected" : ""}" style="background:${p.hex}" data-color="${p.argb}" title="${p.name}" aria-label="${p.name}" aria-pressed="${p.argb === state.selectedColor ? "true" : "false"}"></button>`
-  ).join("");
+  elSwatchRow.innerHTML = ATELIER_PIGMENTS.map((p) => {
+    const isSel = p.argb === state.selectedColor;
+    return `<button type="button" class="swatch-btn ${isSel ? "selected" : ""}" style="background:${p.hex}" data-color="${p.argb}" title="${p.name}" aria-label="${p.name}" aria-pressed="${isSel ? "true" : "false"}">${isSel ? swatchCheckSvg(p.argb) : ""}</button>`;
+  }).join("");
   elSwatchRow.querySelectorAll(".swatch-btn").forEach((btn) => {
     btn.onclick = () => selectColor(Number(btn.dataset.color));
   });
@@ -5216,9 +5238,10 @@ function renderHUD() {
     elMasterPigmentMeta.classList.toggle("unlocked", masterUnlocked);
   }
   if (elMasterSwatchRow) {
-    elMasterSwatchRow.innerHTML = MASTER_PIGMENTS.map(
-      (p) => `<button type="button" class="swatch-btn ${p.argb === state.selectedColor ? "selected" : ""} ${masterUnlocked ? "" : "locked"}" style="background:${p.hex}" data-color="${p.argb}" title="${masterUnlocked ? p.name : `${p.name} (Locked — unlock all 6 tools)`}" aria-label="${masterUnlocked ? p.name : `${p.name} locked`}" aria-pressed="${p.argb === state.selectedColor ? "true" : "false"}"></button>`
-    ).join("");
+    elMasterSwatchRow.innerHTML = MASTER_PIGMENTS.map((p) => {
+      const isSel = masterUnlocked && p.argb === state.selectedColor;
+      return `<button type="button" class="swatch-btn ${isSel ? "selected" : ""} ${masterUnlocked ? "" : "locked"}" style="background:${p.hex}" data-color="${p.argb}" title="${masterUnlocked ? p.name : `${p.name} (Locked — unlock all 6 tools)`}" aria-label="${masterUnlocked ? p.name : `${p.name} locked`}" aria-pressed="${isSel ? "true" : "false"}">${isSel ? swatchCheckSvg(p.argb) : ""}</button>`;
+    }).join("");
     elMasterSwatchRow.querySelectorAll(".swatch-btn").forEach((btn) => {
       btn.onclick = () => selectColor(Number(btn.dataset.color));
     });

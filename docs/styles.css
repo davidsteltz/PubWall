@@ -903,6 +903,28 @@ html, body {
   border-color: rgba(231, 200, 139, 0.45);
 }
 
+.active-pigment-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(251, 248, 242, 0.92);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: var(--radius-pill);
+  padding: 2px 8px 2px 6px;
+  white-space: nowrap;
+}
+
+.active-pigment-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(250, 246, 240, 0.8);
+  flex-shrink: 0;
+}
+
 .pigment-divider {
   height: 1px;
   background: rgba(255, 255, 255, 0.12);
@@ -914,7 +936,7 @@ html, body {
   align-items: center;
   gap: 10px;
   overflow-x: auto;
-  padding: 2px;
+  padding: 6px 5px;
   scrollbar-width: none;
 }
 
@@ -925,18 +947,27 @@ html, body {
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.3);
+  border: 2px solid rgba(255, 255, 255, 0.28);
   flex-shrink: 0;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: transform 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+  padding: 0;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
 }
 
 .swatch-btn.selected {
-  border: 3px solid var(--ochre);
-  transform: scale(1.08);
+  border: 2.5px solid #24201D;
+  box-shadow: 0 0 0 2.5px #FAF6F0, 0 4px 12px rgba(0, 0, 0, 0.45);
+  transform: scale(1.06);
+}
+
+.swatch-check-svg {
+  width: 17px;
+  height: 17px;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.18));
 }
 
 .swatch-btn.locked {
@@ -1529,6 +1560,10 @@ html, body {
   gap: 14px;
   user-select: text;
   -webkit-user-select: text;
+}
+
+.sheet > * {
+  flex-shrink: 0;
 }
 
 @media (min-width: 720px) {
@@ -3258,6 +3293,7 @@ textarea:focus-visible,
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
 }
 
 .atlas-list-row {
@@ -3666,6 +3702,7 @@ textarea:focus-visible,
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
 }
 
 .atlas-list-row {

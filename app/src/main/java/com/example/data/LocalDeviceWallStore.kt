@@ -425,7 +425,7 @@ class LocalDeviceWallStore(context: Context) {
         private const val DEFAULT_LOCAL_ARTIST_NAME = "Local Artist"
         private const val MAX_STORED_LOCAL_STROKES = 400
         private const val MAX_BOOKMARKS = 30
-        private const val MAX_RECENT_MARKS = 10
+        private const val MAX_RECENT_MARKS = 5
 
         fun sanitizeLocalArtistName(raw: String): String {
             val trimmed = raw.trim().replace(Regex("\\s+"), " ")
@@ -546,7 +546,7 @@ class LocalDeviceWallStore(context: Context) {
                 val updatedAtMs = obj.optLong("updatedAtMs", 0L)
                 out.add(RecentMarkSpot(id, x, y, zoom, chunkId, toolId, strokeCount, updatedAtMs))
             }
-            out
+            out.take(MAX_RECENT_MARKS)
         } catch (_: Exception) {
             emptyList()
         }

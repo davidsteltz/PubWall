@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
@@ -298,12 +299,48 @@ fun PigmentCraftDrawer(
                 HorizontalDivider(color = CharcoalPanelElevated)
             }
 
-            // Row 1: Studio Starter Pigments
-            Text(
-                text = stringResource(R.string.pigments_starter_label),
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = LimestonePaperLight.copy(alpha = 0.72f)
-            )
+            // Row 1: Studio Starter Pigments + Active Pigment Readout
+            val activePigment = remember(selectedColorArgb) {
+                AtelierPalette.allPigments.firstOrNull { it.argb == selectedColorArgb }
+            }
+            val activePigmentColor = activePigment?.color ?: AtelierPalette.colorFromArgb(selectedColorArgb)
+            val activePigmentName = activePigment?.name ?: stringResource(R.string.pigments_custom_name)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.pigments_starter_label),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = LimestonePaperLight.copy(alpha = 0.72f)
+                )
+                Surface(
+                    color = Color.White.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier.testTag("active_pigment_badge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 6.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(activePigmentColor)
+                                .border(1.dp, LimestonePaperLight.copy(alpha = 0.8f), CircleShape)
+                        )
+                        Text(
+                            text = activePigmentName,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = LimestonePaperLight.copy(alpha = 0.94f)
+                        )
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -502,6 +539,10 @@ private fun PigmentSwatchButton(
     locked: Boolean,
     onClick: () -> Unit
 ) {
+    val perceivedLuminance = 0.299f * pigment.color.red + 0.587f * pigment.color.green + 0.114f * pigment.color.blue
+    val checkTint = if (perceivedLuminance > 0.54f) EspressoInk else LimestonePaperLight
+    val showSelected = selected && !locked
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -509,7 +550,7 @@ private fun PigmentSwatchButton(
             .clip(CircleShape)
             .clickable(role = Role.RadioButton, onClick = onClick)
             .semantics {
-                this.selected = selected
+                this.selected = showSelected
                 contentDescription = if (locked) {
                     "${pigment.name}, locked Master Pigment"
                 } else {
@@ -521,23 +562,52 @@ private fun PigmentSwatchButton(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(36.dp)
+                .size(if (showSelected) 43.dp else 36.dp)
                 .clip(CircleShape)
-                .alpha(if (locked) 0.52f else 1f)
-                .background(pigment.color)
-                .border(
-                    width = if (selected) 3.dp else 1.5.dp,
-                    color = if (selected) OchreGold else Color.White.copy(alpha = 0.32f),
-                    shape = CircleShape
+                .then(
+                    if (showSelected) {
+                        Modifier
+                            .background(CharcoalPanel)
+                            .border(width = 2.5.dp, color = LimestonePaperLight, shape = CircleShape)
+                    } else {
+                        Modifier
+                    }
                 )
         ) {
-            if (locked) {
-                Icon(
-                    imageVector = Icons.Filled.Lock,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(14.dp)
-                )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(if (showSelected) 34.dp else 36.dp)
+                    .clip(CircleShape)
+                    .alpha(if (locked) 0.52f else 1f)
+                    .background(pigment.color)
+                    .then(
+                        if (!showSelected) {
+                            Modifier.border(
+                                width = 1.5.dp,
+                                color = Color.White.copy(alpha = 0.28f),
+                                shape = CircleShape
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
+                if (locked) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                } else if (showSelected) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        tint = checkTint,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
             }
         }
     }
