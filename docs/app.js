@@ -7181,12 +7181,39 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
     return Boolean(target.closest("input, textarea, select, canvas, [data-edit-corner], [data-delete-corner], .corner-actions, .corner-label-edit"));
   };
 
+  const applyDragVisuals = (clampedY) => {
+    const p = Math.min(1, clampedY / 320);
+    // Subtle sheet transparency fade paired with deeper frosted blur
+    const sheetOpacity = 1 - p * 0.16;
+    const sheetBgAlpha = 0.96 - p * 0.14;
+    const sheetBlur = 12 + p * 6;
+    // Backdrop scrim & blur gradually ease out as the sheet is pulled down
+    const backdropAlpha = 0.44 - p * 0.30;
+    const backdropBlur = Math.max(0.5, 6 * (1 - p * 0.85));
+
+    sheetEl.style.transform = `translateY(${clampedY}px)`;
+    sheetEl.style.opacity = sheetOpacity.toFixed(3);
+    sheetEl.style.backgroundColor = `rgba(251, 248, 242, ${sheetBgAlpha.toFixed(3)})`;
+    sheetEl.style.backdropFilter = `blur(${sheetBlur.toFixed(1)}px)`;
+    sheetEl.style.webkitBackdropFilter = `blur(${sheetBlur.toFixed(1)}px)`;
+
+    backdropEl.style.backgroundColor = `rgba(35, 29, 25, ${backdropAlpha.toFixed(3)})`;
+    backdropEl.style.backdropFilter = `blur(${backdropBlur.toFixed(2)}px)`;
+    backdropEl.style.webkitBackdropFilter = `blur(${backdropBlur.toFixed(2)}px)`;
+  };
+
   const resetVisuals = () => {
     sheetEl.classList.remove("dragging");
     backdropEl.classList.remove("dragging");
     sheetEl.style.transform = "";
     sheetEl.style.opacity = "";
+    sheetEl.style.backgroundColor = "";
+    sheetEl.style.backdropFilter = "";
+    sheetEl.style.webkitBackdropFilter = "";
     backdropEl.style.opacity = "";
+    backdropEl.style.backgroundColor = "";
+    backdropEl.style.backdropFilter = "";
+    backdropEl.style.webkitBackdropFilter = "";
   };
 
   sheetEl._cleanupSwipeDrag = () => {
@@ -7218,6 +7245,8 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
       sheetEl.style.transform = "translateY(100%)";
       sheetEl.style.opacity = "0";
       backdropEl.style.opacity = "0";
+      backdropEl.style.backdropFilter = "blur(0px)";
+      backdropEl.style.webkitBackdropFilter = "blur(0px)";
       if (dismissTimer) clearTimeout(dismissTimer);
       dismissTimer = setTimeout(() => {
         dismissTimer = null;
@@ -7287,9 +7316,7 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
     }
 
     if (e.cancelable) e.preventDefault();
-    const clampedY = Math.max(0, dy);
-    sheetEl.style.transform = `translateY(${clampedY}px)`;
-    backdropEl.style.opacity = String(Math.max(0.25, 1 - clampedY / 380));
+    applyDragVisuals(Math.max(0, dy));
   }, { passive: false });
 
   sheetEl.addEventListener("touchend", finishDrag, { passive: true });
@@ -7319,9 +7346,7 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
     const onMove = (ev) => {
       if (!tracking) return;
       lastY = ev.clientY;
-      const clampedY = Math.max(0, ev.clientY - startY);
-      sheetEl.style.transform = `translateY(${clampedY}px)`;
-      backdropEl.style.opacity = String(Math.max(0.25, 1 - clampedY / 380));
+      applyDragVisuals(Math.max(0, ev.clientY - startY));
     };
     const cleanup = () => {
       window.removeEventListener("pointermove", onMove);
@@ -7427,7 +7452,7 @@ function closeModal() {
     clearTimeout(modalScrollCooldownTimer);
     modalScrollCooldownTimer = null;
   }
-  modalRoot.querySelectorAll(".modal-sheet").forEach((el) => {
+  modalRoot.querySelectorAll(".sheet").forEach((el) => {
     if (typeof el._cleanupSwipeDrag === "function") el._cleanupSwipeDrag();
   });
   modalRoot.innerHTML = "";
