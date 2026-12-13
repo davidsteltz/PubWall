@@ -2584,7 +2584,7 @@ class WallViewModel(
         }
     }
 
-    private fun showNotice(
+    fun showNotice(
         message: String,
         actionLabel: String? = null,
         actionTarget: Pair<Float, Float>? = null,

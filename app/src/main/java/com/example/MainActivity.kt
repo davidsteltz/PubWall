@@ -170,6 +170,7 @@ fun EtchWallApp(
             onUpdatePerformanceSettings = updatePerformanceSettings,
             deepLinkSpot = deepLinkSpot,
             onConsumeDeepLinkSpot = onConsumeDeepLinkSpot,
+            incomingStudioInviteCode = studioInviteCode,
             onSignedInFromGuest = { inGazer ->
                 startSignedInGazerMode = inGazer
                 currentUser = Firebase.auth.currentUser

@@ -141,6 +141,7 @@ import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
 import com.example.ui.canvas.SelectedAreaInspectorCard
 import com.example.ui.canvas.SelectedWallArea
+import com.example.ui.canvas.SvgStrokeExporter
 import com.example.ui.canvas.ToolTextureSwatch
 import com.example.ui.canvas.WallGridStyle
 import com.example.ui.canvas.WallMinimap
@@ -156,6 +157,7 @@ import com.example.ui.sheets.ConfirmBlockArtistDialog
 import com.example.ui.sheets.ConfirmModDeleteStrokeDialog
 import com.example.ui.sheets.DeleteAccountConfirmDialog
 import com.example.ui.sheets.KeyboardShortcutsSheet
+import com.example.ui.sheets.PostcardStudioSheet
 import com.example.ui.sheets.PrivacyPolicySheet
 import com.example.ui.sheets.PrivateStudiosSheet
 import com.example.ui.sheets.ReportArtworkDialog
@@ -300,15 +302,20 @@ fun WallScreen(
     var showStudioSheet by remember { mutableStateOf(false) }
     var showPrivateStudiosSheet by remember { mutableStateOf(false) }
     var prefillInviteCode by remember { mutableStateOf("") }
-    LaunchedEffect(incomingStudioInviteCode) {
-        val code = incomingStudioInviteCode
-        if (!code.isNullOrBlank()) {
+    LaunchedEffect(incomingStudioInviteCode, uiState.profile.guidelinesAccepted) {
+        val code = incomingStudioInviteCode?.trim()
+        if (!code.isNullOrBlank() && uiState.profile.guidelinesAccepted) {
             prefillInviteCode = code
-            showPrivateStudiosSheet = true
             onConsumeStudioInviteCode()
+            viewModel.joinStudioByInviteCode(code) { joined ->
+                prefillInviteCode = ""
+                showPrivateStudiosSheet = false
+                viewModel.showNotice("Stepped into Private Studio \"${joined.name}\"!")
+            }
         }
     }
     var showAtlasSheet by remember { mutableStateOf(false) }
+    var showPostcardSheet by remember { mutableStateOf(false) }
     var showArchiveSheet by remember { mutableStateOf(false) }
     var showSafetySheet by remember { mutableStateOf(false) }
     var showAdminSheet by remember { mutableStateOf(false) }
@@ -1096,16 +1103,7 @@ fun WallScreen(
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(
-                            onClick = {
-                                PostcardExporter.shareViewportPostcard(
-                                    context = context,
-                                    strokes = strokes,
-                                    camera = viewModel.cameraState.value,
-                                    viewportSizePx = viewportSize,
-                                    surfaceTone = uiState.activeSurfaceTone,
-                                    studioTitle = activeStudioForBanner.name
-                                )
-                            },
+                            onClick = { showPostcardSheet = true },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             modifier = Modifier.testTag("studio_banner_export_png")
                         ) {
@@ -1822,8 +1820,10 @@ fun WallScreen(
                             } else {
                                 emptyList()
                             }
+                            val exportableSingleStrokes = areaForSingle?.strokes?.takeIf { it.isNotEmpty() }
+                                ?: listOfNotNull(inspectedStroke).ifEmpty { target.previewStrokes }
                             val showSafetyActions = !inPrivateStudio && !inspectedIsSelf
-                            if (showSafetyActions || deletableSingleArea.isNotEmpty() || areaForSingle != null) {
+                            if (showSafetyActions || deletableSingleArea.isNotEmpty() || areaForSingle != null || exportableSingleStrokes.isNotEmpty()) {
                                 HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.7f))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1831,6 +1831,40 @@ fun WallScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (exportableSingleStrokes.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = {
+                                                    val secStr = WallSectorMath.parseSector(target.latestChunkId)
+                                                        ?.let { "S(${it.first},${it.second})" }
+                                                        ?: target.latestChunkId
+                                                    val ok = SvgStrokeExporter.shareSelectionSvg(
+                                                        context = context,
+                                                        strokes = exportableSingleStrokes,
+                                                        title = "PubWall — ${target.authorName}",
+                                                        sectorLabel = secStr,
+                                                        slug = "pubwall-${target.authorName}-$secStr"
+                                                    )
+                                                    if (!ok) {
+                                                        viewModel.showNotice("Could not export SVG for this selection")
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier.testTag("inspector_export_svg_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = PubWallIcons.Share,
+                                                    contentDescription = null,
+                                                    tint = EspressoInk,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = stringResource(R.string.selection_export_svg),
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = EspressoInk
+                                                )
+                                            }
+                                        }
                                         if (deletableSingleArea.isNotEmpty()) {
                                             TextButton(
                                                 onClick = {
@@ -1985,6 +2019,22 @@ fun WallScreen(
                                 viewportSize.width.toFloat().coerceAtLeast(400f),
                                 viewportSize.height.toFloat().coerceAtLeast(400f)
                             )
+                        },
+                        onExportSvg = {
+                            val cx = (area.minX + area.maxX) * 0.5f
+                            val cy = (area.minY + area.maxY) * 0.5f
+                            val secStr = "S(${WallSectorMath.sectorCoord(cx)},${WallSectorMath.sectorCoord(cy)})"
+                            val spaceTitle = activeStudioForArea?.name ?: "PubWall Selection"
+                            val ok = SvgStrokeExporter.shareSelectionSvg(
+                                context = context,
+                                strokes = area.strokes,
+                                title = "$spaceTitle ($secStr)",
+                                sectorLabel = secStr,
+                                slug = "pubwall-area-$secStr"
+                            )
+                            if (!ok) {
+                                viewModel.showNotice("Could not export SVG for this selection")
+                            }
                         },
                         onRequestDelete = { list ->
                             val desc = if (canDeleteAllInArea) {
@@ -2445,7 +2495,8 @@ fun WallScreen(
                     scope = scope,
                     onSignOutComplete = onSignedOut
                 )
-            }
+            },
+            credentialManager = credentialManager
         )
     }
 
@@ -2500,14 +2551,8 @@ fun WallScreen(
                 null
             },
             onExportPostcard = {
-                PostcardExporter.shareViewportPostcard(
-                    context = context,
-                    strokes = strokes,
-                    camera = viewModel.cameraState.value,
-                    viewportSizePx = viewportSize,
-                    surfaceTone = uiState.activeSurfaceTone,
-                    studioTitle = uiState.activePrivateStudio?.name
-                )
+                showAtlasSheet = false
+                showPostcardSheet = true
             },
             onOpenArchive = { showArchiveSheet = true },
             onOpenShortcuts = { showShortcutsSheet = true },
@@ -2642,14 +2687,31 @@ fun WallScreen(
             onLeaveStudio = { studio -> viewModel.leaveStudio(studio) },
             onDeleteStudio = { studio -> viewModel.deleteStudio(studio) },
             onExportActivePng = {
-                PostcardExporter.shareViewportPostcard(
+                showPrivateStudiosSheet = false
+                showPostcardSheet = true
+            }
+        )
+    }
+
+    if (showPostcardSheet) {
+        PostcardStudioSheet(
+            strokes = strokes,
+            camera = viewModel.cameraState.value,
+            viewportSizePx = viewportSize,
+            surfaceTone = uiState.activeSurfaceTone,
+            studioTitle = uiState.activePrivateStudio?.name,
+            onDismiss = { showPostcardSheet = false },
+            onExportPostcard = { postcardOpts ->
+                val ok = PostcardExporter.shareViewportPostcard(
                     context = context,
                     strokes = strokes,
                     camera = viewModel.cameraState.value,
                     viewportSizePx = viewportSize,
                     surfaceTone = uiState.activeSurfaceTone,
-                    studioTitle = uiState.activePrivateStudio?.name
+                    studioTitle = uiState.activePrivateStudio?.name,
+                    options = postcardOpts
                 )
+                if (!ok) viewModel.showNotice("Unable to export postcard right now.")
             }
         )
     }

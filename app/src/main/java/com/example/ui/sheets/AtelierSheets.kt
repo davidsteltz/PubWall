@@ -80,10 +80,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.credentials.CredentialManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -91,6 +93,9 @@ import android.net.Uri
 import com.example.BuildConfig
 import com.example.R
 import com.example.auth.isCurrentUserEmailPasswordAccount
+import com.example.auth.isCurrentUserGoogleAccount
+import com.example.auth.linkEmailPasswordToCurrentAccount
+import com.example.auth.linkGoogleToCurrentAccount
 import com.example.auth.resendCurrentUserEmailVerification
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -273,13 +278,25 @@ fun ArtistStudioSheet(
     onOpenPrivacyPolicy: () -> Unit,
     onRequestDeleteAccount: () -> Unit,
     onSignOut: () -> Unit,
-    onOpenShortcuts: (() -> Unit)? = null
+    onOpenShortcuts: (() -> Unit)? = null,
+    credentialManager: CredentialManager? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val studioContext = LocalContext.current
+    val resolvedCredentialManager = remember(credentialManager, studioContext) {
+        credentialManager ?: CredentialManager.create(studioContext)
+    }
     val studioScope = rememberCoroutineScope()
-    val currentAuthUser = Firebase.auth.currentUser
-    val showEmailVerifyCard = remember(currentAuthUser?.uid, currentAuthUser?.isEmailVerified) {
-        isCurrentUserEmailPasswordAccount() &&
+    var authProviderVersion by remember { mutableStateOf(0) }
+    val currentAuthUser = remember(authProviderVersion) { Firebase.auth.currentUser }
+    val hasGoogleLinked = remember(authProviderVersion, currentAuthUser?.uid) {
+        isCurrentUserGoogleAccount()
+    }
+    val hasPasswordLinked = remember(authProviderVersion, currentAuthUser?.uid) {
+        isCurrentUserEmailPasswordAccount()
+    }
+    val showEmailVerifyCard = remember(authProviderVersion, currentAuthUser?.uid, currentAuthUser?.isEmailVerified) {
+        hasPasswordLinked &&
             currentAuthUser != null &&
             !currentAuthUser.isEmailVerified &&
             !currentAuthUser.email.isNullOrBlank()
@@ -287,6 +304,15 @@ fun ArtistStudioSheet(
     var verifyBusy by remember { mutableStateOf(false) }
     var verifyStatusMessage by remember { mutableStateOf<String?>(null) }
     var verifyIsError by remember { mutableStateOf(false) }
+    var linkPwExpanded by remember { mutableStateOf(false) }
+    var linkEmailDraft by remember(currentAuthUser?.email) {
+        mutableStateOf(currentAuthUser?.email.orEmpty())
+    }
+    var linkPwDraft by remember { mutableStateOf("") }
+    var linkPwConfirmDraft by remember { mutableStateOf("") }
+    var linkBusy by remember { mutableStateOf(false) }
+    var linkStatusMessage by remember { mutableStateOf<String?>(null) }
+    var linkIsError by remember { mutableStateOf(false) }
     var handleDraft by remember(uiState.profile.artistName) {
         mutableStateOf(uiState.profile.artistName)
     }
@@ -563,6 +589,274 @@ fun ArtistStudioSheet(
                                 .testTag("save_artist_name_button")
                         ) {
                             Text(stringResource(R.string.studio_save_handle))
+                        }
+                    }
+                }
+            }
+
+            // Sign-In Methods (Account Linking)
+            if (currentAuthUser != null) {
+                item {
+                    val linkedGoogleMsg = stringResource(R.string.studio_link_google_success)
+                    val linkedPwMsg = stringResource(R.string.studio_link_password_success)
+                    val accountEmail = currentAuthUser.email.orEmpty().trim()
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("studio_signin_methods_card"),
+                        color = LimestoneCanvas,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, LimestoneBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.studio_signin_methods_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = EspressoInk
+                                )
+                                if (hasGoogleLinked && hasPasswordLinked) {
+                                    Surface(
+                                        color = SageContainer,
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.studio_signin_both_linked),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = OnSageContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.6f))
+
+                            // Google provider row
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Google",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = EspressoInk
+                                    )
+                                    Text(
+                                        text = if (hasGoogleLinked && accountEmail.isNotBlank()) {
+                                            accountEmail
+                                        } else {
+                                            stringResource(R.string.studio_link_google_sub)
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                if (hasGoogleLinked) {
+                                    Surface(
+                                        color = SageContainer,
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.studio_signin_connected),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = OnSageContainer,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (linkBusy) return@OutlinedButton
+                                            linkBusy = true
+                                            linkStatusMessage = null
+                                            linkIsError = false
+                                            studioScope.launch {
+                                                val res = linkGoogleToCurrentAccount(studioContext, resolvedCredentialManager)
+                                                linkBusy = false
+                                                res.onSuccess {
+                                                    authProviderVersion += 1
+                                                    linkIsError = false
+                                                    linkStatusMessage = linkedGoogleMsg
+                                                }.onFailure { err ->
+                                                    val msg = err.message.orEmpty()
+                                                    if (msg.isNotBlank()) {
+                                                        linkIsError = true
+                                                        linkStatusMessage = msg
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        enabled = !linkBusy,
+                                        modifier = Modifier.testTag("studio_link_google_button"),
+                                        border = BorderStroke(1.dp, LimestoneBorder),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.studio_link_google_cta),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = EspressoInk
+                                        )
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.6f))
+
+                            // PubWall Password provider row
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "PubWall Password",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = EspressoInk
+                                    )
+                                    Text(
+                                        text = if (hasPasswordLinked && accountEmail.isNotBlank()) {
+                                            accountEmail
+                                        } else {
+                                            stringResource(R.string.studio_link_password_sub)
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                if (hasPasswordLinked) {
+                                    Surface(
+                                        color = SageContainer,
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.studio_signin_connected),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = OnSageContainer,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = {
+                                            linkPwExpanded = !linkPwExpanded
+                                            linkStatusMessage = null
+                                            linkIsError = false
+                                        },
+                                        enabled = !linkBusy,
+                                        modifier = Modifier.testTag("studio_link_password_toggle_button"),
+                                        border = BorderStroke(1.dp, LimestoneBorder),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = if (linkPwExpanded) "Cancel" else stringResource(R.string.studio_link_password_cta),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = EspressoInk
+                                        )
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = !hasPasswordLinked && linkPwExpanded) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = linkEmailDraft,
+                                        onValueChange = { if (accountEmail.isBlank()) linkEmailDraft = it },
+                                        readOnly = accountEmail.isNotBlank(),
+                                        label = { Text(stringResource(R.string.auth_email_label)) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = linkPwDraft,
+                                        onValueChange = { linkPwDraft = it },
+                                        label = { Text("Create password (6+ chars)") },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = linkPwConfirmDraft,
+                                        onValueChange = { linkPwConfirmDraft = it },
+                                        label = { Text("Confirm password") },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Button(
+                                        onClick = {
+                                            if (linkBusy) return@Button
+                                            if (linkPwDraft.length < 6) {
+                                                linkIsError = true
+                                                linkStatusMessage = "Please choose a password with at least 6 characters."
+                                                return@Button
+                                            }
+                                            if (linkPwDraft != linkPwConfirmDraft) {
+                                                linkIsError = true
+                                                linkStatusMessage = "Passwords don't match yet — please double-check both fields."
+                                                return@Button
+                                            }
+                                            linkBusy = true
+                                            linkStatusMessage = null
+                                            linkIsError = false
+                                            studioScope.launch {
+                                                val res = linkEmailPasswordToCurrentAccount(linkEmailDraft, linkPwDraft)
+                                                linkBusy = false
+                                                res.onSuccess {
+                                                    linkPwDraft = ""
+                                                    linkPwConfirmDraft = ""
+                                                    linkPwExpanded = false
+                                                    authProviderVersion += 1
+                                                    linkIsError = false
+                                                    linkStatusMessage = linkedPwMsg
+                                                }.onFailure { err ->
+                                                    linkIsError = true
+                                                    linkStatusMessage = err.message ?: "Unable to add password right now."
+                                                }
+                                            }
+                                        },
+                                        enabled = !linkBusy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = EspressoInk),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("studio_link_password_submit_button")
+                                    ) {
+                                        Text(stringResource(R.string.studio_link_password_save))
+                                    }
+                                }
+                            }
+
+                            if (!linkStatusMessage.isNullOrBlank()) {
+                                Text(
+                                    text = linkStatusMessage.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (linkIsError) MaterialTheme.colorScheme.error else SageSync
+                                )
+                            }
                         }
                     }
                 }

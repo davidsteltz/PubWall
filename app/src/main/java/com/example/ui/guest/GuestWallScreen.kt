@@ -143,6 +143,7 @@ import com.example.ui.canvas.PresenceNib
 import com.example.ui.canvas.PresenceNibBatcher
 import com.example.ui.canvas.PigmentCraftDrawer
 import com.example.ui.canvas.PostcardExporter
+import com.example.ui.canvas.SvgStrokeExporter
 import com.example.ui.canvas.SelectedAreaInspectorCard
 import com.example.ui.canvas.SelectedWallArea
 import com.example.ui.canvas.ToolTextureSwatch
@@ -158,6 +159,7 @@ import com.example.ui.sheets.ClearLocalDataConfirmDialog
 import com.example.ui.sheets.CommunityGuidelinesDialog
 import com.example.ui.sheets.KeyboardShortcutsSheet
 import com.example.ui.sheets.LocalArtistStudioSheet
+import com.example.ui.sheets.PostcardStudioSheet
 import com.example.ui.sheets.PrivacyPolicySheet
 import com.example.ui.sheets.WallArchiveSheet
 import com.example.ui.sheets.WallAtlasSheet
@@ -212,6 +214,7 @@ fun GuestWallScreen(
     onUpdatePerformanceSettings: (PerformanceSettings) -> Unit = {},
     deepLinkSpot: DeepLinkSpot? = null,
     onConsumeDeepLinkSpot: (DeepLinkSpot) -> Unit = {},
+    incomingStudioInviteCode: String? = null,
     onSignedInFromGuest: (startInGazerMode: Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -371,6 +374,7 @@ fun GuestWallScreen(
     }
     var showLocalNudgeDialog by remember { mutableStateOf(false) }
     var showSignInSheet by remember { mutableStateOf(false) }
+    var showPostcardSheet by remember { mutableStateOf(false) }
     var signInSheetReason by remember { mutableStateOf(SignInContextReason.DEFAULT) }
 
     val isGazer = guestMode == GuestWallMode.WALL_GAZER
@@ -746,6 +750,15 @@ fun GuestWallScreen(
         notice = null
         signInSheetReason = reason
         showSignInSheet = true
+    }
+
+    var promptedInviteCode by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(incomingStudioInviteCode) {
+        val code = incomingStudioInviteCode?.trim()
+        if (!code.isNullOrBlank() && promptedInviteCode != code) {
+            promptedInviteCode = code
+            openSignInSheet(SignInContextReason.PRIVATE_STUDIO_INVITE)
+        }
     }
 
     fun persistCurrentMediumSettings(
@@ -2085,6 +2098,21 @@ fun GuestWallScreen(
                                 viewportSize.height.toFloat().coerceAtLeast(400f)
                             )
                         },
+                        onExportSvg = {
+                            val cx = (area.minX + area.maxX) * 0.5f
+                            val cy = (area.minY + area.maxY) * 0.5f
+                            val secStr = "S(${WallSectorMath.sectorCoord(cx)},${WallSectorMath.sectorCoord(cy)})"
+                            val ok = SvgStrokeExporter.shareSelectionSvg(
+                                context = context,
+                                strokes = area.strokes,
+                                title = "PubWall Selection ($secStr)",
+                                sectorLabel = secStr,
+                                slug = "pubwall-area-$secStr"
+                            )
+                            if (!ok) {
+                                notice = "Could not export SVG for this selection"
+                            }
+                        },
                         onRequestDelete = { list ->
                             pendingDeleteArea = list to "your ${list.size} local stroke${if (list.size == 1) "" else "s"} in this area"
                         }
@@ -2225,6 +2253,44 @@ fun GuestWallScreen(
                                             maxLines = 1
                                         )
                                     }
+                                }
+                            }
+                            HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.7f))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Start,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val exportStrokes = selectedArea?.strokes?.takeIf { it.isNotEmpty() } ?: listOf(stroke)
+                                TextButton(
+                                    onClick = {
+                                        val authorLabel = if (isSelf) profile.artistName else WallRepository.sanitizeArtistName(stroke.authorName)
+                                        val ok = SvgStrokeExporter.shareSelectionSvg(
+                                            context = context,
+                                            strokes = exportStrokes,
+                                            title = "PubWall — $authorLabel",
+                                            sectorLabel = sectorText,
+                                            slug = "pubwall-$authorLabel-$sectorText"
+                                        )
+                                        if (!ok) {
+                                            notice = "Could not export SVG for this selection"
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("guest_inspector_export_svg_button")
+                                ) {
+                                    Icon(
+                                        imageVector = PubWallIcons.Share,
+                                        contentDescription = null,
+                                        tint = EspressoInk,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.selection_export_svg),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = EspressoInk
+                                    )
                                 }
                             }
                         }
@@ -2846,16 +2912,30 @@ fun GuestWallScreen(
                 notice = "Spot link copied! Share to jump right here."
             },
             onExportPostcard = {
+                showAtlasSheet = false
+                showPostcardSheet = true
+            },
+            onOpenArchive = { showArchiveSheet = true },
+            onOpenShortcuts = { showShortcutsSheet = true }
+        )
+    }
+
+    if (showPostcardSheet) {
+        PostcardStudioSheet(
+            strokes = displayedWallStrokes,
+            camera = cameraState.value,
+            viewportSizePx = viewportSize,
+            onDismiss = { showPostcardSheet = false },
+            onExportPostcard = { postcardOpts ->
                 val ok = PostcardExporter.shareViewportPostcard(
                     context = context,
                     strokes = displayedWallStrokes,
                     camera = cameraState.value,
-                    viewportSizePx = viewportSize
+                    viewportSizePx = viewportSize,
+                    options = postcardOpts
                 )
                 if (!ok) notice = "Unable to export postcard right now."
-            },
-            onOpenArchive = { showArchiveSheet = true },
-            onOpenShortcuts = { showShortcutsSheet = true }
+            }
         )
     }
 
@@ -2934,6 +3014,7 @@ fun GuestWallScreen(
             reason = signInSheetReason,
             unsyncedLocalCount = localState.unpublishedStrokes.size,
             initialArtistName = profile.artistName,
+            inviteCode = incomingStudioInviteCode,
             onDismiss = { showSignInSheet = false },
             onAuthSuccess = { welcomeNotice ->
                 showSignInSheet = false

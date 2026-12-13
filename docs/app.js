@@ -1,4 +1,5 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=47";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=48";
+import { exportStrokesAsSvg } from "./svg-export.js?v=1";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=26";
 import { StudioSoundEngine } from "./studio-audio.js?v=43";
 import { PresenceNibOverlay } from "./presence.js?v=2";
@@ -497,6 +498,7 @@ const state = {
   studioJoinCode: urlStudioInvite,
   studioBusy: false,
   pendingStudioInviteCode: urlStudioInvite,
+  pendingStudioInvitePrompted: false,
   admires: [],
   admireCountByStroke: new Map(),
   admiredStrokeIds: new Set(),
@@ -603,6 +605,15 @@ const state = {
   authInfo: "",
   deleteReauthPassword: "",
   deleteError: "",
+  studioLinkPwOpen: false,
+  studioLinkBusy: false,
+  studioLinkError: "",
+  studioLinkSuccess: "",
+  postcardFrame: "archival", // "archival" | "gallery_dark" | "studio_polaroid" | "borderless"
+  postcardShowBrand: true,
+  postcardShowCoords: true,
+  postcardShowDate: true,
+  postcardShowArtists: false,
   deleteBusy: false,
   adminReports: [],
   adminArtists: [],
@@ -6037,8 +6048,12 @@ function renderHUD() {
       ? area.strokes.filter(canDeleteStrokeInSpace)
       : (hitStroke && canDeleteStrokeInSpace(hitStroke) ? [hitStroke] : []);
 
+    const exportableStrokes = area && area.strokes.length > 0
+      ? area.strokes
+      : (hitStroke ? [hitStroke] : (Array.isArray(t.previewStrokes) ? t.previewStrokes : []));
     const showAdmireAction = !inPrivate && !state.inspectedIsSelf;
     const showSafetyActions = !inPrivate && !state.inspectedIsSelf && Boolean(state.user);
+    const showFooterRow = showSafetyActions || deletableStrokes.length > 0 || exportableStrokes.length > 0;
     elInspector.classList.remove("hidden");
     elInspector.innerHTML = `
       <div class="inspector-head">
@@ -6067,9 +6082,10 @@ function renderHUD() {
           ` : ""}
         </div>
       ` : ""}
-      ${(showSafetyActions || deletableStrokes.length > 0) ? `
+      ${showFooterRow ? `
         <div class="inspector-footer-row">
-          <div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            ${exportableStrokes.length > 0 ? `<button type="button" class="quiet-action-link" id="btn-inspector-export-svg" title="Download selected strokes as clean vector SVG">Export SVG</button>` : ""}
             ${deletableStrokes.length > 0 ? `<button type="button" class="quiet-action-link danger" id="btn-inspector-mod-delete">${deletableStrokes.length > 1 ? `Delete ${deletableStrokes.length} Strokes` : "Delete Stroke"}</button>` : ""}
           </div>
           ${showSafetyActions ? `
@@ -6106,6 +6122,21 @@ function renderHUD() {
     if (zoomAreaBtn && area) {
       zoomAreaBtn.onclick = () => {
         zoomToWorldRect(area.minX, area.minY, area.maxX, area.maxY);
+      };
+    }
+    const exportSingleSvgBtn = document.getElementById("btn-inspector-export-svg");
+    if (exportSingleSvgBtn && exportableStrokes.length > 0) {
+      exportSingleSvgBtn.onclick = async () => {
+        const res = await exportStrokesAsSvg(exportableStrokes, {
+          title: `PubWall — ${t.authorName}`,
+          sectorLabel: secLabel,
+          slug: `pubwall-${t.authorName}-${secLabel}`
+        });
+        if (res.ok) {
+          showNotice(`Exported ${res.strokeCount} stroke${res.strokeCount === 1 ? "" : "s"} as SVG`);
+        } else {
+          showNotice("Could not export SVG for this selection");
+        }
       };
     }
     const modDeleteBtn = document.getElementById("btn-inspector-mod-delete");
@@ -6171,6 +6202,7 @@ function renderHUD() {
       </div>
       <div class="inspector-actions">
         <button class="btn" id="btn-inspector-zoom-area" style="flex:1;">Zoom to Area</button>
+        <button class="btn" id="btn-inspector-export-svg" style="flex:1;" title="Export selected strokes as clean vector SVG">Export SVG</button>
         ${deletableStrokes.length > 0 ? `<button class="btn terracotta" id="btn-inspector-delete-area" style="flex:1;">${escapeHtml(deleteBtnLabel)}</button>` : ""}
       </div>
     `;
@@ -6182,6 +6214,22 @@ function renderHUD() {
     document.getElementById("btn-inspector-zoom-area").onclick = () => {
       zoomToWorldRect(area.minX, area.minY, area.maxX, area.maxY);
     };
+    const exportAreaSvgBtn = document.getElementById("btn-inspector-export-svg");
+    if (exportAreaSvgBtn) {
+      exportAreaSvgBtn.onclick = async () => {
+        const spaceTitle = inPrivate && activeStudio?.name ? activeStudio.name : "PubWall Selection";
+        const res = await exportStrokesAsSvg(area.strokes, {
+          title: `${spaceTitle} (${secLabel})`,
+          sectorLabel: secLabel,
+          slug: `pubwall-area-${secLabel}`
+        });
+        if (res.ok) {
+          showNotice(`Exported ${res.strokeCount} stroke${res.strokeCount === 1 ? "" : "s"} as SVG`);
+        } else {
+          showNotice("Could not export SVG for this selection");
+        }
+      };
+    }
     const delAreaBtn = document.getElementById("btn-inspector-delete-area");
     if (delAreaBtn && deletableStrokes.length > 0) {
       delAreaBtn.onclick = () => {
@@ -7320,7 +7368,253 @@ function exportCurrentWall4K() {
   }, 40);
 }
 
-function exportViewportPostcard() {
+function getPostcardOptions() {
+  return {
+    frame: ["archival", "gallery_dark", "studio_polaroid", "borderless"].includes(state.postcardFrame)
+      ? state.postcardFrame
+      : "archival",
+    showBrand: Boolean(state.postcardShowBrand),
+    showCoords: Boolean(state.postcardShowCoords),
+    showDate: Boolean(state.postcardShowDate),
+    showArtists: Boolean(state.postcardShowArtists)
+  };
+}
+
+function renderPostcardToCanvas(targetCanvas, opts = getPostcardOptions()) {
+  const cardW = targetCanvas.width || 1600;
+  const cardH = targetCanvas.height || 1200;
+  const unit = cardW / 1600;
+  const octx = targetCanvas.getContext("2d");
+  if (!octx) return false;
+
+  const frame = opts.frame || "archival";
+  const hasAnyMeta = Boolean(opts.showBrand || opts.showCoords || opts.showDate || opts.showArtists);
+
+  let outerPad = 54 * unit;
+  let bevelPad = 14 * unit;
+  let footerH = hasAnyMeta ? 132 * unit : outerPad + bevelPad;
+  if (frame === "studio_polaroid") {
+    outerPad = 36 * unit;
+    bevelPad = 0;
+    footerH = hasAnyMeta ? 156 * unit : 36 * unit;
+  } else if (frame === "borderless") {
+    outerPad = 0;
+    bevelPad = 0;
+    footerH = 0;
+  }
+  const pad = outerPad + bevelPad;
+  const artW = cardW - pad * 2;
+  const artH = cardH - pad - footerH;
+
+  // Frame surround & archival matting
+  if (frame === "archival") {
+    const matGrad = octx.createLinearGradient(0, 0, cardW, cardH);
+    matGrad.addColorStop(0, "#FAF6EE");
+    matGrad.addColorStop(1, "#F2EAE0");
+    octx.fillStyle = matGrad;
+    octx.fillRect(0, 0, cardW, cardH);
+
+    octx.strokeStyle = "rgba(110, 96, 82, 0.22)";
+    octx.lineWidth = 2 * unit;
+    octx.strokeRect(20 * unit, 20 * unit, cardW - 40 * unit, cardH - 40 * unit);
+
+    octx.fillStyle = "#EFE7DA";
+    octx.fillRect(outerPad, outerPad, cardW - outerPad * 2, artH + bevelPad * 2);
+    octx.strokeStyle = "rgba(255, 253, 248, 0.85)";
+    octx.lineWidth = 2 * unit;
+    octx.strokeRect(outerPad + unit, outerPad + unit, cardW - outerPad * 2 - 2 * unit, artH + bevelPad * 2 - 2 * unit);
+  } else if (frame === "gallery_dark") {
+    const darkGrad = octx.createLinearGradient(0, 0, cardW, cardH);
+    darkGrad.addColorStop(0, "#241E1A");
+    darkGrad.addColorStop(1, "#171310");
+    octx.fillStyle = darkGrad;
+    octx.fillRect(0, 0, cardW, cardH);
+
+    octx.strokeStyle = "rgba(201, 142, 52, 0.34)";
+    octx.lineWidth = 2 * unit;
+    octx.strokeRect(20 * unit, 20 * unit, cardW - 40 * unit, cardH - 40 * unit);
+
+    octx.fillStyle = "#2E2620";
+    octx.fillRect(outerPad, outerPad, cardW - outerPad * 2, artH + bevelPad * 2);
+    octx.strokeStyle = "rgba(251, 248, 242, 0.14)";
+    octx.lineWidth = 1.6 * unit;
+    octx.strokeRect(outerPad + unit, outerPad + unit, cardW - outerPad * 2 - 2 * unit, artH + bevelPad * 2 - 2 * unit);
+  } else if (frame === "studio_polaroid") {
+    octx.fillStyle = "#FFFFFF";
+    octx.fillRect(0, 0, cardW, cardH);
+    octx.strokeStyle = "rgba(35, 29, 25, 0.08)";
+    octx.lineWidth = 2 * unit;
+    octx.strokeRect(1 * unit, 1 * unit, cardW - 2 * unit, cardH - 2 * unit);
+  }
+
+  // Compute viewport crop camera
+  const worldSpanW = Math.max(100, viewW / state.camera.zoom);
+  const worldSpanH = Math.max(100, viewH / state.camera.zoom);
+  const postZoom = Math.max(artW / worldSpanW, artH / worldSpanH);
+  const postCamera = {
+    centerX: state.camera.centerX,
+    centerY: state.camera.centerY,
+    zoom: postZoom
+  };
+
+  // Count visible artists & strokes in frame for optional artist metadata
+  const halfWorldW = (artW * 0.5) / postZoom;
+  const halfWorldH = (artH * 0.5) / postZoom;
+  const minWX = postCamera.centerX - halfWorldW;
+  const maxWX = postCamera.centerX + halfWorldW;
+  const minWY = postCamera.centerY - halfWorldH;
+  const maxWY = postCamera.centerY + halfWorldH;
+  const visibleArtistNames = new Set();
+  let visibleStrokeCount = 0;
+
+  octx.save();
+  octx.beginPath();
+  octx.rect(pad, pad, artW, artH);
+  octx.clip();
+  octx.translate(pad, pad);
+
+  const activeStudio = activePrivateStudio();
+  drawInfiniteWallSurface(octx, artW, artH, postCamera, true, "none", false, activeSurfaceTone());
+  const strokesList = activeStrokes();
+  for (const s of strokesList) {
+    drawStrokeTactile(octx, s, artW, artH, postCamera, 1.8 * unit);
+    if (opts.showArtists) {
+      const bMinX = Number.isFinite(s.minX) ? s.minX : -Infinity;
+      const bMaxX = Number.isFinite(s.maxX) ? s.maxX : Infinity;
+      const bMinY = Number.isFinite(s.minY) ? s.minY : -Infinity;
+      const bMaxY = Number.isFinite(s.maxY) ? s.maxY : Infinity;
+      if (bMaxX >= minWX && bMinX <= maxWX && bMaxY >= minWY && bMinY <= maxWY) {
+        visibleStrokeCount += 1;
+        const name = String(s.authorName || "").trim();
+        if (name) visibleArtistNames.add(name);
+      }
+    }
+  }
+  octx.restore();
+
+  // Inner frame crisp rules
+  if (frame === "archival") {
+    octx.strokeStyle = "rgba(35, 29, 25, 0.24)";
+    octx.lineWidth = 2.5 * unit;
+    octx.strokeRect(pad - unit, pad - unit, artW + 2 * unit, artH + 2 * unit);
+    octx.strokeStyle = "rgba(201, 142, 52, 0.34)";
+    octx.lineWidth = 1.5 * unit;
+    octx.strokeRect(outerPad - 4 * unit, outerPad - 4 * unit, cardW - outerPad * 2 + 8 * unit, artH + bevelPad * 2 + 8 * unit);
+  } else if (frame === "gallery_dark") {
+    octx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+    octx.lineWidth = 2.5 * unit;
+    octx.strokeRect(pad - unit, pad - unit, artW + 2 * unit, artH + 2 * unit);
+    octx.strokeStyle = "rgba(201, 142, 52, 0.52)";
+    octx.lineWidth = 1.6 * unit;
+    octx.strokeRect(outerPad - 4 * unit, outerPad - 4 * unit, cardW - outerPad * 2 + 8 * unit, artH + bevelPad * 2 + 8 * unit);
+  } else if (frame === "studio_polaroid") {
+    octx.strokeStyle = "rgba(35, 29, 25, 0.14)";
+    octx.lineWidth = 1.6 * unit;
+    octx.strokeRect(pad, pad, artW, artH);
+  }
+
+  // Metadata placard / caption overlay
+  if (hasAnyMeta) {
+    const sx = sectorCoord(state.camera.centerX);
+    const sy = sectorCoord(state.camera.centerY);
+    const dateLabel = new Date().toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+    const placardTitle = activeStudio ? activeStudio.name : "PubWall";
+    const placardSub = activeStudio ? "PRIVATE STUDIO  ·  PUBWALL.ART" : "INFINITE SHARED WALL  ·  PUBWALL.ART";
+    const coordsLabel = `Sector (${sx}, ${sy})  ·  X ${Math.round(state.camera.centerX)}, Y ${Math.round(state.camera.centerY)}`;
+    const artistList = Array.from(visibleArtistNames);
+    const artistSummary = !opts.showArtists
+      ? ""
+      : artistList.length === 1
+        ? `By ${artistList[0]}  ·  ${visibleStrokeCount} stroke${visibleStrokeCount === 1 ? "" : "s"}`
+        : artistList.length > 1
+          ? `${artistList.length} artists  ·  ${visibleStrokeCount} stroke${visibleStrokeCount === 1 ? "" : "s"}`
+          : `${visibleStrokeCount} stroke${visibleStrokeCount === 1 ? "" : "s"} in view`;
+
+    const rightLines = [];
+    if (opts.showCoords) rightLines.push(coordsLabel);
+    const secondaryParts = [];
+    if (opts.showDate) secondaryParts.push(dateLabel);
+    if (artistSummary) secondaryParts.push(artistSummary);
+    if (secondaryParts.length) rightLines.push(secondaryParts.join("  ·  "));
+
+    if (frame === "borderless") {
+      // Translucent floating museum caption pill at bottom-left / bottom-right
+      const pillParts = [];
+      if (opts.showBrand) pillParts.push(activeStudio ? `${placardTitle} · PubWall` : "PubWall.art");
+      if (opts.showCoords) pillParts.push(`S(${sx}, ${sy})`);
+      if (opts.showDate) pillParts.push(dateLabel);
+      if (artistSummary) pillParts.push(artistSummary);
+      const pillText = pillParts.join("  ·  ");
+      if (pillText) {
+        octx.font = `600 ${Math.round(20 * unit)}px system-ui, -apple-system, sans-serif`;
+        const textW = octx.measureText(pillText).width;
+        const pillPadX = 22 * unit;
+        const pillH = 48 * unit;
+        const pillW = Math.min(cardW - 64 * unit, textW + pillPadX * 2);
+        const pillX = 32 * unit;
+        const pillY = cardH - 32 * unit - pillH;
+        octx.save();
+        octx.fillStyle = "rgba(35, 29, 25, 0.78)";
+        octx.beginPath();
+        octx.roundRect(pillX, pillY, pillW, pillH, 24 * unit);
+        octx.fill();
+        octx.strokeStyle = "rgba(251, 248, 242, 0.24)";
+        octx.lineWidth = 1.5 * unit;
+        octx.stroke();
+        octx.fillStyle = "#FBF8F2";
+        octx.fillText(pillText, pillX + pillPadX, pillY + 31 * unit, pillW - pillPadX * 2);
+        octx.restore();
+      }
+    } else {
+      const isDark = frame === "gallery_dark";
+      const titleColor = isDark ? "#FBF8F2" : "#231D19";
+      const subColor = isDark ? "rgba(251, 248, 242, 0.62)" : "#8C7F72";
+      const metaMainColor = isDark ? "#EDE5D8" : "#4A4038";
+      const metaSubColor = isDark ? "rgba(237, 229, 216, 0.68)" : "#8C7F72";
+      const placardTop = pad + artH + bevelPad + (frame === "studio_polaroid" ? 30 * unit : 22 * unit);
+      const baselineY = placardTop + 42 * unit;
+      const sideX = frame === "studio_polaroid" ? pad : outerPad;
+
+      if (opts.showBrand) {
+        if (frame !== "studio_polaroid") {
+          octx.fillStyle = "#C98E34";
+          octx.fillRect(sideX, placardTop + 14 * unit, 5 * unit, 36 * unit);
+        }
+        const textOffset = frame === "studio_polaroid" ? 0 : 20 * unit;
+        octx.fillStyle = titleColor;
+        octx.font = `700 ${Math.round(33 * unit)}px Georgia, serif`;
+        octx.fillText(placardTitle, sideX + textOffset, baselineY - 4 * unit);
+        octx.fillStyle = subColor;
+        octx.font = `700 ${Math.round(15 * unit)}px system-ui, -apple-system, sans-serif`;
+        octx.fillText(placardSub, sideX + textOffset, baselineY + 19 * unit);
+      }
+
+      if (rightLines.length > 0) {
+        const alignLeft = !opts.showBrand;
+        octx.fillStyle = metaMainColor;
+        octx.font = `600 ${Math.round(21 * unit)}px system-ui, -apple-system, sans-serif`;
+        const topStr = rightLines[0];
+        const topX = alignLeft ? sideX : cardW - sideX - octx.measureText(topStr).width;
+        octx.fillText(topStr, topX, rightLines.length > 1 ? baselineY - 6 * unit : baselineY + 6 * unit);
+
+        if (rightLines[1]) {
+          octx.fillStyle = metaSubColor;
+          octx.font = `500 ${Math.round(16 * unit)}px system-ui, -apple-system, sans-serif`;
+          const botStr = rightLines[1];
+          const botX = alignLeft ? sideX : cardW - sideX - octx.measureText(botStr).width;
+          octx.fillText(botStr, botX, baselineY + 18 * unit);
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function openPostcardStudio() {
+  openModal("postcard");
+}
+
+function exportViewportPostcard(opts = getPostcardOptions()) {
   let off = null;
   const releaseOff = () => {
     if (off) {
@@ -7330,110 +7624,21 @@ function exportViewportPostcard() {
     }
   };
   try {
-    const cardW = 1600;
-    const cardH = 1200;
-    const outerPad = 54;
-    const bevelPad = 14;
-    const pad = outerPad + bevelPad;
-    const footerH = 132;
-    const artW = cardW - pad * 2;
-    const artH = cardH - pad - footerH;
-
     off = document.createElement("canvas");
-    off.width = cardW;
-    off.height = cardH;
-    const octx = off.getContext("2d");
-    if (!octx) {
+    off.width = 1600;
+    off.height = 1200;
+    if (!renderPostcardToCanvas(off, opts)) {
       releaseOff();
       showNotice("Unable to initialize postcard canvas on this browser.");
       return;
     }
-
-    // Archival double-bevel museum mat
-    const matGrad = octx.createLinearGradient(0, 0, cardW, cardH);
-    matGrad.addColorStop(0, "#FAF6EE");
-    matGrad.addColorStop(1, "#F2EAE0");
-    octx.fillStyle = matGrad;
-    octx.fillRect(0, 0, cardW, cardH);
-
-    // Outer archival framing rule
-    octx.strokeStyle = "rgba(110, 96, 82, 0.22)";
-    octx.lineWidth = 2;
-    octx.strokeRect(20, 20, cardW - 40, cardH - 40);
-
-    // Recessed inner mat step (simulated 45-degree museum mat cut)
-    octx.fillStyle = "#EFE7DA";
-    octx.fillRect(outerPad, outerPad, cardW - outerPad * 2, artH + bevelPad * 2);
-    octx.strokeStyle = "rgba(255, 253, 248, 0.85)";
-    octx.lineWidth = 2;
-    octx.strokeRect(outerPad + 1, outerPad + 1, cardW - outerPad * 2 - 2, artH + bevelPad * 2 - 2);
-
-    // Clip & render exact current viewport view
-    octx.save();
-    octx.beginPath();
-    octx.rect(pad, pad, artW, artH);
-    octx.clip();
-    octx.translate(pad, pad);
-
-    const worldSpanW = Math.max(100, viewW / state.camera.zoom);
-    const worldSpanH = Math.max(100, viewH / state.camera.zoom);
-    const postZoom = Math.max(artW / worldSpanW, artH / worldSpanH);
-    const postCamera = {
-      centerX: state.camera.centerX,
-      centerY: state.camera.centerY,
-      zoom: postZoom
-    };
-
     const activeStudio = activePrivateStudio();
-    drawInfiniteWallSurface(octx, artW, artH, postCamera, true, "none", false, activeSurfaceTone());
-    for (const s of activeStrokes()) {
-      drawStrokeTactile(octx, s, artW, artH, postCamera, 1.8);
-    }
-    octx.restore();
-
-    // Inner recessed bevel shadow + crisp warm hairline frame around the artwork
-    octx.strokeStyle = "rgba(35, 29, 25, 0.24)";
-    octx.lineWidth = 2.5;
-    octx.strokeRect(pad - 1, pad - 1, artW + 2, artH + 2);
-    octx.strokeStyle = "rgba(201, 142, 52, 0.34)";
-    octx.lineWidth = 1.5;
-    octx.strokeRect(outerPad - 4, outerPad - 4, cardW - outerPad * 2 + 8, artH + bevelPad * 2 + 8);
-
-    // Bottom gallery museum placard
     const sx = sectorCoord(state.camera.centerX);
     const sy = sectorCoord(state.camera.centerY);
-    const placardTop = pad + artH + bevelPad + 22;
-    const baselineY = placardTop + 42;
-
-    // Warm ochre gallery bar accent
-    octx.fillStyle = "#C98E34";
-    octx.fillRect(outerPad, placardTop + 14, 5, 36);
-
-    const placardTitle = activeStudio ? activeStudio.name : "PubWall";
-    const placardSub = activeStudio ? "PRIVATE STUDIO  ·  PUBWALL.ART" : "INFINITE SHARED WALL  ·  PUBWALL.ART";
-    octx.fillStyle = "#231D19";
-    octx.font = "700 33px Georgia, serif";
-    octx.fillText(placardTitle, outerPad + 20, baselineY - 4);
-    octx.fillStyle = "#8C7F72";
-    octx.font = "700 15px system-ui, -apple-system, sans-serif";
-    octx.fillText(placardSub, outerPad + 20, baselineY + 19);
-
-    const dateLabel = new Date().toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-    const rightTop = `Sector (${sx}, ${sy})  ·  X ${Math.round(state.camera.centerX)}, Y ${Math.round(state.camera.centerY)}`;
-    const rightBottom = `Archival Postcard  ·  ${dateLabel}`;
-    octx.fillStyle = "#4A4038";
-    octx.font = "600 21px system-ui, -apple-system, sans-serif";
-    const rightTopW = octx.measureText(rightTop).width;
-    octx.fillText(rightTop, cardW - outerPad - rightTopW, baselineY - 6);
-    octx.fillStyle = "#8C7F72";
-    octx.font = "500 16px system-ui, -apple-system, sans-serif";
-    const rightBottomW = octx.measureText(rightBottom).width;
-    octx.fillText(rightBottom, cardW - outerPad - rightBottomW, baselineY + 18);
-
     const safeSlug = activeStudio
       ? activeStudio.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 28) || "studio"
       : "pubwall";
-    const filename = `${safeSlug}-postcard-S${sx}_${sy}.png`;
+    const filename = `${safeSlug}-postcard-${opts.frame}-S${sx}_${sy}.png`;
     if (typeof off.toBlob === "function") {
       off.toBlob(async (blob) => {
         releaseOff();
@@ -8004,6 +8209,48 @@ function renderModal(options = {}) {
         <button class="btn primary" id="btn-save-handle">Save</button>
       </div>
       <p class="sheet-subtitle" style="margin-top:-6px;font-size:12px;">${state.user ? "Starts as First Name + Last Initial. Customize freely." : "Customize your artist signature freely."}</p>
+
+      ${state.user ? (() => {
+        const hasGoogle = cloud.isGoogleUser(state.user);
+        const hasPassword = cloud.isEmailPasswordUser(state.user);
+        const userEmail = String(state.user.email || "").trim();
+        return `
+          <div class="account-link-card">
+            <div class="perf-card-head">
+              <span class="perf-card-title">Sign-In Methods</span>
+              ${hasGoogle && hasPassword ? '<span class="badge sage">BOTH LINKED</span>' : ""}
+            </div>
+            <div class="account-link-row">
+              <div class="account-link-info">
+                <strong>Google</strong>
+                <span>${hasGoogle ? escapeHtml(userEmail || "Connected to this PubWall profile") : "One-tap sign-in across Android &amp; Web"}</span>
+              </div>
+              ${hasGoogle
+                ? '<span class="badge sage">Connected</span>'
+                : `<button type="button" class="btn light" id="btn-studio-link-google" style="padding:7px 12px;font-size:12px;white-space:nowrap;" ${state.studioLinkBusy ? "disabled" : ""}>${state.studioLinkBusy ? "Linking…" : "Link Google"}</button>`}
+            </div>
+            <div class="account-link-row">
+              <div class="account-link-info">
+                <strong>PubWall Password</strong>
+                <span>${hasPassword ? escapeHtml(userEmail || "Email &amp; password enabled") : "Sign in anywhere, including in-app browsers"}</span>
+              </div>
+              ${hasPassword
+                ? '<span class="badge sage">Connected</span>'
+                : `<button type="button" class="btn light" id="btn-studio-toggle-link-pw" style="padding:7px 12px;font-size:12px;white-space:nowrap;" ${state.studioLinkBusy ? "disabled" : ""}>${state.studioLinkPwOpen ? "Cancel" : "Add Password"}</button>`}
+            </div>
+            ${!hasPassword && state.studioLinkPwOpen ? `
+              <form id="studio-link-pw-form" class="account-link-form" autocomplete="on">
+                <input type="email" id="studio-link-email" class="text-input" placeholder="you@example.com" value="${escapeHtml(userEmail)}" ${userEmail ? "readonly" : ""} required autocomplete="email" />
+                <input type="password" id="studio-link-pw" class="text-input" placeholder="Create password (6+ characters)" minlength="6" required autocomplete="new-password" />
+                <input type="password" id="studio-link-pw-confirm" class="text-input" placeholder="Confirm password" minlength="6" required autocomplete="new-password" />
+                <button type="submit" class="btn primary full" id="btn-studio-submit-link-pw" ${state.studioLinkBusy ? "disabled" : ""}>${state.studioLinkBusy ? "Saving…" : "Save PubWall Password"}</button>
+              </form>
+            ` : ""}
+            ${state.studioLinkError ? `<div class="auth-feedback error" role="alert">${escapeHtml(state.studioLinkError)}</div>` : ""}
+            ${state.studioLinkSuccess ? `<div class="auth-feedback info" role="status">${escapeHtml(state.studioLinkSuccess)}</div>` : ""}
+          </div>
+        `;
+      })() : ""}
 
       <div class="perf-card">
         <div class="perf-card-head">
@@ -8976,6 +9223,7 @@ function renderModal(options = {}) {
         : "Join the Live Wall",
       admire: "Sign in to admire artwork",
       private_studios: "Sign in for Private Studios",
+      studio_invite: "You're invited to a Private Studio",
       studio: "Sync your Artist Studio",
       default: unsynced > 0
         ? `Publish ${unsynced} local stroke${unsynced === 1 ? "" : "s"}`
@@ -8989,6 +9237,7 @@ function renderModal(options = {}) {
         ? `Leave quiet ♥ admires on the shared wall—plus we'll bring your ${unsynced} local stroke${unsynced === 1 ? "" : "s"} onto the live wall too.`
         : "Leave quiet ♥ admires on artwork, save corners across devices, and draw live with everyone.",
       private_studios: "Create your own invite-only infinite canvas or join a friend's studio with an invite code.",
+      studio_invite: "Sign in with Google or a quick PubWall account and we'll drop you straight into this invite-only studio.",
       studio: "Keep your strokes, unlocked tools, and daily streak synced across every browser and device.",
       default: unsynced > 0
         ? "Sign in in seconds—your local strokes will publish automatically to the live shared wall."
@@ -9000,10 +9249,14 @@ function renderModal(options = {}) {
     const modalSub = tab === "reset"
       ? "Enter the email for your PubWall account and we'll send you a password reset link."
       : (subtitleMap[reason] || subtitleMap.default);
+    const inviteBadgeCode = (reason === "studio_invite" || state.pendingStudioInviteCode) && tab !== "reset"
+      ? String(state.pendingStudioInviteCode || "").trim()
+      : "";
     inner = `
       <div class="sheet-handle"></div>
       <div class="sheet-header">
         <div>
+          ${inviteBadgeCode ? `<div class="auth-invite-pill">Private Studio Invite · <code>${escapeHtml(inviteBadgeCode)}</code></div>` : ""}
           ${unsynced > 0 && tab !== "reset" ? `<div class="auth-draft-pill">${unsynced} local stroke${unsynced === 1 ? "" : "s"} ready to publish</div>` : ""}
           <h2 class="sheet-title" id="modal-sheet-title">${escapeHtml(modalTitle)}</h2>
           <p class="sheet-subtitle">${escapeHtml(modalSub)}</p>
@@ -9081,6 +9334,70 @@ function renderModal(options = {}) {
           <button type="button" class="btn full" id="btn-auth-back-signin" ${state.authBusy ? "disabled" : ""}>← Back to Sign In</button>
         ` : ""}
       </form>
+    `;
+  } else if (state.activeModal === "postcard") {
+    const opts = getPostcardOptions();
+    const isFullPreset = opts.showBrand && opts.showCoords && opts.showDate && opts.showArtists;
+    const isMinimalPreset = opts.showBrand && opts.showCoords && !opts.showDate && !opts.showArtists;
+    const isCleanPreset = !opts.showBrand && !opts.showCoords && !opts.showDate && !opts.showArtists;
+    const frames = [
+      { id: "archival", label: "Archival Mat", swatch: "linear-gradient(135deg,#FAF6EE,#EDE3D4)" },
+      { id: "gallery_dark", label: "Dark Gallery", swatch: "linear-gradient(135deg,#241E1A,#171310)" },
+      { id: "studio_polaroid", label: "Studio Print", swatch: "#FFFFFF" },
+      { id: "borderless", label: "Full-Bleed", swatch: "repeating-linear-gradient(45deg,#E7DDD0,#E7DDD0 5px,#D8CBB8 5px,#D8CBB8 10px)" }
+    ];
+    inner = `
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title" id="modal-sheet-title">Postcard Studio</h2>
+          <p class="sheet-subtitle">Pick a frame and choose how much placard metadata to stamp on your 1600×1200 PNG.</p>
+        </div>
+        <button class="minimap-close" id="btn-close-modal" aria-label="Close Postcard Studio">✕</button>
+      </div>
+
+      <div class="postcard-preview-wrap">
+        <canvas id="postcard-preview-canvas" class="postcard-preview-canvas" width="800" height="600" aria-label="Postcard preview"></canvas>
+      </div>
+
+      <div class="postcard-section-label">Frame Style</div>
+      <div class="postcard-frame-grid" role="radiogroup" aria-label="Postcard frame style">
+        ${frames.map((f) => `
+          <button type="button" class="postcard-frame-chip ${opts.frame === f.id ? "active" : ""}" data-postcard-frame="${f.id}" role="radio" aria-checked="${opts.frame === f.id ? "true" : "false"}">
+            <span class="postcard-frame-swatch" style="background:${f.swatch}"></span>
+            <span>${escapeHtml(f.label)}</span>
+          </button>
+        `).join("")}
+      </div>
+
+      <div class="postcard-section-label">Metadata</div>
+      <div class="postcard-preset-row">
+        <button type="button" class="postcard-preset-btn ${isFullPreset ? "active" : ""}" data-postcard-preset="full">Full Archival</button>
+        <button type="button" class="postcard-preset-btn ${isMinimalPreset ? "active" : ""}" data-postcard-preset="minimal">Minimal</button>
+        <button type="button" class="postcard-preset-btn ${isCleanPreset ? "active" : ""}" data-postcard-preset="clean">Art Only</button>
+      </div>
+      <div class="postcard-meta-grid">
+        <label class="postcard-meta-toggle">
+          <input type="checkbox" id="pc-toggle-brand" ${opts.showBrand ? "checked" : ""} />
+          <span>Title &amp; Stamp</span>
+        </label>
+        <label class="postcard-meta-toggle">
+          <input type="checkbox" id="pc-toggle-coords" ${opts.showCoords ? "checked" : ""} />
+          <span>Sector &amp; Coords</span>
+        </label>
+        <label class="postcard-meta-toggle">
+          <input type="checkbox" id="pc-toggle-date" ${opts.showDate ? "checked" : ""} />
+          <span>Date</span>
+        </label>
+        <label class="postcard-meta-toggle">
+          <input type="checkbox" id="pc-toggle-artists" ${opts.showArtists ? "checked" : ""} />
+          <span>Artists in View</span>
+        </label>
+      </div>
+
+      <div class="sheet-actions" style="display:flex;gap:8px;margin-top:4px;">
+        <button type="button" class="btn terracotta full" id="btn-postcard-export">Save / Share Postcard PNG</button>
+      </div>
     `;
   } else if (state.activeModal === "private_studios") {
     const managedStudio = state.managingStudioId
@@ -9420,6 +9737,75 @@ function renderModal(options = {}) {
       };
     }
 
+    const linkGoogleBtn = document.getElementById("btn-studio-link-google");
+    if (linkGoogleBtn) {
+      linkGoogleBtn.onclick = async () => {
+        if (state.studioLinkBusy) return;
+        state.studioLinkBusy = true;
+        state.studioLinkError = "";
+        state.studioLinkSuccess = "";
+        renderModal();
+        try {
+          const res = await cloud.linkGoogleAccount();
+          if (res?.redirected) return;
+          state.user = cloud.auth?.currentUser || state.user;
+          state.studioLinkSuccess = "Google connected! Both sign-in methods now open this profile.";
+        } catch (err) {
+          const msg = formatFriendlyAuthError(err);
+          if (msg) state.studioLinkError = msg;
+        } finally {
+          state.studioLinkBusy = false;
+          renderModal();
+        }
+      };
+    }
+
+    const toggleLinkPwBtn = document.getElementById("btn-studio-toggle-link-pw");
+    if (toggleLinkPwBtn) {
+      toggleLinkPwBtn.onclick = () => {
+        state.studioLinkPwOpen = !state.studioLinkPwOpen;
+        state.studioLinkError = "";
+        state.studioLinkSuccess = "";
+        renderModal();
+      };
+    }
+
+    const linkPwForm = document.getElementById("studio-link-pw-form");
+    if (linkPwForm) {
+      linkPwForm.onsubmit = async (e) => {
+        e.preventDefault();
+        if (state.studioLinkBusy) return;
+        const emailVal = (document.getElementById("studio-link-email")?.value || state.user?.email || "").trim();
+        const pwVal = document.getElementById("studio-link-pw")?.value || "";
+        const pwConfirmVal = document.getElementById("studio-link-pw-confirm")?.value || "";
+        if (pwVal.length < 6) {
+          state.studioLinkError = "Please choose a password with at least 6 characters.";
+          renderModal();
+          return;
+        }
+        if (pwVal !== pwConfirmVal) {
+          state.studioLinkError = "Passwords don't match yet — please double-check both fields.";
+          renderModal();
+          return;
+        }
+        state.studioLinkBusy = true;
+        state.studioLinkError = "";
+        state.studioLinkSuccess = "";
+        renderModal();
+        try {
+          await cloud.linkEmailPasswordAccount(emailVal, pwVal);
+          state.user = cloud.auth?.currentUser || state.user;
+          state.studioLinkPwOpen = false;
+          state.studioLinkSuccess = "PubWall password added! You can now sign in with Google or email & password.";
+        } catch (err) {
+          state.studioLinkError = formatFriendlyAuthError(err) || "Unable to add password right now.";
+        } finally {
+          state.studioLinkBusy = false;
+          renderModal();
+        }
+      };
+    }
+
     document.getElementById("btn-save-handle").onclick = () => {
       const rawVal = document.getElementById("artist-handle-input").value.trim();
       if (!rawVal) return;
@@ -9710,7 +10096,7 @@ function renderModal(options = {}) {
     const shareSpotBtn = document.getElementById("atlas-share-spot");
     if (shareSpotBtn) shareSpotBtn.onclick = () => { closeModal(); copySpotLink(); };
     const postcardBtn = document.getElementById("atlas-postcard");
-    if (postcardBtn) postcardBtn.onclick = () => { closeModal(); exportViewportPostcard(); };
+    if (postcardBtn) postcardBtn.onclick = () => { closeModal(); openPostcardStudio(); };
     const archiveBtn = document.getElementById("atlas-archive");
     if (archiveBtn) archiveBtn.onclick = () => openModal("archive");
     const shortcutsBtn = document.getElementById("atlas-shortcuts");
@@ -10132,8 +10518,7 @@ function renderModal(options = {}) {
       closeModal();
       syncUnpublishedLocalStrokes();
       if (state.pendingStudioInviteCode) {
-        state.studioJoinCode = state.pendingStudioInviteCode;
-        openModal("private_studios");
+        autoJoinPendingStudioInvite();
       }
     };
     document.getElementById("btn-guidelines-signout").onclick = async () => {
@@ -10576,7 +10961,7 @@ function renderModal(options = {}) {
             return;
           }
           closeModal();
-          exportViewportPostcard();
+          openPostcardStudio();
         };
       }
 
@@ -10734,6 +11119,65 @@ function renderModal(options = {}) {
         };
       }
     }
+  } else if (state.activeModal === "postcard") {
+    const previewCanvas = document.getElementById("postcard-preview-canvas");
+    const refreshPreview = () => {
+      if (previewCanvas) renderPostcardToCanvas(previewCanvas, getPostcardOptions());
+    };
+    refreshPreview();
+
+    modalRoot.querySelectorAll("[data-postcard-frame]").forEach((btn) => {
+      btn.onclick = () => {
+        state.postcardFrame = btn.dataset.postcardFrame || "archival";
+        renderModal();
+      };
+    });
+
+    modalRoot.querySelectorAll("[data-postcard-preset]").forEach((btn) => {
+      btn.onclick = () => {
+        const preset = btn.dataset.postcardPreset;
+        if (preset === "full") {
+          state.postcardShowBrand = true;
+          state.postcardShowCoords = true;
+          state.postcardShowDate = true;
+          state.postcardShowArtists = true;
+        } else if (preset === "minimal") {
+          state.postcardShowBrand = true;
+          state.postcardShowCoords = true;
+          state.postcardShowDate = false;
+          state.postcardShowArtists = false;
+        } else {
+          state.postcardShowBrand = false;
+          state.postcardShowCoords = false;
+          state.postcardShowDate = false;
+          state.postcardShowArtists = false;
+        }
+        renderModal();
+      };
+    });
+
+    const bindPcToggle = (id, key) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.onchange = (e) => {
+          state[key] = Boolean(e.target.checked);
+          renderModal();
+        };
+      }
+    };
+    bindPcToggle("pc-toggle-brand", "postcardShowBrand");
+    bindPcToggle("pc-toggle-coords", "postcardShowCoords");
+    bindPcToggle("pc-toggle-date", "postcardShowDate");
+    bindPcToggle("pc-toggle-artists", "postcardShowArtists");
+
+    const exportNowBtn = document.getElementById("btn-postcard-export");
+    if (exportNowBtn) {
+      exportNowBtn.onclick = () => {
+        const opts = getPostcardOptions();
+        closeModal();
+        exportViewportPostcard(opts);
+      };
+    }
   }
 }
 
@@ -10749,6 +11193,36 @@ function locateArtist(entry) {
 }
 
 // --- Optional Cloud Sign-In & Sync ---
+async function autoJoinPendingStudioInvite() {
+  const code = String(state.pendingStudioInviteCode || "").trim().toUpperCase();
+  if (!code || !state.user || state.studioBusy) return;
+  state.pendingStudioInviteCode = "";
+  state.studioBusy = true;
+  try {
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete("studioInvite");
+    cleanUrl.searchParams.delete("invite");
+    history.replaceState(null, "", cleanUrl.toString());
+  } catch { /* ignore */ }
+  try {
+    const artistName = sanitizeCustomArtistName(activeProfile().artistName, "Wall Artist");
+    const joined = await cloud.joinStudioByInviteCode(state.user.uid, artistName, code);
+    if (!state.myStudios.some((s) => s.id === joined.id)) {
+      state.myStudios = [...state.myStudios, joined];
+    }
+    state.studioJoinCode = "";
+    if (state.activeModal === "private_studios") closeModal();
+    enterPrivateStudio(joined.id, true);
+    showNotice(`Stepped into Private Studio "${joined.name}"!`);
+  } catch (err) {
+    state.studioJoinCode = code;
+    openModal("private_studios");
+    showNotice(err?.message || "Unable to join studio with that invite code.");
+  } finally {
+    state.studioBusy = false;
+  }
+}
+
 function openSignInModal(reason = "default") {
   if (state.user) return;
   state.authModalReason = reason;
@@ -11101,6 +11575,10 @@ async function initOptionalFirebase() {
       state.user = user;
       if (!user) {
         resetSignedOutUserState();
+        if (state.pendingStudioInviteCode && !state.pendingStudioInvitePrompted) {
+          state.pendingStudioInvitePrompted = true;
+          openSignInModal("studio_invite");
+        }
         return;
       }
       if (state.activeModal === "local_signin_nudge" || state.activeModal === "auth") {
@@ -11161,8 +11639,7 @@ async function initOptionalFirebase() {
             } else {
               syncUnpublishedLocalStrokes();
               if (state.pendingStudioInviteCode) {
-                state.studioJoinCode = state.pendingStudioInviteCode;
-                openModal("private_studios");
+                autoJoinPendingStudioInvite();
               }
             }
           }
@@ -11249,7 +11726,7 @@ if (elSpaceSwitcherBtn) {
   };
 }
 if (elReadonlyExportBtn) {
-  elReadonlyExportBtn.onclick = exportViewportPostcard;
+  elReadonlyExportBtn.onclick = openPostcardStudio;
 }
 elQuotaBtn.onclick = () => openModal("studio");
 elAtlasBtn.onclick = () => {

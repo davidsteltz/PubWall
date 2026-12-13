@@ -112,6 +112,16 @@
     <string name="studio_verify_email_body">Check %1$s for your PubWall link so you can always recover your account.</string>
     <string name="studio_verify_email_resend">Resend Link</string>
     <string name="studio_verify_email_sent">Verification link sent — check your inbox.</string>
+    <string name="studio_signin_methods_title">Sign-In Methods</string>
+    <string name="studio_signin_both_linked">BOTH LINKED</string>
+    <string name="studio_signin_connected">Connected</string>
+    <string name="studio_link_google_cta">Link Google</string>
+    <string name="studio_link_password_cta">Add Password</string>
+    <string name="studio_link_password_save">Save PubWall Password</string>
+    <string name="studio_link_google_sub">One-tap sign-in across Android &amp; Web</string>
+    <string name="studio_link_password_sub">Sign in anywhere, including in-app browsers</string>
+    <string name="studio_link_google_success">Google connected! Both sign-in methods now open this profile.</string>
+    <string name="studio_link_password_success">PubWall password added! You can now sign in with Google or email &amp; password.</string>
     <string name="auth_artist_signature_optional">Artist Signature (optional)</string>
     <string name="auth_artist_signature_placeholder">e.g. Chalk Wanderer</string>
     <string name="auth_email_label">Email</string>
@@ -139,9 +149,20 @@
     <string name="auth_reason_admire_subtitle_with_count">Leave quiet ♥ admires on the shared wall — plus we\'ll publish your %1$d local stroke(s) automatically.</string>
     <string name="auth_reason_studio_title">Sync your Artist Studio</string>
     <string name="auth_reason_studio_subtitle">Keep your strokes, unlocked mediums, and daily streak synced across phone, tablet, and web.</string>
+    <string name="auth_studio_invite_badge">PRIVATE STUDIO INVITE · %1$s</string>
+    <string name="auth_reason_studio_invite_title">You\'re invited to a Private Studio</string>
+    <string name="auth_reason_studio_invite_subtitle">Sign in with Google or a quick PubWall account and we\'ll drop you straight inside.</string>
     <string name="auth_use_pubwall_email_cta">Sign in with a PubWall Email Account</string>
     <string name="delete_account_password_label">Confirm your PubWall password</string>
     <string name="delete_account_password_placeholder">Enter password to confirm</string>
+    <string name="postcard_studio_title">Postcard Studio</string>
+    <string name="postcard_studio_subtitle">Choose a frame and how much placard metadata to stamp on your 1600×1200 PNG.</string>
+    <string name="postcard_studio_preview_desc">Postcard frame preview</string>
+    <string name="postcard_frame_section">FRAME STYLE</string>
+    <string name="postcard_metadata_section">METADATA</string>
+    <string name="postcard_studio_export_cta">Share Postcard PNG</string>
+    <string name="selection_export_svg">Export SVG</string>
+    <string name="selection_export_svg_desc">Export selected strokes as a clean vector SVG file</string>
 
     <!-- Community Guidelines, Safety & Account Deletion -->
     <string name="guidelines_title">PubWall Community Guidelines</string>

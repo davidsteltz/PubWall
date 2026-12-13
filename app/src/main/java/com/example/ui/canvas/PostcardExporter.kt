@@ -34,6 +34,24 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 
+enum class PostcardFrameStyle(val id: String, val label: String) {
+    ARCHIVAL("archival", "Archival Mat"),
+    GALLERY_DARK("gallery_dark", "Dark Gallery"),
+    STUDIO_POLAROID("studio_polaroid", "Studio Print"),
+    BORDERLESS("borderless", "Full-Bleed")
+}
+
+data class PostcardOptions(
+    val frameStyle: PostcardFrameStyle = PostcardFrameStyle.ARCHIVAL,
+    val showBrand: Boolean = true,
+    val showCoords: Boolean = true,
+    val showDate: Boolean = true,
+    val showArtists: Boolean = false
+) {
+    val hasAnyMetadata: Boolean
+        get() = showBrand || showCoords || showDate || showArtists
+}
+
 object PostcardExporter {
 
     private const val WEB_WALL_BASE_URL = "https://pubwall.art/"
@@ -67,19 +85,49 @@ object PostcardExporter {
         }
     }
 
+    fun renderPreviewBitmap(
+        strokes: List<WallStroke>,
+        camera: CameraState,
+        viewportSizePx: IntSize,
+        surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE,
+        studioTitle: String? = null,
+        options: PostcardOptions = PostcardOptions()
+    ): Bitmap {
+        return renderPostcardBitmap(
+            strokes = strokes,
+            camera = camera,
+            viewportSizePx = viewportSizePx,
+            surfaceTone = surfaceTone,
+            studioTitle = studioTitle,
+            options = options,
+            cardW = 640,
+            cardH = 480
+        )
+    }
+
     fun shareViewportPostcard(
         context: Context,
         strokes: List<WallStroke>,
         camera: CameraState,
         viewportSizePx: IntSize,
         surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE,
-        studioTitle: String? = null
+        studioTitle: String? = null,
+        options: PostcardOptions = PostcardOptions()
     ): Boolean {
         return try {
-            val bitmap = renderPostcardBitmap(strokes, camera, viewportSizePx, surfaceTone, studioTitle)
+            val bitmap = renderPostcardBitmap(
+                strokes = strokes,
+                camera = camera,
+                viewportSizePx = viewportSizePx,
+                surfaceTone = surfaceTone,
+                studioTitle = studioTitle,
+                options = options,
+                cardW = 1600,
+                cardH = 1200
+            )
             val dir = File(context.cacheDir, "postcards").apply { mkdirs() }
             val prefix = if (studioTitle.isNullOrBlank()) "pubwall_postcard" else "pubwall_studio"
-            val outFile = File(dir, "${prefix}_${System.currentTimeMillis()}.png")
+            val outFile = File(dir, "${prefix}_${options.frameStyle.id}_${System.currentTimeMillis()}.png")
             try {
                 FileOutputStream(outFile).use { stream ->
                     bitmap.compress(Bitmap.CompressFormat.PNG, 96, stream)
@@ -132,14 +180,30 @@ object PostcardExporter {
         camera: CameraState,
         viewportSizePx: IntSize,
         surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE,
-        studioTitle: String? = null
+        studioTitle: String? = null,
+        options: PostcardOptions = PostcardOptions(),
+        cardW: Int = 1600,
+        cardH: Int = 1200
     ): Bitmap {
-        val cardW = 1600
-        val cardH = 1200
-        val outerPad = 54f
-        val bevelPad = 14f
+        val unit = cardW / 1600f
+        val frame = options.frameStyle
+        val outerPad = when (frame) {
+            PostcardFrameStyle.ARCHIVAL, PostcardFrameStyle.GALLERY_DARK -> 54f * unit
+            PostcardFrameStyle.STUDIO_POLAROID -> 36f * unit
+            PostcardFrameStyle.BORDERLESS -> 0f
+        }
+        val bevelPad = when (frame) {
+            PostcardFrameStyle.ARCHIVAL, PostcardFrameStyle.GALLERY_DARK -> 14f * unit
+            PostcardFrameStyle.STUDIO_POLAROID, PostcardFrameStyle.BORDERLESS -> 0f
+        }
+        val footerH = when (frame) {
+            PostcardFrameStyle.ARCHIVAL, PostcardFrameStyle.GALLERY_DARK ->
+                if (options.hasAnyMetadata) 132f * unit else outerPad + bevelPad
+            PostcardFrameStyle.STUDIO_POLAROID ->
+                if (options.hasAnyMetadata) 156f * unit else 36f * unit
+            PostcardFrameStyle.BORDERLESS -> 0f
+        }
         val pad = outerPad + bevelPad
-        val footerH = 132f
         val artLeft = pad
         val artTop = pad
         val artW = cardW - pad * 2f
@@ -149,44 +213,90 @@ object PostcardExporter {
         try {
         val canvas = Canvas(bitmap)
 
-        // Archival double-bevel museum mat
-        val matPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = android.graphics.LinearGradient(
-                0f, 0f, cardW.toFloat(), cardH.toFloat(),
-                Color.parseColor("#FAF6EE"),
-                Color.parseColor("#F2EAE0"),
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, 0f, cardW.toFloat(), cardH.toFloat(), matPaint)
-
-        // Outer archival framing rule
-        val outerRulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = Color.argb(56, 110, 96, 82)
-            strokeWidth = 2f
-        }
-        canvas.drawRect(20f, 20f, cardW - 20f, cardH - 20f, outerRulePaint)
-
-        // Recessed inner mat bevel step (45-degree museum mat cut)
         val bevelRect = RectF(outerPad, outerPad, cardW - outerPad, outerPad + artH + bevelPad * 2f)
-        val bevelFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = Color.parseColor("#EFE7DA")
+
+        when (frame) {
+            PostcardFrameStyle.ARCHIVAL -> {
+                val matPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = android.graphics.LinearGradient(
+                        0f, 0f, cardW.toFloat(), cardH.toFloat(),
+                        Color.parseColor("#FAF6EE"),
+                        Color.parseColor("#F2EAE0"),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                canvas.drawRect(0f, 0f, cardW.toFloat(), cardH.toFloat(), matPaint)
+                val outerRulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    color = Color.argb(56, 110, 96, 82)
+                    strokeWidth = 2f * unit
+                }
+                canvas.drawRect(20f * unit, 20f * unit, cardW - 20f * unit, cardH - 20f * unit, outerRulePaint)
+                val bevelFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                    color = Color.parseColor("#EFE7DA")
+                }
+                canvas.drawRect(bevelRect, bevelFillPaint)
+                val bevelHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    color = Color.argb(216, 255, 253, 248)
+                    strokeWidth = 2f * unit
+                }
+                canvas.drawRect(
+                    bevelRect.left + unit,
+                    bevelRect.top + unit,
+                    bevelRect.right - unit,
+                    bevelRect.bottom - unit,
+                    bevelHighlightPaint
+                )
+            }
+            PostcardFrameStyle.GALLERY_DARK -> {
+                val darkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = android.graphics.LinearGradient(
+                        0f, 0f, cardW.toFloat(), cardH.toFloat(),
+                        Color.parseColor("#241E1A"),
+                        Color.parseColor("#171310"),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                canvas.drawRect(0f, 0f, cardW.toFloat(), cardH.toFloat(), darkPaint)
+                val outerRulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    color = Color.argb(88, 201, 142, 52)
+                    strokeWidth = 2f * unit
+                }
+                canvas.drawRect(20f * unit, 20f * unit, cardW - 20f * unit, cardH - 20f * unit, outerRulePaint)
+                val bevelFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                    color = Color.parseColor("#2E2620")
+                }
+                canvas.drawRect(bevelRect, bevelFillPaint)
+                val bevelHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    color = Color.argb(38, 251, 248, 242)
+                    strokeWidth = 1.6f * unit
+                }
+                canvas.drawRect(
+                    bevelRect.left + unit,
+                    bevelRect.top + unit,
+                    bevelRect.right - unit,
+                    bevelRect.bottom - unit,
+                    bevelHighlightPaint
+                )
+            }
+            PostcardFrameStyle.STUDIO_POLAROID -> {
+                canvas.drawColor(Color.WHITE)
+                val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    color = Color.argb(22, 35, 29, 25)
+                    strokeWidth = 2f * unit
+                }
+                canvas.drawRect(unit, unit, cardW - unit, cardH - unit, edgePaint)
+            }
+            PostcardFrameStyle.BORDERLESS -> {
+                // Edge-to-edge art fills entire canvas
+            }
         }
-        canvas.drawRect(bevelRect, bevelFillPaint)
-        val bevelHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = Color.argb(216, 255, 253, 248)
-            strokeWidth = 2f
-        }
-        canvas.drawRect(
-            bevelRect.left + 1f,
-            bevelRect.top + 1f,
-            bevelRect.right - 1f,
-            bevelRect.bottom - 1f,
-            bevelHighlightPaint
-        )
 
         val artRect = RectF(artLeft, artTop, artLeft + artW, artTop + artH)
 
@@ -235,12 +345,20 @@ object PostcardExporter {
             style = Paint.Style.FILL
         }
 
+        val visibleArtists = LinkedHashSet<String>()
+        var visibleStrokeCount = 0
+
         for (s in strokes) {
             if (s.maxX < worldLeft - 40f || s.minX > worldRight + 40f ||
                 s.maxY < worldTop - 40f || s.minY > worldBottom + 40f
             ) continue
             val count = min(s.pointsX.size, s.pointsY.size)
             if (count < 2) continue
+            if (options.showArtists) {
+                visibleStrokeCount += 1
+                val nm = s.authorName.trim()
+                if (nm.isNotEmpty()) visibleArtists.add(nm)
+            }
 
             val baseColor = s.colorArgb.toInt()
             val sw = max(1.6f, s.strokeWidth.toFloat() * scale)
@@ -362,70 +480,171 @@ object PostcardExporter {
 
         canvas.restore()
 
-        // Inner recessed shadow frame + warm ochre hairline
-        val innerFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = Color.argb(62, 35, 29, 25)
-            strokeWidth = 2.5f
+        // Inner frame rules
+        when (frame) {
+            PostcardFrameStyle.ARCHIVAL -> {
+                val innerFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    color = Color.argb(62, 35, 29, 25)
+                    strokeWidth = 2.5f * unit
+                }
+                canvas.drawRect(artRect.left - unit, artRect.top - unit, artRect.right + unit, artRect.bottom + unit, innerFramePaint)
+                val ochreHairlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    color = Color.argb(88, 201, 142, 52)
+                    strokeWidth = 1.5f * unit
+                }
+                canvas.drawRect(
+                    bevelRect.left - 4f * unit,
+                    bevelRect.top - 4f * unit,
+                    bevelRect.right + 4f * unit,
+                    bevelRect.bottom + 4f * unit,
+                    ochreHairlinePaint
+                )
+            }
+            PostcardFrameStyle.GALLERY_DARK -> {
+                val innerFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    color = Color.argb(145, 0, 0, 0)
+                    strokeWidth = 2.5f * unit
+                }
+                canvas.drawRect(artRect.left - unit, artRect.top - unit, artRect.right + unit, artRect.bottom + unit, innerFramePaint)
+                val brassHairlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    color = Color.argb(136, 201, 142, 52)
+                    strokeWidth = 1.6f * unit
+                }
+                canvas.drawRect(
+                    bevelRect.left - 4f * unit,
+                    bevelRect.top - 4f * unit,
+                    bevelRect.right + 4f * unit,
+                    bevelRect.bottom + 4f * unit,
+                    brassHairlinePaint
+                )
+            }
+            PostcardFrameStyle.STUDIO_POLAROID -> {
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    color = Color.argb(38, 35, 29, 25)
+                    strokeWidth = 1.6f * unit
+                }
+                canvas.drawRect(artRect, borderPaint)
+            }
+            PostcardFrameStyle.BORDERLESS -> Unit
         }
-        canvas.drawRect(artRect.left - 1f, artRect.top - 1f, artRect.right + 1f, artRect.bottom + 1f, innerFramePaint)
-        val ochreHairlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = Color.argb(88, 201, 142, 52)
-            strokeWidth = 1.5f
-        }
-        canvas.drawRect(
-            bevelRect.left - 4f,
-            bevelRect.top - 4f,
-            bevelRect.right + 4f,
-            bevelRect.bottom + 4f,
-            ochreHairlinePaint
-        )
 
-        // Bottom gallery museum placard
-        val sx = WallSectorMath.sectorCoord(camera.centerX)
-        val sy = WallSectorMath.sectorCoord(camera.centerY)
-        val placardTop = artTop + artH + bevelPad + 22f
-        val baselineY = placardTop + 42f
+        // Metadata placard or floating borderless pill
+        if (options.hasAnyMetadata) {
+            val sx = WallSectorMath.sectorCoord(camera.centerX)
+            val sy = WallSectorMath.sectorCoord(camera.centerY)
+            val dateLabel = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date())
+            val placardTitle = if (studioTitle.isNullOrBlank()) "PubWall" else studioTitle.take(36)
+            val placardSub = if (studioTitle.isNullOrBlank()) "INFINITE SHARED WALL  ·  PUBWALL.ART" else "PRIVATE STUDIO  ·  PUBWALL.ART"
+            val coordsLabel = "Sector ($sx, $sy)  ·  X ${camera.centerX.toInt()}, Y ${camera.centerY.toInt()}"
+            val artistSummary = when {
+                !options.showArtists -> ""
+                visibleArtists.size == 1 -> "By ${visibleArtists.first()}  ·  $visibleStrokeCount stroke${if (visibleStrokeCount == 1) "" else "s"}"
+                visibleArtists.size > 1 -> "${visibleArtists.size} artists  ·  $visibleStrokeCount stroke${if (visibleStrokeCount == 1) "" else "s"}"
+                else -> "$visibleStrokeCount stroke${if (visibleStrokeCount == 1) "" else "s"} in view"
+            }
 
-        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#C98E34")
-        }
-        canvas.drawRect(outerPad, placardTop + 14f, outerPad + 5f, placardTop + 50f, accentPaint)
+            if (frame == PostcardFrameStyle.BORDERLESS) {
+                val parts = buildList {
+                    if (options.showBrand) add(if (studioTitle.isNullOrBlank()) "PubWall.art" else "$placardTitle · PubWall")
+                    if (options.showCoords) add("S($sx, $sy)")
+                    if (options.showDate) add(dateLabel)
+                    if (artistSummary.isNotEmpty()) add(artistSummary)
+                }
+                val pillText = parts.joinToString("  ·  ")
+                if (pillText.isNotEmpty()) {
+                    val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.parseColor("#FBF8F2")
+                        textSize = 20f * unit
+                        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    }
+                    val pillPadX = 22f * unit
+                    val pillH = 48f * unit
+                    val pillW = min(cardW - 64f * unit, pillTextPaint.measureText(pillText) + pillPadX * 2f)
+                    val pillRect = RectF(
+                        32f * unit,
+                        cardH - 32f * unit - pillH,
+                        32f * unit + pillW,
+                        cardH - 32f * unit
+                    )
+                    val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(200, 35, 29, 25)
+                    }
+                    val pillStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE
+                        color = Color.argb(64, 251, 248, 242)
+                        strokeWidth = 1.5f * unit
+                    }
+                    canvas.drawRoundRect(pillRect, 24f * unit, 24f * unit, pillBg)
+                    canvas.drawRoundRect(pillRect, 24f * unit, 24f * unit, pillStroke)
+                    canvas.drawText(pillText, pillRect.left + pillPadX, pillRect.top + 31f * unit, pillTextPaint)
+                }
+            } else {
+                val isDark = frame == PostcardFrameStyle.GALLERY_DARK
+                val placardTop = artTop + artH + bevelPad + (if (frame == PostcardFrameStyle.STUDIO_POLAROID) 30f else 22f) * unit
+                val baselineY = placardTop + 42f * unit
+                val sideX = if (frame == PostcardFrameStyle.STUDIO_POLAROID) pad else outerPad
 
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#231D19")
-            textSize = 33f
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-        }
-        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#8C7F72")
-            textSize = 15f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
-        val rightTopPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#4A4038")
-            textSize = 21f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
-        val rightBottomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#8C7F72")
-            textSize = 16f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-        }
+                if (options.showBrand) {
+                    if (frame != PostcardFrameStyle.STUDIO_POLAROID) {
+                        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.parseColor("#C98E34")
+                        }
+                        canvas.drawRect(sideX, placardTop + 14f * unit, sideX + 5f * unit, placardTop + 50f * unit, accentPaint)
+                    }
+                    val textOffset = if (frame == PostcardFrameStyle.STUDIO_POLAROID) 0f else 20f * unit
+                    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (isDark) Color.parseColor("#FBF8F2") else Color.parseColor("#231D19")
+                        textSize = 33f * unit
+                        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                    }
+                    val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (isDark) Color.argb(160, 251, 248, 242) else Color.parseColor("#8C7F72")
+                        textSize = 15f * unit
+                        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    }
+                    canvas.drawText(placardTitle, sideX + textOffset, baselineY - 4f * unit, titlePaint)
+                    canvas.drawText(placardSub, sideX + textOffset, baselineY + 19f * unit, subPaint)
+                }
 
-        val placardTitle = if (studioTitle.isNullOrBlank()) "PubWall" else studioTitle.take(36)
-        val placardSub = if (studioTitle.isNullOrBlank()) "INFINITE SHARED WALL  ·  PUBWALL.ART" else "PRIVATE STUDIO  ·  PUBWALL.ART"
-        canvas.drawText(placardTitle, outerPad + 20f, baselineY - 4f, titlePaint)
-        canvas.drawText(placardSub, outerPad + 20f, baselineY + 19f, subPaint)
+                val rightLines = buildList {
+                    if (options.showCoords) add(coordsLabel)
+                    val secondary = buildList {
+                        if (options.showDate) add(dateLabel)
+                        if (artistSummary.isNotEmpty()) add(artistSummary)
+                    }.joinToString("  ·  ")
+                    if (secondary.isNotEmpty()) add(secondary)
+                }
 
-        val dateLabel = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date())
-        val rightTop = "Sector ($sx, $sy)  ·  X ${camera.centerX.toInt()}, Y ${camera.centerY.toInt()}"
-        val rightBottom = "Archival Postcard  ·  $dateLabel"
-        val rightTopW = rightTopPaint.measureText(rightTop)
-        val rightBottomW = rightBottomPaint.measureText(rightBottom)
-        canvas.drawText(rightTop, cardW - outerPad - rightTopW, baselineY - 6f, rightTopPaint)
-        canvas.drawText(rightBottom, cardW - outerPad - rightBottomW, baselineY + 18f, rightBottomPaint)
+                if (rightLines.isNotEmpty()) {
+                    val alignLeft = !options.showBrand
+                    val rightTopPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (isDark) Color.parseColor("#EDE5D8") else Color.parseColor("#4A4038")
+                        textSize = 21f * unit
+                        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    }
+                    val topStr = rightLines[0]
+                    val topX = if (alignLeft) sideX else cardW - sideX - rightTopPaint.measureText(topStr)
+                    val topY = if (rightLines.size > 1) baselineY - 6f * unit else baselineY + 6f * unit
+                    canvas.drawText(topStr, topX, topY, rightTopPaint)
+
+                    if (rightLines.size > 1) {
+                        val rightBottomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (isDark) Color.argb(175, 237, 229, 216) else Color.parseColor("#8C7F72")
+                            textSize = 16f * unit
+                            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                        }
+                        val botStr = rightLines[1]
+                        val botX = if (alignLeft) sideX else cardW - sideX - rightBottomPaint.measureText(botStr)
+                        canvas.drawText(botStr, botX, baselineY + 18f * unit, rightBottomPaint)
+                    }
+                }
+            }
+        }
 
         return bitmap
         } catch (t: Throwable) {

@@ -77,7 +77,8 @@ enum class SignInContextReason {
     DEFAULT,
     PUBLISH,
     ADMIRE,
-    STUDIO
+    STUDIO,
+    PRIVATE_STUDIO_INVITE
 }
 
 private enum class PubWallAuthTab {
@@ -93,6 +94,7 @@ fun PubWallSignInSheet(
     reason: SignInContextReason = SignInContextReason.DEFAULT,
     unsyncedLocalCount: Int = 0,
     initialArtistName: String = "",
+    inviteCode: String? = null,
     onDismiss: () -> Unit,
     onAuthSuccess: (welcomeNotice: String?) -> Unit
 ) {
@@ -117,6 +119,7 @@ fun PubWallSignInSheet(
 
     val headline = when {
         activeTab == PubWallAuthTab.RESET_PASSWORD -> stringResource(R.string.auth_reset_title)
+        reason == SignInContextReason.PRIVATE_STUDIO_INVITE -> stringResource(R.string.auth_reason_studio_invite_title)
         reason == SignInContextReason.ADMIRE -> stringResource(R.string.auth_reason_admire_title)
         reason == SignInContextReason.STUDIO -> stringResource(R.string.auth_reason_studio_title)
         unsyncedLocalCount > 0 -> stringResource(R.string.auth_reason_publish_title, unsyncedLocalCount)
@@ -125,6 +128,7 @@ fun PubWallSignInSheet(
 
     val subtitle = when {
         activeTab == PubWallAuthTab.RESET_PASSWORD -> stringResource(R.string.auth_reset_subtitle)
+        reason == SignInContextReason.PRIVATE_STUDIO_INVITE -> stringResource(R.string.auth_reason_studio_invite_subtitle)
         reason == SignInContextReason.ADMIRE && unsyncedLocalCount > 0 ->
             stringResource(R.string.auth_reason_admire_subtitle_with_count, unsyncedLocalCount)
         reason == SignInContextReason.ADMIRE -> stringResource(R.string.auth_reason_admire_subtitle)
@@ -215,6 +219,20 @@ fun PubWallSignInSheet(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (!inviteCode.isNullOrBlank() && activeTab != PubWallAuthTab.RESET_PASSWORD) {
+                        Surface(
+                            color = com.example.ui.theme.OchreContainer.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, com.example.ui.theme.OchreGold.copy(alpha = 0.55f))
+                        ) {
+                            Text(
+                                text = stringResource(R.string.auth_studio_invite_badge, inviteCode),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                color = EspressoInk,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                     if (unsyncedLocalCount > 0 && activeTab != PubWallAuthTab.RESET_PASSWORD) {
                         Surface(
                             color = TerracottaPrimary.copy(alpha = 0.13f),

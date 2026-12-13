@@ -68,6 +68,10 @@ fun formatFriendlyAndroidAuthError(error: Throwable): String {
             "For your security, please re-confirm your sign-in before deleting your account."
         "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
             "An account with this email already exists using a different sign-in method."
+        "ERROR_CREDENTIAL_ALREADY_IN_USE" ->
+            "That sign-in method is already linked to a different PubWall account."
+        "ERROR_PROVIDER_ALREADY_LINKED" ->
+            "That sign-in method is already connected to your account."
         else -> error.localizedMessage ?: "Sign in failed. Please try again."
     }
 }
@@ -279,6 +283,68 @@ suspend fun resendCurrentUserEmailVerification(): Result<Unit> {
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        Result.failure(IllegalStateException(formatFriendlyAndroidAuthError(e), e))
+    }
+}
+
+suspend fun linkGoogleToCurrentAccount(
+    context: Context,
+    credentialManager: CredentialManager
+): Result<Unit> {
+    val user = Firebase.auth.currentUser
+        ?: return Result.failure(IllegalStateException("Sign in first to link Google."))
+    val activity = context.findActivity()
+        ?: return Result.failure(IllegalStateException("Unable to open Google sign-in right now."))
+    return try {
+        val clientId = context.getString(R.string.default_web_client_id)
+        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(signInOption)
+            .build()
+        val cred = credentialManager.getCredential(activity, request).credential
+        if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+            val idToken = GoogleIdTokenCredential.createFrom(cred.data).idToken
+            user.linkWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()
+            runCatching { user.reload().await() }
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException("Unexpected Google credential response."))
+        }
+    } catch (_: GetCredentialCancellationException) {
+        Result.failure(IllegalStateException(""))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e(AUTH_TAG, "Link Google account failed", e)
+        Result.failure(IllegalStateException(formatFriendlyAndroidAuthError(e), e))
+    }
+}
+
+suspend fun linkEmailPasswordToCurrentAccount(
+    email: String,
+    password: String
+): Result<Unit> {
+    val user = Firebase.auth.currentUser
+        ?: return Result.failure(IllegalStateException("Sign in first to add a PubWall password."))
+    val cleanEmail = email.trim().ifBlank { user.email.orEmpty().trim() }
+    if (!EMAIL_REGEX.matches(cleanEmail)) {
+        return Result.failure(IllegalStateException("Please enter a valid email address."))
+    }
+    if (password.length < 6) {
+        return Result.failure(IllegalStateException("Please choose a password with at least 6 characters."))
+    }
+    return try {
+        val cred = EmailAuthProvider.getCredential(cleanEmail, password)
+        user.linkWithCredential(cred).await()
+        runCatching { user.reload().await() }
+        if (!user.isEmailVerified) {
+            runCatching { user.sendEmailVerification().await() }
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e(AUTH_TAG, "Link email/password failed", e)
         Result.failure(IllegalStateException(formatFriendlyAndroidAuthError(e), e))
     }
 }

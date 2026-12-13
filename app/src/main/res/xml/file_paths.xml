@@ -3,4 +3,7 @@
     <cache-path
         name="postcards"
         path="postcards/" />
+    <cache-path
+        name="exports"
+        path="exports/" />
 </paths>

@@ -82,6 +82,7 @@ fun SelectedAreaInspectorCard(
     onDismiss: () -> Unit,
     onSelectArtistGroup: (SelectedAreaArtistGroup) -> Unit,
     onZoomToArea: () -> Unit,
+    onExportSvg: (() -> Unit)? = null,
     onRequestDelete: (List<WallStroke>) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -203,6 +204,31 @@ fun SelectedAreaInspectorCard(
                         color = EspressoInk,
                         maxLines = 1
                     )
+                }
+
+                if (onExportSvg != null) {
+                    OutlinedButton(
+                        onClick = onExportSvg,
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("selected_area_export_svg_button")
+                    ) {
+                        Icon(
+                            imageVector = PubWallIcons.Share,
+                            contentDescription = null,
+                            tint = EspressoInk,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = stringResource(R.string.selection_export_svg),
+                            color = EspressoInk,
+                            maxLines = 1
+                        )
+                    }
                 }
 
                 if (deletableStrokes.isNotEmpty()) {

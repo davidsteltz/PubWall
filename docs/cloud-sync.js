@@ -105,6 +105,10 @@ export function formatFriendlyAuthError(err) {
       return "For your security, please re-confirm your sign-in before deleting your account.";
     case "auth/account-exists-with-different-credential":
       return "An account with this email already exists using a different sign-in method. Try signing in with Google or your PubWall email.";
+    case "auth/credential-already-in-use":
+      return "That sign-in method is already linked to a different PubWall account.";
+    case "auth/provider-already-linked":
+      return "That sign-in method is already connected to your account.";
     default:
       return err?.message || "Sign-in failed. Please try again.";
   }
@@ -291,6 +295,54 @@ export class CloudWallBridge {
     const user = this.auth?.currentUser;
     if (!user) throw new Error("Sign in first to verify your email.");
     await this.sdk.sendEmailVerification(user);
+  }
+
+  async linkGoogleAccount({ allowRedirectFallback = true } = {}) {
+    this._requireReady();
+    const user = this.auth?.currentUser;
+    if (!user) throw new Error("Sign in first to link Google.");
+    const provider = new this.sdk.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    try {
+      const result = await this.sdk.linkWithPopup(user, provider);
+      try { await user.reload(); } catch {}
+      return result;
+    } catch (err) {
+      const code = String(err?.code || "");
+      const shouldRedirect =
+        allowRedirectFallback &&
+        (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment");
+      if (shouldRedirect) {
+        await this.sdk.linkWithRedirect(user, provider);
+        return { redirected: true };
+      }
+      throw err;
+    }
+  }
+
+  async linkEmailPasswordAccount(email, password) {
+    this._requireReady();
+    const user = this.auth?.currentUser;
+    if (!user) throw new Error("Sign in first to add a PubWall password.");
+    const cleanEmail = String(email || user.email || "").trim();
+    const cleanPass = String(password || "");
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      const e = new Error("Please enter a valid email address.");
+      e.code = "auth/invalid-email";
+      throw e;
+    }
+    if (cleanPass.length < 6) {
+      const e = new Error("Please choose a password with at least 6 characters.");
+      e.code = "auth/weak-password";
+      throw e;
+    }
+    const cred = this.sdk.EmailAuthProvider.credential(cleanEmail, cleanPass);
+    const result = await this.sdk.linkWithCredential(user, cred);
+    try { await user.reload(); } catch {}
+    if (user && !user.emailVerified) {
+      try { await this.sdk.sendEmailVerification(user); } catch {}
+    }
+    return result;
   }
 
   async signOut() {
