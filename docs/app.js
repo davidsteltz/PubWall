@@ -84,6 +84,7 @@ const SIGNIN_NUDGE_COOLDOWN_MS = 60 * 60 * 1000; // Re-remind once per hour whil
 const MINIMAP_POS_KEY = "pubwall_minimap_pos_v1";
 const GRID_STYLE_KEY = "pubwall_grid_style_v1";
 const POSTCARD_PREFS_KEY = "pubwall_postcard_prefs_v1";
+const CLOUD_SESSION_HINT_KEY = "pubwall_cloud_session_hint_v1";
 const COOKIE_NAME = "pubwall_device_id";
 const MAX_LOCAL_STROKES = 400;
 const MIN_ZOOM = 0.2;
@@ -476,6 +477,10 @@ const urlStudioInvite = (() => {
 const state = {
   user: null,
   cloudProfile: null,
+  restoringSession: (() => {
+    try { return Boolean(cloud.configured && localStorage.getItem(CLOUD_SESSION_HINT_KEY) === "1"); } catch { return false; }
+  })(),
+  restoringSessionTimer: null,
   cloudStrokes: [],
   sectorCache: new Map(), // chunkId -> strokes[] (LRU capped at 48 sectors)
   pendingSectorFetches: new Set(),
@@ -1066,6 +1071,36 @@ if (!isToolUnlocked(state.selectedTool, localStore.profile.totalStrokes, localSt
 }
 if (isMasterPigment(state.selectedColor) && !isMasterPaletteUnlocked(localStore.profile.totalStrokes, localStore.profile.activeDays)) {
   state.selectedColor = ATELIER_PIGMENTS[0].argb;
+}
+
+function setCloudSessionHint(signedIn) {
+  try {
+    if (signedIn) localStorage.setItem(CLOUD_SESSION_HINT_KEY, "1");
+    else localStorage.removeItem(CLOUD_SESSION_HINT_KEY);
+  } catch {}
+}
+
+function isRestoringSession() {
+  return Boolean(state.restoringSession);
+}
+
+function startRestoringSessionTimeout() {
+  if (state.restoringSessionTimer) return;
+  state.restoringSessionTimer = setTimeout(() => {
+    state.restoringSessionTimer = null;
+    if (state.restoringSession) {
+      state.restoringSession = false;
+      renderHUD();
+    }
+  }, 8000);
+}
+
+function clearRestoringSession() {
+  if (state.restoringSessionTimer) {
+    clearTimeout(state.restoringSessionTimer);
+    state.restoringSessionTimer = null;
+  }
+  state.restoringSession = false;
 }
 
 function activeProfile() {
@@ -4548,6 +4583,13 @@ if (window.PointerEvent) {
 
     const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
     if (effectiveMode === "draw") {
+      if (isRestoringSession()) {
+        activePointers.delete(e.pointerId);
+        if (activePenPointerId === e.pointerId) activePenPointerId = null;
+        releaseCanvasPointerCaptureSafe(e.pointerId);
+        showNotice("Restoring your studio — ready in a moment…");
+        return;
+      }
       if (state.user && state.cloudProfile && !state.cloudProfile.guidelinesAccepted) {
         activePointers.delete(e.pointerId);
         if (activePenPointerId === e.pointerId) activePenPointerId = null;
@@ -4856,6 +4898,10 @@ if (window.PointerEvent) {
       panLastMoveTs = performance.now();
       const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
       if (effectiveMode === "draw") {
+        if (isRestoringSession()) {
+          showNotice("Restoring your studio — ready in a moment…");
+          return;
+        }
         if (state.user && state.cloudProfile && !state.cloudProfile.guidelinesAccepted) {
           openModal("guidelines");
           return;
@@ -5800,14 +5846,22 @@ function renderHUD() {
   }
   elZoomReadout.textContent = `${zoomPct}%`;
 
+  const restoring = isRestoringSession();
   const maxHr = maxStrokesPerHour(profile);
-  const exhausted = !inPrivate && rem <= 0;
+  const exhausted = !inPrivate && !restoring && rem <= 0;
   elQuotaBtn.classList.toggle("quota-empty", exhausted);
-  const quotaText = inPrivate
-    ? (readOnlySpace ? "Read-Only" : "∞ Ink")
-    : exhausted
-      ? `0/${maxHr} · ${formatCountdown(secondsUntilNextHour())}`
-      : `${rem}/${maxHr}`;
+  elQuotaBtn.classList.toggle("restoring", restoring);
+  elQuotaBtn.disabled = restoring;
+  elQuotaBtn.title = restoring
+    ? "Restoring your studio…"
+    : "Artist Studio & hourly stroke quota";
+  const quotaText = restoring
+    ? "…"
+    : inPrivate
+      ? (readOnlySpace ? "Read-Only" : "∞ Ink")
+      : exhausted
+        ? `0/${maxHr} · ${formatCountdown(secondsUntilNextHour())}`
+        : `${rem}/${maxHr}`;
   if (elQuotaLabel) {
     elQuotaLabel.textContent = quotaText;
   } else {
@@ -5817,18 +5871,30 @@ function renderHUD() {
   const myId = state.user ? state.user.uid : localStore.deviceId;
   const hasMyStroke = activeStrokes().some((s) => s.userId === myId);
   elUndoBtn.classList.toggle("hidden", state.wallGazer);
-  elUndoBtn.disabled = !hasMyStroke || readOnlySpace || undoInFlight || redoInFlight;
+  elUndoBtn.disabled = !hasMyStroke || readOnlySpace || restoring || undoInFlight || redoInFlight;
   if (elRedoBtn) {
     elRedoBtn.classList.toggle("hidden", state.wallGazer);
-    elRedoBtn.disabled = state.redoStack.length === 0 || readOnlySpace || undoInFlight || redoInFlight;
+    elRedoBtn.disabled = state.redoStack.length === 0 || readOnlySpace || restoring || undoInFlight || redoInFlight;
   }
 
   elGazerBtn.classList.toggle("gazer-active", state.wallGazer);
   elGazerBtn.setAttribute("aria-pressed", state.wallGazer ? "true" : "false");
-  const unsyncedLocalCount = state.user ? 0 : countUnpublishedLocalStrokes();
-  elSignInBtn.classList.toggle("hidden", Boolean(state.user));
-  elSignInBtn.classList.toggle("has-local-drafts", unsyncedLocalCount > 0);
-  if (!state.user) {
+  const unsyncedLocalCount = (state.user || restoring) ? 0 : countUnpublishedLocalStrokes();
+  elSignInBtn.classList.toggle("hidden", Boolean(state.user && !restoring));
+  elSignInBtn.classList.toggle("restoring-session", restoring);
+  elSignInBtn.classList.toggle("has-local-drafts", !restoring && unsyncedLocalCount > 0);
+  elSignInBtn.disabled = restoring;
+  if (restoring) {
+    if (elSignInLabel) {
+      elSignInLabel.textContent = "Restoring your studio…";
+    } else {
+      elSignInBtn.textContent = "Restoring your studio…";
+    }
+    if (elSignInPrefix) {
+      elSignInPrefix.textContent = "";
+    }
+    elSignInBtn.title = "Restoring your signed-in PubWall studio…";
+  } else if (!state.user) {
     if (elSignInLabel) {
       elSignInLabel.textContent = unsyncedLocalCount > 0 ? `Publish ${unsyncedLocalCount}` : "Sign In";
     } else {
@@ -10015,6 +10081,8 @@ function renderModal(options = {}) {
     const signOutBtn = document.getElementById("btn-sign-out");
     if (signOutBtn) signOutBtn.onclick = async () => {
       closeModal();
+      setCloudSessionHint(false);
+      clearRestoringSession();
       await cloud.signOut();
       resetSignedOutUserState();
       showNotice("Signed out. Live public wall remains viewable read-only.");
@@ -10623,6 +10691,8 @@ function renderModal(options = {}) {
     };
     document.getElementById("btn-guidelines-signout").onclick = async () => {
       closeModal();
+      setCloudSessionHint(false);
+      clearRestoringSession();
       await cloud.signOut();
       resetSignedOutUserState();
     };
@@ -11709,6 +11779,9 @@ window.addEventListener("pageshow", (e) => {
 });
 
 async function initOptionalFirebase() {
+  if (state.restoringSession) {
+    startRestoringSessionTimeout();
+  }
   // 1. Instant 0-read hydration from browser IndexedDB stroke cache
   if (await loadStrokeCacheFromStorage()) {
     tryApplyPendingFrontierSpawn(state.cloudStrokes);
@@ -11718,17 +11791,29 @@ async function initOptionalFirebase() {
   // 2. Refresh from zero-read CDN archive index / wall-seed.json BEFORE attaching Firestore delta listener
   await fetchCdnWallSeedIfNeeded(false);
 
-  if (!cloud.configured) return;
+  if (!cloud.configured) {
+    clearRestoringSession();
+    renderHUD();
+    return;
+  }
   try {
     await cloud.init(async (user) => {
       state.user = user;
       if (!user) {
+        setCloudSessionHint(false);
+        clearRestoringSession();
         resetSignedOutUserState();
         if (state.pendingStudioInviteCode && !state.pendingStudioInvitePrompted) {
           state.pendingStudioInvitePrompted = true;
           openSignInModal("studio_invite");
         }
         return;
+      }
+      setCloudSessionHint(true);
+      if (!state.cloudProfile) {
+        state.restoringSession = true;
+        startRestoringSessionTimeout();
+        renderHUD();
       }
       if (state.activeModal === "local_signin_nudge" || state.activeModal === "auth") {
         closeModal();
@@ -11748,6 +11833,9 @@ async function initOptionalFirebase() {
         user.uid,
         (profile) => {
           state.cloudProfile = profile;
+          if (state.restoringSession) {
+            clearRestoringSession();
+          }
           if (!hydrated) {
             hydrated = true;
             state.selectedTool = toolById(profile.selectedTool);
@@ -11799,6 +11887,10 @@ async function initOptionalFirebase() {
           }
         },
         (err) => {
+          if (state.restoringSession) {
+            clearRestoringSession();
+            renderHUD();
+          }
           showNotice(formatCloudError(err, "Unable to sync artist profile."));
         }
       );
@@ -11862,6 +11954,8 @@ async function initOptionalFirebase() {
       if (msg) showNotice(msg);
     });
   } catch (err) {
+    clearRestoringSession();
+    renderHUD();
     console.warn("Firebase Web optional init skipped:", err);
   }
 }
@@ -12505,7 +12599,7 @@ setInterval(() => {
     return;
   }
   const inPrivate = isInPrivateStudio();
-  if (!inPrivate && strokesRemaining() <= 0) {
+  if (!inPrivate && !isRestoringSession() && strokesRemaining() <= 0) {
     const maxHr = maxStrokesPerHour();
     const countdown = formatCountdown(secondsUntilNextHour());
     const quotaText = `0/${maxHr} · ${countdown}`;

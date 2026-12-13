@@ -226,6 +226,33 @@ html, body {
   color: currentColor;
 }
 
+@keyframes sessionRestorePulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.14); }
+}
+
+.pill-btn.dark.restoring-session {
+  background: rgba(36, 32, 29, 0.88);
+  color: var(--limestone-paper);
+  border-color: rgba(201, 142, 52, 0.48);
+  cursor: default;
+  opacity: 0.96;
+}
+
+.pill-btn.dark.restoring-session .signin-local-dot {
+  background: var(--ochre);
+  animation: sessionRestorePulse 1.3s ease-in-out infinite;
+}
+
+.pill-btn.dark.restoring-session .signin-local-prefix {
+  display: none;
+}
+
+.pill-btn.studio-top-pill.restoring {
+  opacity: 0.72;
+  cursor: default;
+}
+
 @media (max-width: 680px) {
   .hud-row {
     display: flex;
