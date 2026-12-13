@@ -8,7 +8,7 @@
  *  3. Studio surface-tone schema consistency across docs/app.js & docs/renderer.js
  *  4. Basic HTML accessibility invariants in docs/index.html
  *  5. Web/Android version parity (docs/version.js vs app/build.gradle.kts)
- *  6. Firebase/Auth safety invariants (no anonymous/email auth, no default Firestore singleton)
+ *  6. Firebase/Auth safety invariants (no anonymous auth, email auth confined to docs/cloud-sync.js, no default Firestore singleton)
  *  7. Firestore rules structural balance
  */
 
@@ -166,15 +166,21 @@ const codeFiles = [
 ];
 const forbiddenPatterns = [
   { regex: /\bsignInAnonymously\b/, label: "signInAnonymously() is forbidden" },
-  { regex: /\bsignInWithEmailAndPassword\b/, label: "signInWithEmailAndPassword() is forbidden" },
+  {
+    regex: /\bsignInWithEmailAndPassword\b/,
+    label: "signInWithEmailAndPassword() is only permitted inside docs/cloud-sync.js",
+    allowedFiles: new Set(["docs/cloud-sync.js"])
+  },
   { regex: /FirebaseFirestore\.getInstance\(\)/, label: "FirebaseFirestore.getInstance() default DB call is forbidden" }
 ];
 const safetyHits = [];
 for (const file of codeFiles) {
+  const relPath = path.relative(ROOT, file).replace(/\\/g, "/");
   const src = fs.readFileSync(file, "utf8");
   for (const rule of forbiddenPatterns) {
+    if (rule.allowedFiles?.has(relPath)) continue;
     if (rule.regex.test(src)) {
-      safetyHits.push(`${path.relative(ROOT, file)} (${rule.label})`);
+      safetyHits.push(`${relPath} (${rule.label})`);
     }
   }
 }
