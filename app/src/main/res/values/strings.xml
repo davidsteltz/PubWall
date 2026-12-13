@@ -103,6 +103,7 @@
     <string name="local_nudge_body">You have %1$d stroke(s) saved only on this device. Nobody else on PubWall can see your art yet — sign in with Google or a quick PubWall account to publish them straight to the live shared wall.</string>
     <string name="local_nudge_cta_sign_in">Publish to Live Wall</string>
     <string name="local_nudge_cta_later">Keep Drawing Locally</string>
+    <string name="local_pill_prefix">Local ·</string>
     <string name="action_sign_in_with_count">Publish %1$d</string>
     <string name="auth_continue_with_google">Continue with Google</string>
     <string name="auth_or_pubwall_account">OR USE A PUBWALL ACCOUNT</string>

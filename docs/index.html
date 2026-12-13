@@ -25,7 +25,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./favicon.png?v=2" />
   <link rel="shortcut icon" type="image/png" href="./favicon.png?v=2" />
   <link rel="apple-touch-icon" href="./icon-512.png" />
-  <link rel="stylesheet" href="./styles.css?v=68" />
+  <link rel="stylesheet" href="./styles.css?v=69" />
 </head>
 <body>
   <canvas id="wall-canvas" aria-label="PubWall infinite drawing canvas"></canvas>
@@ -78,19 +78,14 @@
         </button>
       </div>
       <div class="hud-group hud-right-slot">
-        <button id="btn-signin" type="button" class="pill-btn dark">Sign In</button>
+        <button id="btn-signin" type="button" class="pill-btn dark guest-status-pill" title="Local mode — sign in to publish to the live wall">
+          <span class="signin-local-dot" aria-hidden="true"></span>
+          <span id="signin-local-prefix" class="signin-local-prefix">Local ·</span>
+          <span id="signin-label">Sign In</span>
+        </button>
       </div>
     </div>
 
-    <div id="local-only-bar" class="local-only-bar hidden" role="status" aria-live="polite">
-      <div class="local-only-copy">
-        <span id="local-only-badge" class="local-only-badge">Local Mode</span>
-        <span id="local-only-text">Drawing locally on this device — sign in to publish to the live wall.</span>
-      </div>
-      <div class="local-only-actions">
-        <button id="btn-local-bar-signin" class="local-only-signin-btn" type="button">Sign In</button>
-      </div>
-    </div>
     <div id="studio-readonly-banner" class="studio-readonly-banner hidden" role="status" aria-live="polite">
       <span id="studio-readonly-text">Read-Only Studio</span>
       <button id="btn-readonly-export" class="studio-readonly-export" type="button">Export PNG</button>
@@ -321,6 +316,6 @@
 
   <div id="modal-root"></div>
 
-  <script type="module" src="./app.js?v=73"></script>
+  <script type="module" src="./app.js?v=74"></script>
 </body>
 </html>

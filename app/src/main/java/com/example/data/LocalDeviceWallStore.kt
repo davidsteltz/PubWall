@@ -298,12 +298,21 @@ class LocalDeviceWallStore(context: Context) {
         prefs.edit().putBoolean(KEY_NAV_TIP_DISMISSED, true).apply()
     }
 
+    fun getSignInNudgeDismissedAtMs(): Long {
+        return prefs.getLong(KEY_SIGNIN_NUDGE_DISMISSED_AT_MS, 0L)
+    }
+
     fun isSignInNudgeDismissed(): Boolean {
+        val ts = getSignInNudgeDismissedAtMs()
+        if (ts > 0L) return true
         return prefs.getBoolean(KEY_SIGNIN_NUDGE_DISMISSED, false)
     }
 
-    fun dismissSignInNudge() {
-        prefs.edit().putBoolean(KEY_SIGNIN_NUDGE_DISMISSED, true).apply()
+    fun dismissSignInNudge(nowMs: Long = System.currentTimeMillis()) {
+        prefs.edit()
+            .putLong(KEY_SIGNIN_NUDGE_DISMISSED_AT_MS, nowMs)
+            .putBoolean(KEY_SIGNIN_NUDGE_DISMISSED, true)
+            .apply()
     }
 
     fun loadGridStyleId(): String {
@@ -494,6 +503,7 @@ class LocalDeviceWallStore(context: Context) {
         private const val KEY_PUBLISHED_IDS = "published_stroke_ids"
         private const val KEY_NAV_TIP_DISMISSED = "nav_tip_dismissed"
         private const val KEY_SIGNIN_NUDGE_DISMISSED = "signin_nudge_dismissed"
+        private const val KEY_SIGNIN_NUDGE_DISMISSED_AT_MS = "signin_nudge_dismissed_at_ms"
         private const val KEY_PERF_LIVE_WALL = "perf_live_wall_stream"
         private const val KEY_PERF_LIVE_ADMIRES = "perf_live_admires_stream"
         private const val KEY_PERF_ANIMATIONS = "perf_animations_enabled"

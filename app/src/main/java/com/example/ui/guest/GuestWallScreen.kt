@@ -367,8 +367,8 @@ fun GuestWallScreen(
     var noticeActionLabel by remember { mutableStateOf<String?>(null) }
     var noticeActionTarget by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var sessionLocalStrokes by remember { mutableIntStateOf(0) }
-    var signInNudgeDismissed by remember(localStore) {
-        mutableStateOf(localStore.isSignInNudgeDismissed())
+    var signInNudgeDismissedAtMs by remember(localStore) {
+        mutableStateOf(localStore.getSignInNudgeDismissedAtMs())
     }
     var showLocalNudgeDialog by remember { mutableStateOf(false) }
     var showSignInSheet by remember { mutableStateOf(false) }
@@ -1349,9 +1349,18 @@ fun GuestWallScreen(
                         toolId = selectedTool.id
                     )
                     sessionLocalStrokes += 1
-                    if (sessionLocalStrokes == 3 && !signInNudgeDismissed && !isSigningIn) {
-                        signInNudgeDismissed = true
-                        localStore.dismissSignInNudge()
+                    val nowMs = System.currentTimeMillis()
+                    val nudgeCooldownElapsed = signInNudgeDismissedAtMs <= 0L ||
+                        (nowMs - signInNudgeDismissedAtMs) >= 3_600_000L
+                    if (sessionLocalStrokes >= 3 &&
+                        updated.unpublishedStrokes.isNotEmpty() &&
+                        nudgeCooldownElapsed &&
+                        !isSigningIn &&
+                        !showSignInSheet &&
+                        !showLocalNudgeDialog
+                    ) {
+                        signInNudgeDismissedAtMs = nowMs
+                        localStore.dismissSignInNudge(nowMs)
                         showLocalNudgeDialog = true
                     }
                     if (unlocked != null) {
@@ -1523,6 +1532,11 @@ fun GuestWallScreen(
                 }
             }
             val signInCta: @Composable (Modifier) -> Unit = { ctaModifier ->
+                val pillDescription = if (unsyncedLocalCount > 0) {
+                    stringResource(R.string.local_only_banner_text, unsyncedLocalCount)
+                } else {
+                    stringResource(R.string.local_mode_banner_text)
+                }
                 Button(
                     onClick = {
                         openSignInSheet(
@@ -1536,7 +1550,9 @@ fun GuestWallScreen(
                         containerColor = if (unsyncedLocalCount > 0) TerracottaPrimary else EspressoInk,
                         contentColor = LimestonePaperLight
                     ),
-                    modifier = ctaModifier.testTag("guest_sign_in_button")
+                    modifier = ctaModifier
+                        .semantics { contentDescription = pillDescription }
+                        .testTag("guest_sign_in_button")
                 ) {
                     if (isSigningIn) {
                         CircularProgressIndicator(
@@ -1545,15 +1561,36 @@ fun GuestWallScreen(
                             strokeWidth = 2.dp
                         )
                     } else {
-                        Text(
-                            text = if (unsyncedLocalCount > 0) {
-                                stringResource(R.string.action_sign_in_with_count, unsyncedLocalCount)
-                            } else {
-                                stringResource(R.string.action_sign_in_short)
-                            },
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (unsyncedLocalCount > 0) LimestonePaperLight else OchreGold
+                                    )
+                            )
+                            if (isWideScreen) {
+                                Text(
+                                    text = stringResource(R.string.local_pill_prefix),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = LimestonePaperLight.copy(alpha = 0.82f),
+                                    maxLines = 1
+                                )
+                            }
+                            Text(
+                                text = if (unsyncedLocalCount > 0) {
+                                    stringResource(R.string.action_sign_in_with_count, unsyncedLocalCount)
+                                } else {
+                                    stringResource(R.string.action_sign_in_short)
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -1583,81 +1620,6 @@ fun GuestWallScreen(
                 ) {
                     topNavPills()
                     signInCta(Modifier)
-                }
-            }
-
-            // Persistent Sign-In Bar along the top while signed out
-            val localDraftCount = localState.strokes.size
-            AnimatedVisibility(
-                visible = !isGazer,
-                enter = slideInVertically { -it / 2 } + fadeIn(),
-                exit = slideOutVertically { -it / 2 } + fadeOut()
-            ) {
-                Surface(
-                    color = EspressoInk.copy(alpha = 0.94f),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(
-                        width = if (localDraftCount > 0) 1.5.dp else 1.dp,
-                        color = if (localDraftCount > 0) TerracottaPrimary else OchreGold.copy(alpha = 0.55f)
-                    ),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .widthIn(max = 560.dp)
-                        .testTag("guest_local_only_banner")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            color = if (localDraftCount > 0) TerracottaPrimary else OchreGold.copy(alpha = 0.22f),
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    if (localDraftCount > 0) R.string.local_only_badge else R.string.local_mode_badge
-                                ),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = if (localDraftCount > 0) LimestonePaperLight else OchreGold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
-                        Text(
-                            text = if (localDraftCount > 0) {
-                                stringResource(R.string.local_only_banner_text, localDraftCount)
-                            } else {
-                                stringResource(R.string.local_mode_banner_text)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LimestonePaperLight,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Button(
-                            onClick = {
-                                openSignInSheet(
-                                    if (localDraftCount > 0) SignInContextReason.PUBLISH else SignInContextReason.DEFAULT
-                                )
-                            },
-                            enabled = !isSigningIn,
-                            shape = RoundedCornerShape(50),
-                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = OchreGold,
-                                contentColor = EspressoInk
-                            ),
-                            modifier = Modifier
-                                .height(32.dp)
-                                .testTag("guest_local_banner_sign_in")
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    if (localDraftCount > 0) R.string.action_publish_now else R.string.action_sign_in_short
-                                ),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                            )
-                        }
-                    }
                 }
             }
 
@@ -2956,7 +2918,7 @@ fun GuestWallScreen(
                 localState = localStore.clearAllLocalData()
                 redoStack.clear()
                 sessionLocalStrokes = 0
-                signInNudgeDismissed = false
+                signInNudgeDismissedAtMs = 0L
                 savedCorners = localStore.loadLocalBookmarks()
                 selectedTool = DrawingTool.GRAPHITE_PENCIL
                 selectedColorArgb = AtelierPalette.defaultColorArgb
@@ -2974,14 +2936,16 @@ fun GuestWallScreen(
             localStrokeCount = localState.strokes.size,
             isSigningIn = isSigningIn,
             onSignIn = {
-                signInNudgeDismissed = true
-                localStore.dismissSignInNudge()
+                val nowMs = System.currentTimeMillis()
+                signInNudgeDismissedAtMs = nowMs
+                localStore.dismissSignInNudge(nowMs)
                 showLocalNudgeDialog = false
                 openSignInSheet(SignInContextReason.PUBLISH)
             },
             onKeepDrawingLocally = {
-                signInNudgeDismissed = true
-                localStore.dismissSignInNudge()
+                val nowMs = System.currentTimeMillis()
+                signInNudgeDismissedAtMs = nowMs
+                localStore.dismissSignInNudge(nowMs)
                 showLocalNudgeDialog = false
             }
         )
