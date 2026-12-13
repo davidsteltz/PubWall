@@ -59,6 +59,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,10 +85,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import android.net.Uri
 import com.example.BuildConfig
 import com.example.R
+import com.example.auth.isCurrentUserEmailPasswordAccount
+import com.example.auth.resendCurrentUserEmailVerification
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.example.data.DrawingTool
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PerformanceSettings
@@ -270,6 +276,17 @@ fun ArtistStudioSheet(
     onOpenShortcuts: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val studioScope = rememberCoroutineScope()
+    val currentAuthUser = Firebase.auth.currentUser
+    val showEmailVerifyCard = remember(currentAuthUser?.uid, currentAuthUser?.isEmailVerified) {
+        isCurrentUserEmailPasswordAccount() &&
+            currentAuthUser != null &&
+            !currentAuthUser.isEmailVerified &&
+            !currentAuthUser.email.isNullOrBlank()
+    }
+    var verifyBusy by remember { mutableStateOf(false) }
+    var verifyStatusMessage by remember { mutableStateOf<String?>(null) }
+    var verifyIsError by remember { mutableStateOf(false) }
     var handleDraft by remember(uiState.profile.artistName) {
         mutableStateOf(uiState.profile.artistName)
     }
@@ -366,6 +383,84 @@ fun ArtistStudioSheet(
                                     text = stringResource(R.string.studio_sync_active),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = OnSageContainer
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showEmailVerifyCard && currentAuthUser?.email != null) {
+                item {
+                    val sentText = stringResource(R.string.studio_verify_email_sent)
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("studio_verify_email_card"),
+                        color = OchreContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.studio_verify_email_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = EspressoInk
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            R.string.studio_verify_email_body,
+                                            currentAuthUser.email.orEmpty()
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = OnOchreContainer
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        if (verifyBusy) return@OutlinedButton
+                                        verifyBusy = true
+                                        verifyStatusMessage = null
+                                        verifyIsError = false
+                                        studioScope.launch {
+                                            val result = resendCurrentUserEmailVerification()
+                                            verifyBusy = false
+                                            result.onSuccess {
+                                                verifyIsError = false
+                                                verifyStatusMessage = sentText
+                                            }.onFailure { err ->
+                                                verifyIsError = true
+                                                verifyStatusMessage = err.message ?: "Could not resend link right now."
+                                            }
+                                        }
+                                    },
+                                    enabled = !verifyBusy,
+                                    modifier = Modifier.testTag("studio_verify_email_resend_button"),
+                                    border = BorderStroke(1.dp, EspressoInk.copy(alpha = 0.35f)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.studio_verify_email_resend),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = EspressoInk
+                                    )
+                                }
+                            }
+                            if (verifyStatusMessage != null) {
+                                Text(
+                                    text = verifyStatusMessage.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (verifyIsError) MaterialTheme.colorScheme.error else SageSync
                                 )
                             }
                         }

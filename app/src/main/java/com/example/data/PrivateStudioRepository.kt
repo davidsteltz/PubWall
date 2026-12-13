@@ -39,7 +39,7 @@ class PrivateStudioRepository(
 
     private fun requireUserId(): String {
         val uid = auth.currentUser?.uid
-        check(!uid.isNullOrBlank()) { "Sign in with Google to access Private Studios." }
+        check(!uid.isNullOrBlank()) { "Sign in to access Private Studios." }
         return uid
     }
 

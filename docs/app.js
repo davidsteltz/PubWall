@@ -1,5 +1,5 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=46";
-import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=47";
+import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=26";
 import { StudioSoundEngine } from "./studio-audio.js?v=43";
 import { PresenceNibOverlay } from "./presence.js?v=2";
 import {

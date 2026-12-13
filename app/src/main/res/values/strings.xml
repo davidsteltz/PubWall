@@ -79,7 +79,7 @@
     <string name="gazer_live_badge">READ-ONLY EXPLORE</string>
     <string name="gazer_guest_banner">Live Wall Gazer · Viewing the public wall read-only · Sign in to draw</string>
     <string name="gazer_local_banner">Live Wall Gazer · Viewing the public wall read-only · Sign in to draw</string>
-    <string name="trial_limit_banner">Hourly limit reached · Sign in with Google anytime to sync with the live wall</string>
+    <string name="trial_limit_banner">Hourly limit reached · Sign in anytime to sync with the live wall</string>
     <string name="action_sign_in_short">Sign In</string>
     <string name="action_publish_now">Publish Now</string>
     <string name="action_back_welcome">Back to welcome screen</string>
@@ -108,6 +108,10 @@
     <string name="auth_continue_with_google">Continue with Google</string>
     <string name="auth_or_pubwall_account">OR USE A PUBWALL ACCOUNT</string>
     <string name="auth_tab_create_account">Create Account</string>
+    <string name="studio_verify_email_title">Verify your email</string>
+    <string name="studio_verify_email_body">Check %1$s for your PubWall link so you can always recover your account.</string>
+    <string name="studio_verify_email_resend">Resend Link</string>
+    <string name="studio_verify_email_sent">Verification link sent — check your inbox.</string>
     <string name="auth_artist_signature_optional">Artist Signature (optional)</string>
     <string name="auth_artist_signature_placeholder">e.g. Chalk Wanderer</string>
     <string name="auth_email_label">Email</string>

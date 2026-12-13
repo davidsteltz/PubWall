@@ -108,7 +108,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.DeepLinkSpot
 import com.example.R
 import com.example.audio.StudioSoundEngine
-import com.example.auth.onGoogleSignInClicked
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
 import com.example.data.LocalDeviceWallStore
@@ -747,28 +746,6 @@ fun GuestWallScreen(
         notice = null
         signInSheetReason = reason
         showSignInSheet = true
-    }
-
-    fun triggerGoogleSignIn() {
-        if (isSigningIn) return
-        notice = null
-        isSigningIn = true
-        onGoogleSignInClicked(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                isSigningIn = false
-                onSignedInFromGuest(isGazer)
-            },
-            onAuthError = { msg ->
-                isSigningIn = false
-                notice = msg
-            },
-            scope = scope,
-            onAuthCancelled = {
-                isSigningIn = false
-            }
-        )
     }
 
     fun persistCurrentMediumSettings(
