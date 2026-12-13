@@ -442,7 +442,7 @@ test("Owner can create, list, and delete Saved Corners; cross-user, unauthentica
     bobDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_01").delete()
   );
 
-  // Oversized label, shadow field, future timestamp, and updates MUST FAIL
+  // Oversized label, shadow field, future timestamp, coordinate tampering, and unauthorized updates MUST FAIL
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_long").set({
       ...validBookmark,
@@ -462,8 +462,26 @@ test("Owner can create, list, and delete Saved Corners; cross-user, unauthentica
     })
   );
   await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_01").update({
+      label: "Hijacked",
+    })
+  );
+  await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_01").update({
-      label: "Renamed",
+      label: "Moved",
+      x: 999,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_01").update({
+      label: "",
+    })
+  );
+
+  // Owner label-only rename succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bookmarks").doc("bm_01").update({
+      label: "Renamed Alcove",
     })
   );
 
@@ -956,7 +974,7 @@ test("Private Studios enforce lease allowance, member isolation, invite joins, u
       .set(validStrokePayload(ALICE_UID, { visibility: "public" }))
   );
 
-  // Studio bookmark creation & listing work for owner
+  // Studio bookmark creation, label-only rename & listing work for owner
   await assertSucceeds(
     aliceDb
       .collection("private_studios")
@@ -971,6 +989,22 @@ test("Private Studios enforce lease allowance, member isolation, invite joins, u
         chunkId: "c_0_-1",
         createdAt: now,
       })
+  );
+  await assertSucceeds(
+    aliceDb
+      .collection("private_studios")
+      .doc("studio_alice_1")
+      .collection("bookmarks")
+      .doc("sbm_1")
+      .update({ label: "Studio Portrait" })
+  );
+  await assertFails(
+    aliceDb
+      .collection("private_studios")
+      .doc("studio_alice_1")
+      .collection("bookmarks")
+      .doc("sbm_1")
+      .update({ label: "Moved", x: 500 })
   );
 
   // Bob joins via invite code as collaborator; cannot self-escalate to owner

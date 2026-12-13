@@ -305,6 +305,35 @@ export class CloudWallBridge {
     await this.sdk.deleteDoc(ref);
   }
 
+  async updateBookmarkLabel(uid, bookmarkId, label) {
+    const cleanLabel = String(label || "").trim().replace(/\s+/g, " ").slice(0, 32);
+    if (!cleanLabel) throw new Error("Spot name cannot be empty.");
+    const ref = this.sdk.doc(this.db, "users", uid, "bookmarks", bookmarkId);
+    try {
+      await this.sdk.updateDoc(ref, { label: cleanLabel });
+    } catch (err) {
+      const code = String(err?.code || "");
+      const msg = String(err?.message || "").toLowerCase();
+      if (code !== "permission-denied" && !msg.includes("permission")) throw err;
+      const snap = await this.sdk.getDoc(ref);
+      if (!snap.exists()) throw new Error("Pinned spot no longer exists.");
+      const d = snap.data() || {};
+      const clampedX = Math.max(-999000, Math.min(999000, Number(d.x) || 0));
+      const clampedY = Math.max(-999000, Math.min(999000, Number(d.y) || 0));
+      const clampedZ = Math.max(0.15, Math.min(8, Number(d.zoom) || 1));
+      const payload = {
+        label: cleanLabel,
+        x: clampedX,
+        y: clampedY,
+        zoom: clampedZ,
+        chunkId: String(d.chunkId || chunkIdFor(clampedX, clampedY)),
+        createdAt: d.createdAt || this.sdk.serverTimestamp()
+      };
+      await this.sdk.deleteDoc(ref);
+      await this.sdk.setDoc(ref, payload);
+    }
+  }
+
   /**
    * Ultra-low-read delta wall subscription:
    * - When `sinceMs > 0` (hydrated from CDN `wall-seed.json` or local cache), only streams
@@ -1500,6 +1529,35 @@ export class CloudWallBridge {
 
   async deleteStudioBookmark(studioId, bookmarkId) {
     await this.sdk.deleteDoc(this.sdk.doc(this.db, "private_studios", studioId, "bookmarks", bookmarkId));
+  }
+
+  async updateStudioBookmarkLabel(studioId, bookmarkId, label) {
+    const cleanLabel = String(label || "").trim().replace(/\s+/g, " ").slice(0, 32);
+    if (!cleanLabel) throw new Error("Spot name cannot be empty.");
+    const ref = this.sdk.doc(this.db, "private_studios", studioId, "bookmarks", bookmarkId);
+    try {
+      await this.sdk.updateDoc(ref, { label: cleanLabel });
+    } catch (err) {
+      const code = String(err?.code || "");
+      const msg = String(err?.message || "").toLowerCase();
+      if (code !== "permission-denied" && !msg.includes("permission")) throw err;
+      const snap = await this.sdk.getDoc(ref);
+      if (!snap.exists()) throw new Error("Pinned spot no longer exists.");
+      const d = snap.data() || {};
+      const clampedX = Math.max(-999000, Math.min(999000, Number(d.x) || 0));
+      const clampedY = Math.max(-999000, Math.min(999000, Number(d.y) || 0));
+      const clampedZ = Math.max(0.15, Math.min(8, Number(d.zoom) || 1));
+      const payload = {
+        label: cleanLabel,
+        x: clampedX,
+        y: clampedY,
+        zoom: clampedZ,
+        chunkId: String(d.chunkId || chunkIdFor(clampedX, clampedY)),
+        createdAt: d.createdAt || this.sdk.serverTimestamp()
+      };
+      await this.sdk.deleteDoc(ref);
+      await this.sdk.setDoc(ref, payload);
+    }
   }
 
   async adminUpdateUserLeaseSlots(targetUid, newSlots) {

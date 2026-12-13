@@ -6122,42 +6122,92 @@ async function pinCurrentCorner(label) {
 
 async function renameCornerById(bookmarkId, newLabel) {
   const cleanLabel = String(newLabel || "").trim().replace(/\s+/g, " ").slice(0, 32);
-  if (!cleanLabel) return;
+  if (!cleanLabel) {
+    if (state.activeModal === "atlas") renderModal();
+    return false;
+  }
   const activeStudio = activePrivateStudio();
   if (activeStudio && state.user) {
     if (isCurrentSpaceReadOnly()) {
       showNotice("Cannot edit corners in a read-only studio.");
+      if (state.activeModal === "atlas") renderModal();
+      return false;
+    }
+    const prevBookmarks = state.studioBookmarks;
+    state.studioBookmarks = state.studioBookmarks.map((b) => (b.id === bookmarkId ? { ...b, label: cleanLabel } : b));
+    try {
+      await cloud.updateStudioBookmarkLabel(activeStudio.id, bookmarkId, cleanLabel);
+      showNotice(`Renamed spot to "${cleanLabel}"`);
+      return true;
+    } catch (err) {
+      state.studioBookmarks = prevBookmarks;
+      showNotice(err?.message || "Unable to rename studio bookmark.");
+      if (state.activeModal === "atlas") renderModal();
+      return false;
+    }
+  }
+  if (state.user) {
+    const prevBookmarks = state.cloudBookmarks;
+    state.cloudBookmarks = state.cloudBookmarks.map((b) => (b.id === bookmarkId ? { ...b, label: cleanLabel } : b));
+    try {
+      await cloud.updateBookmarkLabel(state.user.uid, bookmarkId, cleanLabel);
+      showNotice(`Renamed spot to "${cleanLabel}"`);
+      return true;
+    } catch (err) {
+      state.cloudBookmarks = prevBookmarks;
+      showNotice(err?.message || "Unable to rename bookmark.");
+      if (state.activeModal === "atlas") renderModal();
+      return false;
+    }
+  }
+  let changed = false;
+  localStore.bookmarks = localStore.bookmarks.map((b) => {
+    if (b.id === bookmarkId) {
+      changed = true;
+      return { ...b, label: cleanLabel };
+    }
+    return b;
+  });
+  if (changed) {
+    saveLocalStore(localStore);
+    showNotice(`Renamed spot to "${cleanLabel}"`);
+    return true;
+  }
+  return false;
+}
+
+async function deleteCornerById(bookmarkId) {
+  const activeStudio = activePrivateStudio();
+  if (activeStudio && state.user) {
+    if (isCurrentSpaceReadOnly()) {
+      showNotice("Cannot remove corners in a read-only studio.");
       return;
     }
     try {
-      await cloud.updateStudioBookmarkLabel(activeStudio.id, bookmarkId, cleanLabel);
-      showNotice(`Renamed corner to "${cleanLabel}"`);
+      await cloud.deleteStudioBookmark(activeStudio.id, bookmarkId);
+      state.studioBookmarks = state.studioBookmarks.filter((b) => b.id !== bookmarkId);
+      showNotice("Removed pinned spot");
       if (state.activeModal === "atlas") renderModal();
     } catch (err) {
-      showNotice(err?.message || "Unable to rename studio bookmark.");
+      showNotice(err?.message || "Unable to remove studio bookmark.");
     }
     return;
   }
   if (state.user) {
     try {
-      await cloud.updateBookmarkLabel(state.user.uid, bookmarkId, cleanLabel);
-      showNotice(`Renamed corner to "${cleanLabel}"`);
+      await cloud.deleteBookmark(state.user.uid, bookmarkId);
+      state.cloudBookmarks = state.cloudBookmarks.filter((b) => b.id !== bookmarkId);
+      showNotice("Removed pinned spot");
       if (state.activeModal === "atlas") renderModal();
     } catch (err) {
-      showNotice(err?.message || "Unable to rename bookmark.");
+      showNotice(err?.message || "Unable to remove bookmark.");
     }
   } else {
-    let changed = false;
-    localStore.bookmarks = localStore.bookmarks.map((b) => {
-      if (b.id === bookmarkId) {
-        changed = true;
-        return { ...b, label: cleanLabel };
-      }
-      return b;
-    });
-    if (changed) {
+    const prevLen = localStore.bookmarks.length;
+    localStore.bookmarks = localStore.bookmarks.filter((b) => b.id !== bookmarkId);
+    if (localStore.bookmarks.length !== prevLen) {
       saveLocalStore(localStore);
-      showNotice(`Renamed corner to "${cleanLabel}"`);
+      showNotice("Removed pinned spot");
       if (state.activeModal === "atlas") renderModal();
     }
   }
@@ -6815,7 +6865,7 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
 
   const isInteractiveControl = (target) => {
     if (!(target instanceof Element)) return false;
-    return Boolean(target.closest("input, textarea, select, canvas"));
+    return Boolean(target.closest("input, textarea, select, canvas, [data-edit-corner], [data-delete-corner], .corner-actions, .corner-label-edit"));
   };
 
   const resetVisuals = () => {
@@ -7011,6 +7061,10 @@ function openModal(name) {
 }
 
 function closeModal() {
+  const activeRenameInput = modalRoot.querySelector(".corner-card.editing .corner-edit-input");
+  if (activeRenameInput) {
+    try { activeRenameInput.blur(); } catch {}
+  }
   stopTimelapse();
   const wasAdmin = state.activeModal === "admin";
   state.activeModal = null;
@@ -7045,8 +7099,9 @@ function renderModal(options = {}) {
     return;
   }
 
-  // Never interrupt active scrolling or pointer clicks inside an open modal with background Firestore snapshots
-  if (options.liveUpdate && (modalPointerActive || modalScrollCooldownTimer)) {
+  // Never interrupt active scrolling, pointer clicks, or inline spot renaming inside an open modal with background Firestore snapshots
+  const hasActiveInlineEdit = Boolean(document.getElementById("modal-sheet")?.querySelector(".corner-card.editing"));
+  if (options.liveUpdate && (modalPointerActive || modalScrollCooldownTimer || hasActiveInlineEdit)) {
     modalPendingLiveRefresh = true;
     return;
   }
@@ -8569,53 +8624,104 @@ function renderModal(options = {}) {
       };
     });
 
+    const stopCardActionPropagation = (el) => {
+      ["pointerdown", "mousedown", "touchstart"].forEach((evtName) => {
+        el.addEventListener(evtName, (ev) => ev.stopPropagation(), { passive: true });
+      });
+    };
+
+    modalRoot.querySelectorAll(".corner-edit-input").forEach((inp) => {
+      stopCardActionPropagation(inp);
+      inp.addEventListener("click", (ev) => ev.stopPropagation());
+    });
+
     modalRoot.querySelectorAll("[data-edit-corner]").forEach((btn) => {
+      stopCardActionPropagation(btn);
       btn.onclick = (e) => {
         e.stopPropagation();
         const cornerId = btn.dataset.editCorner;
-        const card = modalRoot.querySelector(`[data-corner-id="${cornerId}"]`);
+        const card = btn.closest(".corner-card");
         if (!card) return;
-        card.classList.add("editing");
         const viewDiv = card.querySelector(".corner-label-view");
         const editDiv = card.querySelector(".corner-label-edit");
         const input = card.querySelector(".corner-edit-input");
         const editBtn = card.querySelector("[data-edit-corner]");
+        const deleteBtn = card.querySelector("[data-delete-corner]");
+        const titleEl = viewDiv ? viewDiv.querySelector(".medium-name") : null;
+        const corner = cornersById.get(cornerId);
+        const initialLabel = corner?.label || titleEl?.textContent || "";
+
+        card.classList.add("editing");
         if (viewDiv) viewDiv.classList.add("hidden");
         if (editDiv) editDiv.classList.remove("hidden");
         if (editBtn) editBtn.classList.add("hidden");
-        if (input) {
-          input.focus();
-          input.select();
-          const commitEdit = () => {
-            if (!card.classList.contains("editing")) return;
-            card.classList.remove("editing");
-            const val = input.value.trim();
-            const original = cornersById.get(cornerId)?.label || "";
-            if (val && val !== original) {
-              renameCornerById(cornerId, val);
-            } else {
-              renderModal();
-            }
-          };
-          input.onkeydown = (ev) => {
-            ev.stopPropagation();
-            if (ev.key === "Enter") {
-              ev.preventDefault();
-              input.blur();
-            } else if (ev.key === "Escape") {
-              ev.preventDefault();
-              card.classList.remove("editing");
-              renderModal();
-            }
-          };
-          input.onblur = () => {
+        if (!input) return;
+
+        input.value = initialLabel;
+        input.focus();
+        input.select();
+
+        let settled = false;
+        const finishUiInPlace = (displayLabel) => {
+          card.classList.remove("editing");
+          if (titleEl) titleEl.textContent = displayLabel;
+          input.value = displayLabel;
+          if (editBtn) {
+            editBtn.classList.remove("hidden");
+            editBtn.setAttribute("aria-label", `Rename pinned spot ${displayLabel}`);
+          }
+          if (deleteBtn) {
+            deleteBtn.setAttribute("aria-label", `Remove corner ${displayLabel}`);
+          }
+          if (viewDiv) viewDiv.classList.remove("hidden");
+          if (editDiv) editDiv.classList.add("hidden");
+          lastRenderedModalHtml = "";
+        };
+
+        const cancelEdit = () => {
+          if (settled || !card.classList.contains("editing")) return;
+          settled = true;
+          const fallbackLabel = cornersById.get(cornerId)?.label || initialLabel || "Pinned Spot";
+          finishUiInPlace(fallbackLabel);
+          flushDeferredModalRefresh();
+        };
+
+        const commitEdit = () => {
+          if (settled || !card.classList.contains("editing")) return;
+          settled = true;
+          const cleanVal = String(input.value || "").trim().replace(/\s+/g, " ").slice(0, 32);
+          const currentCorner = cornersById.get(cornerId);
+          const originalClean = String(currentCorner?.label || initialLabel || "").trim().replace(/\s+/g, " ").slice(0, 32);
+          if (!cleanVal || cleanVal === originalClean) {
+            finishUiInPlace(currentCorner?.label || initialLabel || "Pinned Spot");
+            flushDeferredModalRefresh();
+            return;
+          }
+          if (currentCorner) currentCorner.label = cleanVal;
+          finishUiInPlace(cleanVal);
+          renameCornerById(cornerId, cleanVal).finally(() => {
+            flushDeferredModalRefresh();
+          });
+        };
+
+        input.onkeydown = (ev) => {
+          ev.stopPropagation();
+          if (ev.key === "Enter") {
+            ev.preventDefault();
             commitEdit();
-          };
-        }
+          } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            cancelEdit();
+          }
+        };
+        input.onblur = () => {
+          commitEdit();
+        };
       };
     });
 
     modalRoot.querySelectorAll("[data-delete-corner]").forEach((btn) => {
+      stopCardActionPropagation(btn);
       btn.onclick = (e) => {
         e.stopPropagation();
         deleteCornerById(btn.dataset.deleteCorner);
