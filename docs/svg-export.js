@@ -269,32 +269,50 @@ export function buildSelectionSvg(strokes, options = {}) {
   return {
     svg: lines.join("\n"),
     strokeCount: valid.length,
+    artistCount: artistGroups.size,
     width: Math.round(width),
     height: Math.round(height)
   };
 }
 
-export async function exportStrokesAsSvg(strokes, options = {}) {
+export function prepareSelectionSvgDownload(strokes, options = {}) {
   const built = buildSelectionSvg(strokes, options);
   if (!built) return { ok: false, reason: "empty" };
-
   const slug = sanitizeSvgId(options.slug || "pubwall-selection", "pubwall-selection");
   const filename = `${slug}.svg`;
   const blob = new Blob([built.svg], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  return {
+    ok: true,
+    svg: built.svg,
+    blob,
+    url,
+    filename,
+    strokeCount: built.strokeCount,
+    artistCount: built.artistCount,
+    width: built.width,
+    height: built.height,
+    byteSize: blob.size
+  };
+}
 
+export function exportStrokesAsSvg(strokes, options = {}) {
+  const prepared = prepareSelectionSvgDownload(strokes, options);
+  if (!prepared.ok) return prepared;
   try {
-    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.rel = "noopener";
+    a.href = prepared.url;
+    a.download = prepared.filename;
     a.style.display = "none";
     document.body.appendChild(a);
     a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
-    return { ok: true, shared: false, strokeCount: built.strokeCount, filename };
+    setTimeout(() => {
+      try { a.remove(); } catch {}
+      try { URL.revokeObjectURL(prepared.url); } catch {}
+    }, 1500);
+    return { ok: true, shared: false, strokeCount: prepared.strokeCount, filename: prepared.filename };
   } catch (err) {
+    try { URL.revokeObjectURL(prepared.url); } catch {}
     return { ok: false, reason: err?.message || "export_failed" };
   }
 }

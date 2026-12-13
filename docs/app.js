@@ -1,5 +1,5 @@
 import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=49";
-import { exportStrokesAsSvg } from "./svg-export.js?v=2";
+import { prepareSelectionSvgDownload } from "./svg-export.js?v=3";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=27";
 import { StudioSoundEngine } from "./studio-audio.js?v=43";
 import { PresenceNibOverlay } from "./presence.js?v=2";
@@ -614,6 +614,7 @@ const state = {
   postcardShowCoords: true,
   postcardShowDate: true,
   postcardShowArtists: false,
+  svgExportData: null,
   deleteBusy: false,
   adminReports: [],
   adminArtists: [],
@@ -6126,17 +6127,12 @@ function renderHUD() {
     }
     const exportSingleSvgBtn = document.getElementById("btn-inspector-export-svg");
     if (exportSingleSvgBtn && exportableStrokes.length > 0) {
-      exportSingleSvgBtn.onclick = async () => {
-        const res = await exportStrokesAsSvg(exportableStrokes, {
+      exportSingleSvgBtn.onclick = () => {
+        openSvgExportModal(exportableStrokes, {
           title: `PubWall — ${t.authorName}`,
           sectorLabel: secLabel,
           slug: `pubwall-${t.authorName}-${secLabel}`
         });
-        if (res.ok) {
-          showNotice(`Exported ${res.strokeCount} stroke${res.strokeCount === 1 ? "" : "s"} as SVG`);
-        } else {
-          showNotice("Could not export SVG for this selection");
-        }
       };
     }
     const modDeleteBtn = document.getElementById("btn-inspector-mod-delete");
@@ -6216,18 +6212,13 @@ function renderHUD() {
     };
     const exportAreaSvgBtn = document.getElementById("btn-inspector-export-svg");
     if (exportAreaSvgBtn) {
-      exportAreaSvgBtn.onclick = async () => {
+      exportAreaSvgBtn.onclick = () => {
         const spaceTitle = inPrivate && activeStudio?.name ? activeStudio.name : "PubWall Selection";
-        const res = await exportStrokesAsSvg(area.strokes, {
+        openSvgExportModal(area.strokes, {
           title: `${spaceTitle} (${secLabel})`,
           sectorLabel: secLabel,
           slug: `pubwall-area-${secLabel}`
         });
-        if (res.ok) {
-          showNotice(`Exported ${res.strokeCount} stroke${res.strokeCount === 1 ? "" : "s"} as SVG`);
-        } else {
-          showNotice("Could not export SVG for this selection");
-        }
       };
     }
     const delAreaBtn = document.getElementById("btn-inspector-delete-area");
@@ -7614,6 +7605,28 @@ function openPostcardStudio() {
   openModal("postcard");
 }
 
+function releaseSvgExportData() {
+  if (state.svgExportData?.url) {
+    try { URL.revokeObjectURL(state.svgExportData.url); } catch {}
+  }
+  state.svgExportData = null;
+}
+
+function openSvgExportModal(strokesList, opts = {}) {
+  const prepared = prepareSelectionSvgDownload(strokesList, opts);
+  if (!prepared.ok) {
+    showNotice("Could not build vector SVG for this selection.");
+    return;
+  }
+  releaseSvgExportData();
+  state.svgExportData = {
+    ...prepared,
+    title: opts.title || "PubWall Vector Selection",
+    sectorLabel: opts.sectorLabel || ""
+  };
+  openModal("svg_export");
+}
+
 function exportViewportPostcard(opts = getPostcardOptions(), { preferShare = false } = {}) {
   let off = null;
   const releaseOff = () => {
@@ -7664,12 +7677,13 @@ function exportViewportPostcard(opts = getPostcardOptions(), { preferShare = fal
         const a = document.createElement("a");
         a.href = url;
         a.download = filename;
-        a.rel = "noopener";
         a.style.display = "none";
         document.body.appendChild(a);
         a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        setTimeout(() => {
+          try { a.remove(); } catch {}
+          try { URL.revokeObjectURL(url); } catch {}
+        }, 2000);
         showNotice(`Downloaded ${filename}`);
       }, "image/png");
     } else {
@@ -8016,6 +8030,9 @@ function openModal(name) {
   stopTimelapse();
   stopGalleryStroll(false);
   const prev = state.activeModal;
+  if (prev === "svg_export" && name !== "svg_export") {
+    releaseSvgExportData();
+  }
   if (!prev && document.activeElement instanceof HTMLElement && !modalRoot.contains(document.activeElement)) {
     modalTriggerEl = document.activeElement;
   }
@@ -8071,6 +8088,7 @@ function closeModal() {
   state.studioLinkBusy = false;
   state.studioLinkError = "";
   state.studioLinkSuccess = "";
+  releaseSvgExportData();
   lastRenderedModalType = null;
   lastRenderedModalHtml = "";
   modalPointerActive = false;
@@ -9404,6 +9422,35 @@ function renderModal(options = {}) {
       <div class="sheet-actions" style="display:flex;gap:8px;margin-top:4px;">
         <button type="button" class="btn terracotta full" id="btn-postcard-export" style="flex:1;">Download Postcard PNG</button>
         ${(typeof navigator !== "undefined" && typeof navigator.share === "function") ? `<button type="button" class="btn" id="btn-postcard-share">Share…</button>` : ""}
+      </div>
+    `;
+  } else if (state.activeModal === "svg_export" && state.svgExportData) {
+    const data = state.svgExportData;
+    const kb = data.byteSize >= 1024 ? `${(data.byteSize / 1024).toFixed(1)} KB` : `${data.byteSize} B`;
+    const canSaveAs = typeof window !== "undefined" && typeof window.showSaveFilePicker === "function";
+    inner = `
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title" id="modal-sheet-title">Vector SVG Export</h2>
+          <p class="sheet-subtitle">Clean scalable paths grouped by artist layer — ready for Illustrator, Figma, or Inkscape.</p>
+        </div>
+        <button class="minimap-close" id="btn-close-modal" aria-label="Close Vector SVG Export">✕</button>
+      </div>
+
+      <div class="svg-preview-wrap">
+        <img class="svg-preview-img" src="${escapeHtml(data.url)}" alt="Preview of selected strokes as vector SVG" />
+      </div>
+
+      <div class="svg-meta-row">
+        <span class="svg-meta-file">${escapeHtml(data.filename)}</span>
+        <span class="svg-meta-stats">${data.strokeCount} stroke${data.strokeCount === 1 ? "" : "s"} · ${data.artistCount} layer${data.artistCount === 1 ? "" : "s"} · ${data.width}×${data.height} · ${kb}</span>
+      </div>
+
+      <div class="sheet-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+        <a class="btn terracotta full" id="btn-svg-download-link" href="${escapeHtml(data.url)}" download="${escapeHtml(data.filename)}" style="flex:1;min-width:160px;text-decoration:none;text-align:center;">Download .SVG</a>
+        ${canSaveAs ? `<button type="button" class="btn" id="btn-svg-save-as">Save As…</button>` : ""}
+        <button type="button" class="btn" id="btn-svg-copy">Copy SVG</button>
       </div>
     `;
   } else if (state.activeModal === "private_studios") {
@@ -11191,6 +11238,44 @@ function renderModal(options = {}) {
         const opts = getPostcardOptions();
         closeModal();
         exportViewportPostcard(opts, { preferShare: true });
+      };
+    }
+  } else if (state.activeModal === "svg_export" && state.svgExportData) {
+    const data = state.svgExportData;
+    const dlLink = document.getElementById("btn-svg-download-link");
+    if (dlLink) {
+      dlLink.onclick = () => {
+        showNotice(`Downloading ${data.filename}…`);
+      };
+    }
+    const saveAsBtn = document.getElementById("btn-svg-save-as");
+    if (saveAsBtn && typeof window.showSaveFilePicker === "function") {
+      saveAsBtn.onclick = async () => {
+        try {
+          const handle = await window.showSaveFilePicker({
+            suggestedName: data.filename,
+            types: [{ description: "Scalable Vector Graphics (.svg)", accept: { "image/svg+xml": [".svg"] } }]
+          });
+          const writable = await handle.createWritable();
+          await writable.write(data.blob);
+          await writable.close();
+          showNotice(`Saved ${handle.name || data.filename}!`);
+        } catch (err) {
+          if (err?.name !== "AbortError") {
+            showNotice("Save canceled — you can also click Download .SVG or Copy SVG.");
+          }
+        }
+      };
+    }
+    const copyBtn = document.getElementById("btn-svg-copy");
+    if (copyBtn) {
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(data.svg);
+          showNotice("Copied raw SVG vector code to clipboard!");
+        } catch {
+          showNotice("Unable to access clipboard — use Download .SVG instead.");
+        }
       };
     }
   }

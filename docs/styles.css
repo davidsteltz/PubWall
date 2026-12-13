@@ -5300,3 +5300,56 @@ textarea:focus-visible,
   height: 16px;
   margin: 0;
 }
+
+.svg-preview-wrap {
+  width: 100%;
+  min-height: 180px;
+  max-height: 290px;
+  border-radius: 14px;
+  border: 1.5px solid var(--limestone-border);
+  background-color: var(--limestone-paper);
+  background-image:
+    linear-gradient(45deg, rgba(35, 29, 25, 0.045) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(35, 29, 25, 0.045) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(35, 29, 25, 0.045) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(35, 29, 25, 0.045) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow: hidden;
+}
+
+.svg-preview-img {
+  max-width: 100%;
+  max-height: 256px;
+  width: auto;
+  height: auto;
+  display: block;
+  object-fit: contain;
+}
+
+.svg-meta-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--limestone-surface);
+  border: 1px solid var(--limestone-border);
+}
+
+.svg-meta-file {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--espresso);
+  word-break: break-all;
+}
+
+.svg-meta-stats {
+  font-size: 12px;
+  color: var(--muted);
+}
