@@ -1,5 +1,5 @@
 import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=49";
-import { exportStrokesAsSvg } from "./svg-export.js?v=1";
+import { exportStrokesAsSvg } from "./svg-export.js?v=2";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=27";
 import { StudioSoundEngine } from "./studio-audio.js?v=43";
 import { PresenceNibOverlay } from "./presence.js?v=2";
@@ -7614,7 +7614,7 @@ function openPostcardStudio() {
   openModal("postcard");
 }
 
-function exportViewportPostcard(opts = getPostcardOptions()) {
+function exportViewportPostcard(opts = getPostcardOptions(), { preferShare = false } = {}) {
   let off = null;
   const releaseOff = () => {
     if (off) {
@@ -7644,7 +7644,7 @@ function exportViewportPostcard(opts = getPostcardOptions()) {
         releaseOff();
         if (!blob) return;
         const file = typeof File !== "undefined" ? new File([blob], filename, { type: "image/png" }) : null;
-        if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+        if (preferShare && file && navigator.canShare && navigator.canShare({ files: [file] })) {
           try {
             await navigator.share({
               files: [file],
@@ -7664,11 +7664,13 @@ function exportViewportPostcard(opts = getPostcardOptions()) {
         const a = document.createElement("a");
         a.href = url;
         a.download = filename;
+        a.rel = "noopener";
+        a.style.display = "none";
         document.body.appendChild(a);
         a.click();
         a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 4000);
-        showNotice("Saved PubWall Postcard PNG!");
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        showNotice(`Downloaded ${filename}`);
       }, "image/png");
     } else {
       const a = document.createElement("a");
@@ -9400,7 +9402,8 @@ function renderModal(options = {}) {
       </div>
 
       <div class="sheet-actions" style="display:flex;gap:8px;margin-top:4px;">
-        <button type="button" class="btn terracotta full" id="btn-postcard-export">Save / Share Postcard PNG</button>
+        <button type="button" class="btn terracotta full" id="btn-postcard-export" style="flex:1;">Download Postcard PNG</button>
+        ${(typeof navigator !== "undefined" && typeof navigator.share === "function") ? `<button type="button" class="btn" id="btn-postcard-share">Share…</button>` : ""}
       </div>
     `;
   } else if (state.activeModal === "private_studios") {
@@ -11179,7 +11182,15 @@ function renderModal(options = {}) {
       exportNowBtn.onclick = () => {
         const opts = getPostcardOptions();
         closeModal();
-        exportViewportPostcard(opts);
+        exportViewportPostcard(opts, { preferShare: false });
+      };
+    }
+    const shareNowBtn = document.getElementById("btn-postcard-share");
+    if (shareNowBtn) {
+      shareNowBtn.onclick = () => {
+        const opts = getPostcardOptions();
+        closeModal();
+        exportViewportPostcard(opts, { preferShare: true });
       };
     }
   }

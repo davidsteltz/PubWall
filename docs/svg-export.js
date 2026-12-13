@@ -41,8 +41,9 @@ function sanitizeSvgId(raw, fallback = "layer") {
   const clean = String(raw || "")
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/-{2,}/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 32);
+    .slice(0, 48);
   return clean || fallback;
 }
 
@@ -282,26 +283,16 @@ export async function exportStrokesAsSvg(strokes, options = {}) {
   const blob = new Blob([built.svg], { type: "image/svg+xml;charset=utf-8" });
 
   try {
-    const file = typeof File !== "undefined" ? new File([blob], filename, { type: "image/svg+xml" }) : null;
-    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
-      try {
-        await navigator.share({
-          files: [file],
-          title: options.title || "PubWall Vector SVG"
-        });
-        return { ok: true, shared: true, strokeCount: built.strokeCount, filename };
-      } catch {
-        // User dismissed share or share rejected svg; fall back to clean download
-      }
-    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = filename;
+    a.rel = "noopener";
+    a.style.display = "none";
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
     return { ok: true, shared: false, strokeCount: built.strokeCount, filename };
   } catch (err) {
     return { ok: false, reason: err?.message || "export_failed" };
