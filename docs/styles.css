@@ -2481,7 +2481,7 @@ body.stroke-live .minimap-card.hud-edge-hide {
 
 /* Wall Archive Time-Lapse Theater */
 .timelapse-card {
-  background: var(--charcoal-panel);
+  background: var(--charcoal);
   color: var(--limestone-paper);
   border: 1px solid rgba(201, 142, 52, 0.55);
   border-radius: 18px;
@@ -3181,8 +3181,9 @@ textarea:focus-visible,
 }
 
 .ps-space-card.active {
-  border: 1.6px solid var(--terracotta);
-  background: rgba(184, 74, 50, 0.06);
+  border: 2px solid var(--terracotta);
+  background: rgba(184, 74, 50, 0.08);
+  box-shadow: 0 0 0 2px rgba(184, 74, 50, 0.16);
 }
 
 .ps-space-main {
@@ -3268,10 +3269,11 @@ textarea:focus-visible,
 }
 
 .ps-tone-swatch {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 11px;
+  padding: 10px 28px 10px 11px;
   min-height: 48px;
   border-radius: 12px;
   border: 1.5px solid var(--limestone-border);
@@ -3290,9 +3292,26 @@ textarea:focus-visible,
 }
 
 .ps-tone-swatch.selected {
-  border-color: var(--terracotta);
-  background: rgba(184, 74, 50, 0.09);
-  box-shadow: 0 0 0 1px rgba(184, 74, 50, 0.25);
+  border: 2px solid var(--terracotta);
+  background: rgba(184, 74, 50, 0.11);
+  box-shadow: 0 0 0 2px rgba(184, 74, 50, 0.22);
+}
+
+.ps-tone-swatch.selected::after {
+  content: "✓";
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--terracotta);
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 18px;
+  text-align: center;
+  box-shadow: 0 1px 3px rgba(35, 29, 25, 0.24);
 }
 
 .ps-tone-swatch:disabled {
@@ -3644,7 +3663,8 @@ textarea:focus-visible,
 .atlas-tab.active {
   background: var(--limestone-paper);
   color: var(--ink);
-  box-shadow: 0 1px 4px rgba(35, 29, 25, 0.12);
+  border: 1px solid rgba(35, 29, 25, 0.14);
+  box-shadow: 0 2px 7px rgba(35, 29, 25, 0.14);
 }
 
 .atlas-tab:focus-visible {
@@ -4237,7 +4257,8 @@ textarea:focus-visible,
 .atlas-tab.active {
   background: var(--limestone-paper);
   color: var(--ink);
-  box-shadow: 0 1px 4px rgba(35, 29, 25, 0.12);
+  border: 1px solid rgba(35, 29, 25, 0.14);
+  box-shadow: 0 2px 7px rgba(35, 29, 25, 0.14);
 }
 
 .atlas-tab:focus-visible {
@@ -4786,7 +4807,7 @@ textarea:focus-visible,
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
-  box-shadow: var(--shadow-md);
+  box-shadow: 0 8px 22px rgba(35, 29, 25, 0.26);
   cursor: pointer;
   transition: transform 120ms ease, background-color 140ms ease, border-color 140ms ease;
 }
@@ -4951,7 +4972,8 @@ textarea:focus-visible,
 .auth-tab-btn.active {
   background: #FFFFFF;
   color: var(--espresso);
-  box-shadow: 0 2px 6px rgba(35, 29, 25, 0.08);
+  border: 1px solid rgba(35, 29, 25, 0.14);
+  box-shadow: 0 2px 8px rgba(35, 29, 25, 0.12);
 }
 
 .auth-form {
@@ -5060,7 +5082,7 @@ textarea:focus-visible,
   padding: 14px;
   border-radius: 16px;
   background: var(--limestone-surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--limestone-border);
 }
 
 .account-link-row {
@@ -5124,7 +5146,7 @@ textarea:focus-visible,
   width: 100%;
   border-radius: 14px;
   overflow: hidden;
-  border: 1px solid var(--border);
+  border: 1px solid var(--limestone-border);
   background: #E9E1D4;
   box-shadow: 0 6px 18px rgba(35, 29, 25, 0.12);
   aspect-ratio: 4 / 3;
@@ -5158,11 +5180,12 @@ textarea:focus-visible,
 }
 
 .postcard-frame-chip {
-  border: 1.5px solid var(--border);
-  background: var(--limestone-surface);
+  position: relative;
+  border: 1.5px solid var(--limestone-border);
+  background: var(--limestone-paper);
   color: var(--espresso);
   border-radius: 12px;
-  padding: 9px 8px;
+  padding: 10px 8px 9px;
   font-family: inherit;
   font-size: 12px;
   font-weight: 700;
@@ -5170,20 +5193,48 @@ textarea:focus-visible,
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-  transition: border-color 0.14s ease, background 0.14s ease;
+  gap: 6px;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+}
+
+.postcard-frame-chip:hover {
+  border-color: rgba(184, 74, 50, 0.55);
 }
 
 .postcard-frame-chip.active {
-  border-color: var(--terracotta);
-  background: rgba(181, 83, 47, 0.10);
+  border: 2px solid var(--terracotta);
+  background: rgba(184, 74, 50, 0.12);
+  color: var(--terracotta);
+  box-shadow: 0 0 0 2px rgba(184, 74, 50, 0.24), 0 4px 10px rgba(35, 29, 25, 0.10);
+}
+
+.postcard-frame-chip.active::after {
+  content: "✓";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--terracotta);
+  color: #FFFFFF;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 17px;
+  text-align: center;
+  box-shadow: 0 1px 3px rgba(35, 29, 25, 0.24);
 }
 
 .postcard-frame-swatch {
-  width: 34px;
-  height: 24px;
+  width: 38px;
+  height: 26px;
   border-radius: 5px;
-  border: 1px solid rgba(35, 29, 25, 0.2);
+  border: 1.5px solid rgba(35, 29, 25, 0.28);
+  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.3);
+}
+
+.postcard-frame-chip.active .postcard-frame-swatch {
+  border-color: var(--terracotta);
 }
 
 .postcard-preset-row {
@@ -5193,21 +5244,27 @@ textarea:focus-visible,
 }
 
 .postcard-preset-btn {
-  border: 1px solid var(--border);
-  background: var(--limestone-surface);
+  border: 1.5px solid var(--limestone-border);
+  background: var(--limestone-paper);
   color: var(--espresso);
   border-radius: 999px;
-  padding: 5px 11px;
+  padding: 5px 12px;
   font-family: inherit;
   font-size: 11.5px;
   font-weight: 700;
   cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.postcard-preset-btn:hover {
+  border-color: rgba(35, 29, 25, 0.45);
 }
 
 .postcard-preset-btn.active {
   background: var(--espresso);
   color: var(--limestone-paper);
   border-color: var(--espresso);
+  box-shadow: 0 2px 6px rgba(35, 29, 25, 0.18);
 }
 
 .postcard-meta-grid {
@@ -5222,12 +5279,19 @@ textarea:focus-visible,
   gap: 8px;
   padding: 8px 10px;
   border-radius: 11px;
-  background: var(--limestone-surface);
-  border: 1px solid var(--border);
+  background: var(--limestone-paper);
+  border: 1.5px solid var(--limestone-border);
   font-size: 12.5px;
   font-weight: 600;
   color: var(--espresso);
   cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.postcard-meta-toggle.checked,
+.postcard-meta-toggle:has(input:checked) {
+  border-color: rgba(184, 74, 50, 0.65);
+  background: rgba(184, 74, 50, 0.08);
 }
 
 .postcard-meta-toggle input {

@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -222,40 +224,63 @@ fun PostcardStudioSheet(
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { options = options.copy(frameStyle = frame) }
                             .testTag("postcard_frame_${frame.id}"),
-                        color = if (selected) TerracottaPrimary.copy(alpha = 0.11f) else LimestoneCanvas,
+                        color = if (selected) TerracottaPrimary.copy(alpha = 0.14f) else LimestoneCanvas,
                         shape = RoundedCornerShape(12.dp),
+                        shadowElevation = if (selected) 3.dp else 0.dp,
                         border = BorderStroke(
-                            width = if (selected) 1.5.dp else 1.dp,
+                            width = if (selected) 2.5.dp else 1.dp,
                             color = if (selected) TerracottaPrimary else LimestoneBorder
                         )
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 9.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Column(
                                 modifier = Modifier
-                                    .size(width = 34.dp, height = 22.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(swatchBrush)
-                                    .border(
-                                        width = 1.dp,
-                                        color = EspressoInk.copy(alpha = 0.22f),
-                                        shape = RoundedCornerShape(5.dp)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 36.dp, height = 24.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(swatchBrush)
+                                        .border(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) TerracottaPrimary else EspressoInk.copy(alpha = 0.25f),
+                                            shape = RoundedCornerShape(5.dp)
+                                        )
+                                )
+                                Text(
+                                    text = frame.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        lineHeight = 13.sp
+                                    ),
+                                    color = if (selected) TerracottaPrimary else EspressoInk,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (selected) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .size(17.dp)
+                                        .clip(CircleShape)
+                                        .background(TerracottaPrimary)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = "Selected frame",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(11.dp)
                                     )
-                            )
-                            Text(
-                                text = frame.label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    lineHeight = 13.sp
-                                ),
-                                color = EspressoInk,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                                }
+                            }
                         }
                     }
                 }
@@ -396,9 +421,12 @@ private fun PostcardMetaCheckboxTile(
         modifier = modifier
             .clip(RoundedCornerShape(11.dp))
             .clickable { onCheckedChange(!checked) },
-        color = LimestoneCanvas,
+        color = if (checked) TerracottaPrimary.copy(alpha = 0.09f) else LimestoneCanvas,
         shape = RoundedCornerShape(11.dp),
-        border = BorderStroke(1.dp, LimestoneBorder)
+        border = BorderStroke(
+            width = if (checked) 1.5.dp else 1.dp,
+            color = if (checked) TerracottaPrimary.copy(alpha = 0.65f) else LimestoneBorder
+        )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),

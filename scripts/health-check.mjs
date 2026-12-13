@@ -10,6 +10,8 @@
  *  5. Web/Android version parity (docs/version.js vs app/build.gradle.kts)
  *  6. Firebase/Auth safety invariants (no anonymous auth, email auth confined to docs/cloud-sync.js, no default Firestore singleton)
  *  7. Firestore rules structural balance
+ *  8. App name parity (strings.xml vs metadata.json)
+ *  9. CSS custom property integrity in docs/styles.css
  */
 
 import fs from "node:fs";
@@ -218,6 +220,25 @@ if (fs.existsSync(stringsXmlPath) && fs.existsSync(metadataPath)) {
     fail("App name mismatch", `strings.xml="${xmlAppName}" vs metadata.json="${metadata.name}"`);
   } else {
     pass(`Android app_name & metadata.json in sync ("${xmlAppName}")`);
+  }
+}
+
+// 9. CSS custom property integrity in docs/styles.css (prevents silent dropped borders/backgrounds)
+const stylesCssPath = path.join(ROOT, "docs", "styles.css");
+if (fs.existsSync(stylesCssPath)) {
+  const stylesCss = fs.readFileSync(stylesCssPath, "utf8");
+  const definedVars = new Set();
+  for (const m of stylesCss.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
+    definedVars.add(m[1]);
+  }
+  const missingVars = new Set();
+  for (const m of stylesCss.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)\s*\)/g)) {
+    if (!definedVars.has(m[1])) missingVars.add(m[1]);
+  }
+  if (missingVars.size > 0) {
+    fail("Undefined CSS custom properties in docs/styles.css", [...missingVars].join(", "));
+  } else {
+    pass(`All CSS custom properties in docs/styles.css resolve (${definedVars.size} defined)`);
   }
 }
 

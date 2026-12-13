@@ -9381,19 +9381,19 @@ function renderModal(options = {}) {
         <button type="button" class="postcard-preset-btn ${isCleanPreset ? "active" : ""}" data-postcard-preset="clean">Art Only</button>
       </div>
       <div class="postcard-meta-grid">
-        <label class="postcard-meta-toggle">
+        <label class="postcard-meta-toggle ${opts.showBrand ? "checked" : ""}">
           <input type="checkbox" id="pc-toggle-brand" ${opts.showBrand ? "checked" : ""} />
           <span>Title &amp; Stamp</span>
         </label>
-        <label class="postcard-meta-toggle">
+        <label class="postcard-meta-toggle ${opts.showCoords ? "checked" : ""}">
           <input type="checkbox" id="pc-toggle-coords" ${opts.showCoords ? "checked" : ""} />
           <span>Sector &amp; Coords</span>
         </label>
-        <label class="postcard-meta-toggle">
+        <label class="postcard-meta-toggle ${opts.showDate ? "checked" : ""}">
           <input type="checkbox" id="pc-toggle-date" ${opts.showDate ? "checked" : ""} />
           <span>Date</span>
         </label>
-        <label class="postcard-meta-toggle">
+        <label class="postcard-meta-toggle ${opts.showArtists ? "checked" : ""}">
           <input type="checkbox" id="pc-toggle-artists" ${opts.showArtists ? "checked" : ""} />
           <span>Artists in View</span>
         </label>

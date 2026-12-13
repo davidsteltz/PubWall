@@ -648,6 +648,7 @@ private fun AuthSegmentTab(
     Surface(
         color = if (selected) Color.White else Color.Transparent,
         shape = RoundedCornerShape(10.dp),
+        border = if (selected) BorderStroke(1.dp, EspressoInk.copy(alpha = 0.14f)) else null,
         shadowElevation = if (selected) 2.dp else 0.dp,
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
