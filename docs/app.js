@@ -6120,7 +6120,9 @@ async function pinCurrentCorner(label) {
   return pinSpotAt(label, state.camera.centerX, state.camera.centerY, state.camera.zoom);
 }
 
-async function deleteCornerById(bookmarkId) {
+async function renameCornerById(bookmarkId, newLabel) {
+  const cleanLabel = String(newLabel || "").trim().replace(/\s+/g, " ").slice(0, 32);
+  if (!cleanLabel) return;
   const activeStudio = activePrivateStudio();
   if (activeStudio && state.user) {
     if (isCurrentSpaceReadOnly()) {
@@ -6128,24 +6130,36 @@ async function deleteCornerById(bookmarkId) {
       return;
     }
     try {
-      await cloud.deleteStudioBookmark(activeStudio.id, bookmarkId);
+      await cloud.updateStudioBookmarkLabel(activeStudio.id, bookmarkId, cleanLabel);
+      showNotice(`Renamed corner to "${cleanLabel}"`);
       if (state.activeModal === "atlas") renderModal();
     } catch (err) {
-      showNotice(err?.message || "Unable to remove studio bookmark.");
+      showNotice(err?.message || "Unable to rename studio bookmark.");
     }
     return;
   }
   if (state.user) {
     try {
-      await cloud.deleteBookmark(state.user.uid, bookmarkId);
+      await cloud.updateBookmarkLabel(state.user.uid, bookmarkId, cleanLabel);
+      showNotice(`Renamed corner to "${cleanLabel}"`);
       if (state.activeModal === "atlas") renderModal();
     } catch (err) {
-      showNotice(err?.message || "Unable to remove bookmark.");
+      showNotice(err?.message || "Unable to rename bookmark.");
     }
   } else {
-    localStore.bookmarks = localStore.bookmarks.filter((b) => b.id !== bookmarkId);
-    saveLocalStore(localStore);
-    if (state.activeModal === "atlas") renderModal();
+    let changed = false;
+    localStore.bookmarks = localStore.bookmarks.map((b) => {
+      if (b.id === bookmarkId) {
+        changed = true;
+        return { ...b, label: cleanLabel };
+      }
+      return b;
+    });
+    if (changed) {
+      saveLocalStore(localStore);
+      showNotice(`Renamed corner to "${cleanLabel}"`);
+      if (state.activeModal === "atlas") renderModal();
+    }
   }
 }
 
@@ -7406,12 +7420,24 @@ function renderModal(options = {}) {
                 : corners.map((c) => {
                     const p = parseSector(c.chunkId) || [sectorCoord(c.x), sectorCoord(c.y)];
                     return `
-                      <div class="corner-card">
+                      <div class="corner-card" data-corner-id="${escapeHtml(c.id)}">
                         <div class="corner-main" data-jump-corner="${escapeHtml(c.id)}" tabindex="0" role="button">
-                          <div class="medium-name">${escapeHtml(c.label)}</div>
-                          <div class="medium-desc">Sector (${p[0]}, ${p[1]}) · ${Math.round((c.zoom || 1) * 100)}% zoom</div>
+                          <div class="corner-label-view">
+                            <div class="medium-name">${escapeHtml(c.label)}</div>
+                            <div class="medium-desc">Sector (${p[0]}, ${p[1]}) · ${Math.round((c.zoom || 1) * 100)}% zoom</div>
+                          </div>
+                          <div class="corner-label-edit hidden">
+                            <input type="text" class="corner-edit-input" maxlength="32" value="${escapeHtml(c.label)}" aria-label="Edit saved spot name" />
+                          </div>
                         </div>
-                        ${!isCurrentSpaceReadOnly() ? `<button type="button" class="corner-delete" data-delete-corner="${escapeHtml(c.id)}" title="Remove corner" aria-label="Remove corner ${escapeHtml(c.label)}">✕</button>` : ""}
+                        <div class="corner-actions">
+                          ${!isCurrentSpaceReadOnly() ? `
+                            <button type="button" class="corner-edit-btn" data-edit-corner="${escapeHtml(c.id)}" title="Rename pinned spot" aria-label="Rename pinned spot ${escapeHtml(c.label)}">
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                            </button>
+                            <button type="button" class="corner-delete" data-delete-corner="${escapeHtml(c.id)}" title="Remove corner" aria-label="Remove corner ${escapeHtml(c.label)}">✕</button>
+                          ` : ""}
+                        </div>
                       </div>
                     `;
                   }).join(""))
@@ -8526,6 +8552,8 @@ function renderModal(options = {}) {
     const cornersById = new Map(activeBookmarks().map((c) => [c.id, c]));
     modalRoot.querySelectorAll("[data-jump-corner]").forEach((el) => {
       const activate = () => {
+        const card = el.closest(".corner-card");
+        if (card && card.classList.contains("editing")) return;
         const corner = cornersById.get(el.dataset.jumpCorner);
         if (!corner) return;
         closeModal();
@@ -8540,6 +8568,53 @@ function renderModal(options = {}) {
         }
       };
     });
+
+    modalRoot.querySelectorAll("[data-edit-corner]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const cornerId = btn.dataset.editCorner;
+        const card = modalRoot.querySelector(`[data-corner-id="${cornerId}"]`);
+        if (!card) return;
+        card.classList.add("editing");
+        const viewDiv = card.querySelector(".corner-label-view");
+        const editDiv = card.querySelector(".corner-label-edit");
+        const input = card.querySelector(".corner-edit-input");
+        const editBtn = card.querySelector("[data-edit-corner]");
+        if (viewDiv) viewDiv.classList.add("hidden");
+        if (editDiv) editDiv.classList.remove("hidden");
+        if (editBtn) editBtn.classList.add("hidden");
+        if (input) {
+          input.focus();
+          input.select();
+          const commitEdit = () => {
+            if (!card.classList.contains("editing")) return;
+            card.classList.remove("editing");
+            const val = input.value.trim();
+            const original = cornersById.get(cornerId)?.label || "";
+            if (val && val !== original) {
+              renameCornerById(cornerId, val);
+            } else {
+              renderModal();
+            }
+          };
+          input.onkeydown = (ev) => {
+            ev.stopPropagation();
+            if (ev.key === "Enter") {
+              ev.preventDefault();
+              input.blur();
+            } else if (ev.key === "Escape") {
+              ev.preventDefault();
+              card.classList.remove("editing");
+              renderModal();
+            }
+          };
+          input.onblur = () => {
+            commitEdit();
+          };
+        }
+      };
+    });
+
     modalRoot.querySelectorAll("[data-delete-corner]").forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();

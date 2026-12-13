@@ -2584,6 +2584,32 @@ body.no-animations *::after {
   cursor: pointer;
 }
 
+.corner-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.corner-edit-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.corner-edit-btn:hover {
+  background: rgba(201, 142, 52, 0.14);
+  color: var(--ochre);
+}
+
 .corner-delete {
   border: none;
   background: transparent;
@@ -2602,6 +2628,29 @@ body.no-animations *::after {
 .corner-delete:hover {
   background: rgba(179, 38, 30, 0.1);
   color: var(--danger);
+}
+
+.corner-label-edit {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.corner-edit-input {
+  width: 100%;
+  border: 1px solid var(--terracotta);
+  background: var(--limestone-paper);
+  color: var(--espresso);
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.hidden {
+  display: none !important;
 }
 
 /* Inspector Admire & Pigment Sampler Buttons */
