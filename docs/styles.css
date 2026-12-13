@@ -1757,12 +1757,10 @@ html, body {
   border-radius: 26px 26px 0 0;
   border: 1px solid var(--limestone-border);
   box-shadow: var(--shadow-lg);
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  padding: 14px 20px calc(24px + env(safe-area-inset-bottom, 0px));
+  overflow: hidden;
+  padding: 14px 0 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
   user-select: text;
   -webkit-user-select: text;
   will-change: transform;
@@ -1775,24 +1773,74 @@ html, body {
   -webkit-user-select: none;
 }
 
-.sheet > * {
+.pubwall-sheet-scroll {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding-bottom: 2rem;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
+  scrollbar-width: none;
+}
+
+.pubwall-sheet-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pubwall-sheet-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(120, 108, 94, 0.26) transparent;
+  }
+  .pubwall-sheet-scroll::-webkit-scrollbar {
+    display: block;
+    width: 9px;
+  }
+  .pubwall-sheet-scroll::-webkit-scrollbar-track {
+    background: transparent;
+    margin-block: 14px;
+  }
+  .pubwall-sheet-scroll::-webkit-scrollbar-thumb {
+    background-color: rgba(120, 108, 94, 0.26);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  .pubwall-sheet-scroll::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(120, 108, 94, 0.48);
+  }
+}
+
+.sheet > .pubwall-sheet-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 20px calc(2rem + env(safe-area-inset-bottom, 0px));
+}
+
+.sheet > .pubwall-sheet-scroll > * {
   flex-shrink: 0;
 }
 
 @media (min-width: 720px) {
   .sheet {
     border-radius: 24px;
-    padding-bottom: 22px;
+  }
+  .sheet > .pubwall-sheet-scroll {
+    padding-bottom: 2rem;
   }
 }
 
 .sheet-handle {
   position: relative;
+  z-index: 2;
+  flex-shrink: 0;
   width: 44px;
   height: 5px;
   border-radius: 99px;
   background: rgba(114, 102, 92, 0.42);
-  margin: 0 auto 4px;
+  margin: 0 auto 10px;
   touch-action: none;
   cursor: grab;
 }

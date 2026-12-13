@@ -6911,6 +6911,11 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
     }
   };
 
+  const getScrollTop = () => {
+    const scroller = sheetEl.querySelector(".pubwall-sheet-scroll");
+    return scroller ? scroller.scrollTop : sheetEl.scrollTop;
+  };
+
   sheetEl.addEventListener("touchstart", (e) => {
     if (dismissing || state.activeModal === "guidelines") return;
     if (e.touches.length !== 1) {
@@ -6926,7 +6931,7 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
     const onHandle = Boolean(
       target instanceof Element && target.closest(".sheet-handle, .sheet-header, .studio-emblem-wrap")
     );
-    if (!onHandle && sheetEl.scrollTop > 2) return;
+    if (!onHandle && getScrollTop() > 2) return;
     const t = e.touches[0];
     tracking = true;
     dragging = false;
@@ -6953,7 +6958,7 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
         tracking = false;
         return;
       }
-      if (dy > 8 && (startedOnHandle || sheetEl.scrollTop <= 1)) {
+      if (dy > 8 && (startedOnHandle || getScrollTop() <= 1)) {
         dragging = true;
         sheetEl.classList.add("dragging");
         backdropEl.classList.add("dragging");
@@ -8322,8 +8327,16 @@ function renderModal(options = {}) {
     }
   }
 
+  const handleToken = '<div class="sheet-handle"></div>';
+  const trimmedInner = inner.trim();
+  const bodyHtml = trimmedInner.startsWith(handleToken)
+    ? trimmedInner.slice(handleToken.length)
+    : trimmedInner;
+  const wrappedInner = `${handleToken}<div class="pubwall-sheet-scroll" id="modal-sheet-scroll">${bodyHtml}</div>`;
+
   const existingBackdrop = document.getElementById("modal-backdrop");
   const existingSheet = document.getElementById("modal-sheet");
+  const existingScrollEl = document.getElementById("modal-sheet-scroll");
   const isSameModal = Boolean(
     existingBackdrop &&
     existingSheet &&
@@ -8331,7 +8344,7 @@ function renderModal(options = {}) {
   );
 
   // Skip redundant DOM rebuilds when background snapshots don't change the visible modal markup
-  if (isSameModal && lastRenderedModalHtml === inner && !options.resetScroll) {
+  if (isSameModal && lastRenderedModalHtml === wrappedInner && !options.resetScroll) {
     return;
   }
 
@@ -8342,7 +8355,8 @@ function renderModal(options = {}) {
   let prevSelectionEnd = null;
 
   if (isSameModal) {
-    prevScrollTop = options.resetScroll ? 0 : existingSheet.scrollTop;
+    const scroller = existingScrollEl || existingSheet;
+    prevScrollTop = options.resetScroll ? 0 : scroller.scrollTop;
     const activeEl = document.activeElement;
     if (activeEl && existingSheet.contains(activeEl) && activeEl.id && activeEl !== existingSheet) {
       prevFocusId = activeEl.id;
@@ -8360,26 +8374,36 @@ function renderModal(options = {}) {
         }
       } catch {}
     }
-    existingSheet.innerHTML = inner;
+    if (existingScrollEl) {
+      existingScrollEl.innerHTML = bodyHtml;
+    } else {
+      existingSheet.innerHTML = wrappedInner;
+    }
   } else {
-    modalRoot.innerHTML = `<div class="modal-backdrop" id="modal-backdrop"><div class="sheet" id="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-sheet-title" tabindex="-1">${inner}</div></div>`;
+    modalRoot.innerHTML = `<div class="modal-backdrop" id="modal-backdrop"><div class="sheet" id="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-sheet-title" tabindex="-1">${wrappedInner}</div></div>`;
   }
 
   lastRenderedModalType = state.activeModal;
-  lastRenderedModalHtml = inner;
+  lastRenderedModalHtml = wrappedInner;
 
   const modalSheetEl = document.getElementById("modal-sheet");
+  const modalScrollEl = document.getElementById("modal-sheet-scroll") || modalSheetEl;
   if (modalSheetEl && !isSameModal) {
-    modalSheetEl.addEventListener("scroll", () => {
-      if (modalScrollCooldownTimer) clearTimeout(modalScrollCooldownTimer);
-      modalScrollCooldownTimer = setTimeout(() => {
-        modalScrollCooldownTimer = null;
-        flushDeferredModalRefresh();
-      }, 220);
-    }, { passive: true });
+    if (modalScrollEl && modalScrollEl.dataset.scrollBound !== "1") {
+      modalScrollEl.dataset.scrollBound = "1";
+      modalScrollEl.addEventListener("scroll", () => {
+        if (modalScrollCooldownTimer) clearTimeout(modalScrollCooldownTimer);
+        modalScrollCooldownTimer = setTimeout(() => {
+          modalScrollCooldownTimer = null;
+          flushDeferredModalRefresh();
+        }, 220);
+      }, { passive: true });
+    }
     try { modalSheetEl.focus({ preventScroll: true }); } catch { modalSheetEl.focus(); }
   } else if (modalSheetEl && isSameModal) {
-    modalSheetEl.scrollTop = prevScrollTop;
+    if (modalScrollEl) {
+      modalScrollEl.scrollTop = prevScrollTop;
+    }
     if (prevFocusId) {
       const target = document.getElementById(prevFocusId);
       if (target) {
