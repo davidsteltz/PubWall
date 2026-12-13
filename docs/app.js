@@ -500,6 +500,10 @@ const state = {
   totalAdmiresReceived: 0,
   isRefreshingWall: false,
   showPinComposer: false,
+  showAtlasWarp: false,
+  atlasWarpX: "",
+  atlasWarpY: "",
+  atlasWarpError: "",
   mode: "draw", // "draw" | "pan" | "zoom"
   wallGazer: false,
   selectedTool: initialSelectedTool,
@@ -3122,6 +3126,74 @@ function buildSpotLink() {
   const y = Math.round(state.camera.centerY);
   const z = state.camera.zoom.toFixed(2);
   return `${base}?x=${x}&y=${y}&z=${z}`;
+}
+
+function parseWarpCoordinateValue(raw) {
+  const cleaned = String(raw ?? "")
+    .trim()
+    .replace(/^([xy])\s*[:=]\s*/i, "")
+    .replace(/,/g, "");
+  if (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(cleaned)) return null;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return null;
+  const clamped = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, num));
+  return {
+    value: Math.round(clamped),
+    wasClamped: Math.round(num) !== Math.round(clamped)
+  };
+}
+
+function parseWarpInputPair(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return null;
+
+  // 1) Spot URL or query/hash params containing x and y (e.g. https://pubwall.art/?x=-420&y=880&z=1.2)
+  if (/[?&]x=|[?&]y=|^x=|^https?:\/\//i.test(text)) {
+    try {
+      let queryStr = "";
+      if (/^https?:\/\//i.test(text) || text.startsWith("/")) {
+        const parsedUrl = new URL(text, window.location.origin);
+        queryStr = parsedUrl.search || (parsedUrl.hash.includes("?") ? parsedUrl.hash.slice(parsedUrl.hash.indexOf("?")) : parsedUrl.hash.replace(/^#/, "?"));
+      } else if (text.includes("?")) {
+        queryStr = text.slice(text.indexOf("?"));
+      } else {
+        queryStr = `?${text.replace(/^[#?&]+/, "")}`;
+      }
+      const params = new URLSearchParams(queryStr);
+      if (params.has("x") && params.has("y")) {
+        const px = parseWarpCoordinateValue(params.get("x"));
+        const py = parseWarpCoordinateValue(params.get("y"));
+        if (px && py) {
+          return { x: px.value, y: py.value };
+        }
+      }
+    } catch {
+      // Fall through to coordinate pair parsing
+    }
+  }
+
+  // 2) Labeled X/Y strings (including copied readout like "X -420 · Y 880 · 100%")
+  const labeledMatch = text.match(/\bx\s*[:=]?\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\b.*?\by\s*[:=]?\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\b/i);
+  if (labeledMatch) {
+    const px = parseWarpCoordinateValue(labeledMatch[1]);
+    const py = parseWarpCoordinateValue(labeledMatch[2]);
+    if (px && py) {
+      return { x: px.value, y: py.value };
+    }
+  }
+
+  // 3) Delimited coordinate pairs like "-420, 880", "(-420, 880)", "-420 880", "-420; 880"
+  const unwrapped = text.replace(/^[\s(\[{]+|[\s)\]}]+$/g, "");
+  const parts = unwrapped.split(/[\s,;\/|]+/).filter(Boolean);
+  if (parts.length === 2) {
+    const px = parseWarpCoordinateValue(parts[0]);
+    const py = parseWarpCoordinateValue(parts[1]);
+    if (px && py) {
+      return { x: px.value, y: py.value };
+    }
+  }
+
+  return null;
 }
 
 async function copySpotLink() {
@@ -7085,6 +7157,10 @@ function closeModal() {
   }
   const wasAdmin = state.activeModal === "admin";
   state.activeModal = null;
+  state.showAtlasWarp = false;
+  state.atlasWarpX = "";
+  state.atlasWarpY = "";
+  state.atlasWarpError = "";
   lastRenderedModalType = null;
   lastRenderedModalHtml = "";
   modalPointerActive = false;
@@ -7116,8 +7192,15 @@ function renderModal(options = {}) {
     return;
   }
 
-  // Never interrupt active scrolling, pointer clicks, or inline spot renaming inside an open modal with background Firestore snapshots
-  const hasActiveInlineEdit = Boolean(document.getElementById("modal-sheet")?.querySelector(".corner-card.editing"));
+  // Never interrupt active scrolling, pointer clicks, inline spot renaming, or warp coordinate entry with background Firestore snapshots
+  const modalSheetNode = document.getElementById("modal-sheet");
+  const activeEl = document.activeElement;
+  const hasActiveWarpFocus = Boolean(
+    state.showAtlasWarp &&
+    activeEl &&
+    (activeEl.id === "atlas-warp-x" || activeEl.id === "atlas-warp-y")
+  );
+  const hasActiveInlineEdit = Boolean(modalSheetNode?.querySelector(".corner-card.editing")) || hasActiveWarpFocus;
   if (options.liveUpdate && (modalPointerActive || modalScrollCooldownTimer || hasActiveInlineEdit)) {
     modalPendingLiveRefresh = true;
     return;
@@ -7420,7 +7503,10 @@ function renderModal(options = {}) {
         <div class="atlas-hero-top">
           <div>
             <div class="atlas-sector-kicker">Sector (${sx}, ${sy})</div>
-            <div class="atlas-coords">X ${Math.round(state.camera.centerX)} · Y ${Math.round(state.camera.centerY)} · ${Math.round(state.camera.zoom * 100)}%</div>
+            <button type="button" class="atlas-coords atlas-coords-btn" id="atlas-coords-toggle" aria-expanded="${state.showAtlasWarp ? "true" : "false"}" title="Tap to enter coordinates">
+              <span>X ${Math.round(state.camera.centerX)} · Y ${Math.round(state.camera.centerY)} · ${Math.round(state.camera.zoom * 100)}%</span>
+              <svg class="atlas-coords-chevron ${state.showAtlasWarp ? "open" : ""}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
           </div>
           <div class="atlas-hero-stats">
             <span class="atlas-stat-pill">${strokes.length} stroke${strokes.length === 1 ? "" : "s"}</span>
@@ -7449,7 +7535,51 @@ function renderModal(options = {}) {
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg>
             <span>Random</span>
           </button>
+          <button type="button" class="atlas-jump-btn ${state.showAtlasWarp ? "active" : ""}" id="atlas-warp-toggle" aria-expanded="${state.showAtlasWarp ? "true" : "false"}">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3 14 21l-3-7-7-3Z"/></svg>
+            <span>Warp</span>
+          </button>
         </div>
+        ${state.showAtlasWarp ? `
+          <form class="atlas-warp-panel" id="atlas-warp-form" novalidate>
+            <div class="atlas-warp-row">
+              <label class="atlas-warp-field" for="atlas-warp-x">
+                <span class="atlas-warp-axis" aria-hidden="true">X</span>
+                <input
+                  type="text"
+                  inputmode="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  class="atlas-warp-input"
+                  id="atlas-warp-x"
+                  value="${escapeHtml(state.atlasWarpX)}"
+                  placeholder="${Math.round(state.camera.centerX)}"
+                  aria-label="Target X coordinate"
+                  aria-invalid="${state.atlasWarpError ? "true" : "false"}"
+                />
+              </label>
+              <label class="atlas-warp-field" for="atlas-warp-y">
+                <span class="atlas-warp-axis" aria-hidden="true">Y</span>
+                <input
+                  type="text"
+                  inputmode="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  class="atlas-warp-input"
+                  id="atlas-warp-y"
+                  value="${escapeHtml(state.atlasWarpY)}"
+                  placeholder="${Math.round(state.camera.centerY)}"
+                  aria-label="Target Y coordinate"
+                  aria-invalid="${state.atlasWarpError ? "true" : "false"}"
+                />
+              </label>
+              <button type="submit" class="atlas-warp-submit" id="atlas-warp-submit">Warp</button>
+            </div>
+            <div class="atlas-warp-hint ${state.atlasWarpError ? "is-error" : ""}" id="atlas-warp-feedback" role="${state.atlasWarpError ? "alert" : "status"}">
+              ${state.atlasWarpError ? escapeHtml(state.atlasWarpError) : "Enter coordinates, or paste \u201cX, Y\u201d or a spot link."}
+            </div>
+          </form>
+        ` : ""}
       </div>
 
       <div class="atlas-places-head">
@@ -8565,6 +8695,145 @@ function renderModal(options = {}) {
     };
     document.getElementById("atlas-center").onclick = () => { closeModal(); centerOnArtwork(); };
     document.getElementById("atlas-random").onclick = () => { closeModal(); jumpToRandomArtwork(); };
+    const toggleWarpComposer = () => {
+      state.showAtlasWarp = !state.showAtlasWarp;
+      state.atlasWarpError = "";
+      if (state.showAtlasWarp && !state.atlasWarpX && !state.atlasWarpY) {
+        state.atlasWarpX = String(Math.round(state.camera.centerX));
+        state.atlasWarpY = String(Math.round(state.camera.centerY));
+      }
+      renderModal();
+      if (state.showAtlasWarp) {
+        requestAnimationFrame(() => {
+          const xInp = document.getElementById("atlas-warp-x");
+          if (xInp) {
+            xInp.focus();
+            xInp.select();
+          }
+        });
+      }
+    };
+    const warpToggleBtn = document.getElementById("atlas-warp-toggle");
+    if (warpToggleBtn) warpToggleBtn.onclick = toggleWarpComposer;
+    const coordsToggleBtn = document.getElementById("atlas-coords-toggle");
+    if (coordsToggleBtn) coordsToggleBtn.onclick = toggleWarpComposer;
+
+    const warpForm = document.getElementById("atlas-warp-form");
+    const warpXInput = document.getElementById("atlas-warp-x");
+    const warpYInput = document.getElementById("atlas-warp-y");
+    const warpFeedback = document.getElementById("atlas-warp-feedback");
+    const clearWarpError = () => {
+      if (!state.atlasWarpError) return;
+      state.atlasWarpError = "";
+      if (warpXInput) warpXInput.setAttribute("aria-invalid", "false");
+      if (warpYInput) warpYInput.setAttribute("aria-invalid", "false");
+      if (warpFeedback) {
+        warpFeedback.classList.remove("is-error");
+        warpFeedback.setAttribute("role", "status");
+        warpFeedback.textContent = "Enter coordinates, or paste \u201cX, Y\u201d or a spot link.";
+      }
+    };
+    const applyPastedPair = (pastedText) => {
+      const pair = parseWarpInputPair(pastedText);
+      if (!pair) return false;
+      state.atlasWarpX = String(pair.x);
+      state.atlasWarpY = String(pair.y);
+      if (warpXInput) warpXInput.value = state.atlasWarpX;
+      if (warpYInput) warpYInput.value = state.atlasWarpY;
+      clearWarpError();
+      return true;
+    };
+    if (warpXInput) {
+      warpXInput.addEventListener("input", () => {
+        state.atlasWarpX = warpXInput.value;
+        clearWarpError();
+      });
+      warpXInput.addEventListener("paste", (ev) => {
+        const pasted = ev.clipboardData?.getData("text") || "";
+        if (applyPastedPair(pasted)) {
+          ev.preventDefault();
+        }
+      });
+      warpXInput.addEventListener("blur", () => {
+        setTimeout(() => flushDeferredModalRefresh(), 0);
+      });
+    }
+    if (warpYInput) {
+      warpYInput.addEventListener("input", () => {
+        state.atlasWarpY = warpYInput.value;
+        clearWarpError();
+      });
+      warpYInput.addEventListener("paste", (ev) => {
+        const pasted = ev.clipboardData?.getData("text") || "";
+        if (applyPastedPair(pasted)) {
+          ev.preventDefault();
+        }
+      });
+      warpYInput.addEventListener("blur", () => {
+        setTimeout(() => flushDeferredModalRefresh(), 0);
+      });
+    }
+    if (warpForm) {
+      warpForm.onsubmit = (ev) => {
+        ev.preventDefault();
+        let rawX = warpXInput ? warpXInput.value : state.atlasWarpX;
+        let rawY = warpYInput ? warpYInput.value : state.atlasWarpY;
+
+        if (!String(rawY).trim() && String(rawX).trim()) {
+          const pair = parseWarpInputPair(rawX);
+          if (pair) {
+            rawX = String(pair.x);
+            rawY = String(pair.y);
+            state.atlasWarpX = rawX;
+            state.atlasWarpY = rawY;
+            if (warpXInput) warpXInput.value = rawX;
+            if (warpYInput) warpYInput.value = rawY;
+          }
+        } else if (!String(rawX).trim() && String(rawY).trim()) {
+          const pair = parseWarpInputPair(rawY);
+          if (pair) {
+            rawX = String(pair.x);
+            rawY = String(pair.y);
+            state.atlasWarpX = rawX;
+            state.atlasWarpY = rawY;
+            if (warpXInput) warpXInput.value = rawX;
+            if (warpYInput) warpYInput.value = rawY;
+          }
+        }
+
+        const parsedX = parseWarpCoordinateValue(rawX);
+        const parsedY = parseWarpCoordinateValue(rawY);
+        if (!parsedX || !parsedY) {
+          state.atlasWarpError = "Enter valid numeric X and Y coordinates.";
+          if (warpXInput) warpXInput.setAttribute("aria-invalid", parsedX ? "false" : "true");
+          if (warpYInput) warpYInput.setAttribute("aria-invalid", parsedY ? "false" : "true");
+          if (warpFeedback) {
+            warpFeedback.classList.add("is-error");
+            warpFeedback.setAttribute("role", "alert");
+            warpFeedback.textContent = state.atlasWarpError;
+          }
+          const focusTarget = !parsedX ? warpXInput : warpYInput;
+          if (focusTarget) {
+            focusTarget.focus();
+            focusTarget.select();
+          }
+          return;
+        }
+
+        const targetZoom = state.camera.zoom < 0.75 ? 1 : state.camera.zoom;
+        state.atlasWarpX = String(parsedX.value);
+        state.atlasWarpY = String(parsedY.value);
+        state.showAtlasWarp = false;
+        state.atlasWarpError = "";
+        closeModal();
+        glideCameraTo(parsedX.value, parsedY.value, targetZoom);
+        showNotice(
+          parsedX.wasClamped || parsedY.wasClamped
+            ? `Warped to X ${parsedX.value}, Y ${parsedY.value} (clamped to wall bounds).`
+            : `Warped to X ${parsedX.value}, Y ${parsedY.value}.`
+        );
+      };
+    }
     const returnLastBtn = document.getElementById("atlas-return-last-mark");
     if (returnLastBtn) {
       returnLastBtn.onclick = () => {
@@ -9877,7 +10146,14 @@ if (elReadonlyExportBtn) {
 }
 if (elStudioBtn) elStudioBtn.onclick = () => openModal("studio");
 elQuotaBtn.onclick = () => openModal("studio");
-elAtlasBtn.onclick = () => { state.showPinComposer = false; openModal("atlas"); };
+elAtlasBtn.onclick = () => {
+  state.showPinComposer = false;
+  state.showAtlasWarp = false;
+  state.atlasWarpX = "";
+  state.atlasWarpY = "";
+  state.atlasWarpError = "";
+  openModal("atlas");
+};
 if (elRefreshWallBtn) elRefreshWallBtn.onclick = manualRefreshWall;
 elUndoBtn.onclick = undoLastStroke;
 if (elRedoBtn) elRedoBtn.onclick = redoLastStroke;
