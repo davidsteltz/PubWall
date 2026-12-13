@@ -302,7 +302,12 @@ export class StudioSoundEngine {
       voiceGain.gain.setTargetAtTime(profile.gain * 0.14, now, 0.018);
     }
 
-    if (!profile.isSpray && !this.idleTimer) {
+    if (profile.isSpray) {
+      if (this.idleTimer) {
+        clearInterval(this.idleTimer);
+        this.idleTimer = null;
+      }
+    } else if (!this.idleTimer) {
       this.idleTimer = setInterval(() => {
         if (!this.strokeActive || !this.voice || !this.ctx || this.currentProfile.isSpray) return;
         if (performance.now() - this.lastMoveMs > 75) {
@@ -384,14 +389,20 @@ export class StudioSoundEngine {
     g.gain.exponentialRampToValueAtTime(0.0001, now + 0.02);
 
     osc.connect(g);
+    let panner = null;
     if (typeof ctx.createStereoPanner === "function") {
-      const p = ctx.createStereoPanner();
-      p.pan.value = pan;
-      g.connect(p);
-      p.connect(this.masterGain);
+      panner = ctx.createStereoPanner();
+      panner.pan.value = pan;
+      g.connect(panner);
+      panner.connect(this.masterGain);
     } else {
       g.connect(this.masterGain);
     }
+    osc.onended = () => {
+      try { osc.disconnect(); } catch {}
+      try { g.disconnect(); } catch {}
+      if (panner) { try { panner.disconnect(); } catch {} }
+    };
     osc.start(now);
     osc.stop(now + 0.024);
   }
@@ -423,14 +434,21 @@ export class StudioSoundEngine {
 
       osc1.connect(g);
       osc2.connect(g);
+      let panner = null;
       if (typeof ctx.createStereoPanner === "function") {
-        const p = ctx.createStereoPanner();
-        p.pan.value = pans[idx];
-        g.connect(p);
-        p.connect(this.masterGain);
+        panner = ctx.createStereoPanner();
+        panner.pan.value = pans[idx];
+        g.connect(panner);
+        panner.connect(this.masterGain);
       } else {
         g.connect(this.masterGain);
       }
+      osc1.onended = () => {
+        try { osc1.disconnect(); } catch {}
+        try { osc2.disconnect(); } catch {}
+        try { g.disconnect(); } catch {}
+        if (panner) { try { panner.disconnect(); } catch {} }
+      };
       osc1.start(t);
       osc2.start(t);
       osc1.stop(t + 0.058);
@@ -456,6 +474,10 @@ export class StudioSoundEngine {
 
     osc.connect(g);
     g.connect(this.masterGain);
+    osc.onended = () => {
+      try { osc.disconnect(); } catch {}
+      try { g.disconnect(); } catch {}
+    };
     osc.start(now);
     osc.stop(now + 0.06);
   }
@@ -478,6 +500,10 @@ export class StudioSoundEngine {
 
     osc.connect(g);
     g.connect(this.masterGain);
+    osc.onended = () => {
+      try { osc.disconnect(); } catch {}
+      try { g.disconnect(); } catch {}
+    };
     osc.start(now);
     osc.stop(now + 0.036);
   }

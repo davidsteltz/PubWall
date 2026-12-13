@@ -1,6 +1,6 @@
 import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=45";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
-import { StudioSoundEngine } from "./studio-audio.js?v=42";
+import { StudioSoundEngine } from "./studio-audio.js?v=43";
 import { PresenceNibOverlay } from "./presence.js?v=2";
 import {
   ALL_PIGMENTS,
@@ -1623,7 +1623,18 @@ function showNotice(msg, options = {}) {
   renderHUD();
 }
 
+let populatedSectorCache = { strokesRef: null, len: -1, lastId: "", map: new Map() };
+
 function getPopulatedSectorMap(strokes = activeStrokes()) {
+  const len = Array.isArray(strokes) ? strokes.length : 0;
+  const lastId = len > 0 ? String(strokes[len - 1]?.id || "") : "";
+  if (
+    populatedSectorCache.strokesRef === strokes &&
+    populatedSectorCache.len === len &&
+    populatedSectorCache.lastId === lastId
+  ) {
+    return populatedSectorCache.map;
+  }
   const sectors = new Map();
   for (const s of strokes) {
     if (!s) continue;
@@ -1648,6 +1659,7 @@ function getPopulatedSectorMap(strokes = activeStrokes()) {
     rec.sumY += cy;
     rec.count += 1;
   }
+  populatedSectorCache = { strokesRef: strokes, len, lastId, map: sectors };
   return sectors;
 }
 
@@ -1890,7 +1902,6 @@ const elAtlasBtn = document.getElementById("btn-atlas");
 const elAtlasLabel = document.getElementById("atlas-label");
 const elSyncDot = document.getElementById("sync-dot");
 const elRefreshWallBtn = document.getElementById("btn-refresh-wall");
-const elStudioBtn = document.getElementById("btn-studio");
 const elQuotaBtn = document.getElementById("btn-quota");
 const elQuotaLabel = document.getElementById("quota-label");
 const elUndoBtn = document.getElementById("btn-undo");
@@ -1968,6 +1979,7 @@ let swatchPadDraftSeed = Math.floor(Math.random() * 1_000_000) + 1;
 let swatchPadPointerId = null;
 let swatchPadPointerType = "";
 let swatchPadRenderRafId = null;
+let lastSwatchPadSurfaceKey = "";
 
 function syncSwatchPadControls(surfaceTone = activeSurfaceTone()) {
   const hasMarks = swatchPadStrokes.length > 0 || swatchPadDraftPoints.length > 0;
@@ -5806,73 +5818,80 @@ function renderHUD() {
     const isSurpriseKit = Boolean(unlocked?.isSecretKit);
     const isDraftingUnlock = Boolean(unlocked?.isDraftingKit);
     const includesMasterPigments = Boolean(state.newlyUnlockedMasterPigments || unlocked?.id === "gouache_paint");
-    const masterDotsHtml = includesMasterPigments
-      ? `<span class="unlock-pigment-strip" aria-label="8 newly unlocked Master Pigments">${MASTER_PIGMENTS.map(
-          (p) => `<span class="unlock-pigment-dot" style="background:${p.hex}" title="${escapeHtml(p.name)}"></span>`
-        ).join("")}</span>`
-      : "";
+    const unlockKey = `${unlocked?.id || ""}|${isSurpriseKit ? 1 : 0}|${isDraftingUnlock ? 1 : 0}|${includesMasterPigments ? 1 : 0}`;
     elUnlockBanner.classList.remove("hidden");
-    elUnlockBanner.innerHTML = isSurpriseKit
-      ? `
-        <span><strong>Surprise Unlocked: Street Kit!</strong> 1,000 strokes — 3 spray cans &amp; 6 hold-and-spray stencils are now in your brush drawer.</span>
-        <button class="banner-action" id="btn-equip-unlocked">Equip Spray</button>
-        <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
-      `
-      : isDraftingUnlock
+    if (elUnlockBanner.dataset.renderKey !== unlockKey) {
+      elUnlockBanner.dataset.renderKey = unlockKey;
+      const masterDotsHtml = includesMasterPigments
+        ? `<span class="unlock-pigment-strip" aria-label="8 newly unlocked Master Pigments">${MASTER_PIGMENTS.map(
+            (p) => `<span class="unlock-pigment-dot" style="background:${p.hex}" title="${escapeHtml(p.name)}"></span>`
+          ).join("")}</span>`
+        : "";
+      elUnlockBanner.innerHTML = isSurpriseKit
         ? `
-        <span><strong>Unlocked: Technical Drawings Kit!</strong> 300 strokes — Ruler, Protractor, Compass &amp; 2 drafting nibs are now in your brush drawer.</span>
-        <button class="banner-action" id="btn-equip-unlocked">Open Drafting</button>
-        <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
-      `
-        : includesMasterPigments
-          ? `
-        <div class="unlock-banner-body">
-          <span>${
-            unlocked
-              ? `<strong>Unlocked ${escapeHtml(unlocked.displayName)} &amp; 8 new pigments!</strong> All 6 Atelier mediums complete — Master Pigments are now ready in your palette.`
-              : `<strong>8 new Master Pigments unlocked!</strong> Rare mineral colors are now ready in your palette.`
-          }</span>
-          ${masterDotsHtml}
-        </div>
-        <div class="unlock-banner-actions">
-          <button class="banner-action" id="btn-equip-unlocked">${unlocked ? "Equip &amp; Explore" : "Open Palette"}</button>
+          <span><strong>Surprise Unlocked: Street Kit!</strong> 1,000 strokes — 3 spray cans &amp; 6 hold-and-spray stencils are now in your brush drawer.</span>
+          <button class="banner-action" id="btn-equip-unlocked">Equip Spray</button>
           <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
-        </div>
-      `
-          : `
-        <span>Unlocked <strong>${escapeHtml(unlocked.displayName)}</strong>!</span>
-        <button class="banner-action" id="btn-equip-unlocked">Equip</button>
-        <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
-      `;
-    document.getElementById("btn-equip-unlocked").onclick = () => {
-      if (isSurpriseKit) {
-        state.activeKitTab = "street";
-        state.showPigments = true;
-      } else if (isDraftingUnlock) {
-        state.activeKitTab = "drafting";
-        state.showPigments = true;
-      } else if (includesMasterPigments) {
-        state.activeKitTab = "atelier";
-        state.showPigments = true;
-      }
-      if (unlocked) {
-        selectTool(unlocked);
-      }
-      state.newlyUnlockedTool = null;
-      state.newlyUnlockedMasterPigments = false;
-      renderHUD();
-      if (includesMasterPigments) {
-        requestAnimationFrame(() => {
-          elMasterSwatchRow?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        });
-      }
-    };
-    document.getElementById("btn-dismiss-unlocked").onclick = () => {
-      state.newlyUnlockedTool = null;
-      state.newlyUnlockedMasterPigments = false;
-      renderHUD();
-    };
+        `
+        : isDraftingUnlock
+          ? `
+          <span><strong>Unlocked: Technical Drawings Kit!</strong> 300 strokes — Ruler, Protractor, Compass &amp; 2 drafting nibs are now in your brush drawer.</span>
+          <button class="banner-action" id="btn-equip-unlocked">Open Drafting</button>
+          <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
+        `
+          : includesMasterPigments
+            ? `
+          <div class="unlock-banner-body">
+            <span>${
+              unlocked
+                ? `<strong>Unlocked ${escapeHtml(unlocked.displayName)} &amp; 8 new pigments!</strong> All 6 Atelier mediums complete — Master Pigments are now ready in your palette.`
+                : `<strong>8 new Master Pigments unlocked!</strong> Rare mineral colors are now ready in your palette.`
+            }</span>
+            ${masterDotsHtml}
+          </div>
+          <div class="unlock-banner-actions">
+            <button class="banner-action" id="btn-equip-unlocked">${unlocked ? "Equip &amp; Explore" : "Open Palette"}</button>
+            <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
+          </div>
+        `
+            : `
+          <span>Unlocked <strong>${escapeHtml(unlocked.displayName)}</strong>!</span>
+          <button class="banner-action" id="btn-equip-unlocked">Equip</button>
+          <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
+        `;
+      document.getElementById("btn-equip-unlocked").onclick = () => {
+        if (isSurpriseKit) {
+          state.activeKitTab = "street";
+          state.showPigments = true;
+        } else if (isDraftingUnlock) {
+          state.activeKitTab = "drafting";
+          state.showPigments = true;
+        } else if (includesMasterPigments) {
+          state.activeKitTab = "atelier";
+          state.showPigments = true;
+        }
+        if (unlocked) {
+          selectTool(unlocked);
+        }
+        state.newlyUnlockedTool = null;
+        state.newlyUnlockedMasterPigments = false;
+        elUnlockBanner.dataset.renderKey = "";
+        renderHUD();
+        if (includesMasterPigments) {
+          requestAnimationFrame(() => {
+            elMasterSwatchRow?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          });
+        }
+      };
+      document.getElementById("btn-dismiss-unlocked").onclick = () => {
+        state.newlyUnlockedTool = null;
+        state.newlyUnlockedMasterPigments = false;
+        elUnlockBanner.dataset.renderKey = "";
+        renderHUD();
+      };
+    }
   } else {
+    elUnlockBanner.dataset.renderKey = "";
     elUnlockBanner.classList.add("hidden");
   }
 
@@ -6178,13 +6197,17 @@ function renderHUD() {
   elPigmentDrawer.dataset.open = pigmentDrawerOpen ? "1" : "0";
   elPigmentDrawer.classList.toggle("hidden", !pigmentDrawerOpen);
   if (!pigmentDrawerOpen && wasPigmentDrawerOpen) {
+    lastSwatchPadSurfaceKey = "";
     clearSwatchPad({ releaseBacking: true });
   } else if (pigmentDrawerOpen) {
+    const nextSwatchSurfaceKey = `${activeSurfaceTone()}|${state.gridStyle}|${perfSettings().richSurfaceGrain ? 1 : 0}`;
     if (!wasPigmentDrawerOpen) {
+      lastSwatchPadSurfaceKey = nextSwatchSurfaceKey;
       clearSwatchPad({ releaseBacking: false });
-      requestAnimationFrame(() => renderSwatchPad());
-    } else {
-      renderSwatchPad();
+      scheduleSwatchPadRender();
+    } else if (lastSwatchPadSurfaceKey !== nextSwatchSurfaceKey) {
+      lastSwatchPadSurfaceKey = nextSwatchSurfaceKey;
+      scheduleSwatchPadRender();
     }
   }
   elPigmentToggle.classList.toggle("open", state.showPigments);
@@ -7798,6 +7821,10 @@ function closeModal() {
     clearTimeout(modalScrollCooldownTimer);
     modalScrollCooldownTimer = null;
   }
+  if (modalPointerFlushTimer) {
+    clearTimeout(modalPointerFlushTimer);
+    modalPointerFlushTimer = null;
+  }
   modalRoot.querySelectorAll(".sheet").forEach((el) => {
     if (typeof el._cleanupSwipeDrag === "function") el._cleanupSwipeDrag();
   });
@@ -9142,6 +9169,9 @@ function renderModal(options = {}) {
       existingSheet.innerHTML = wrappedInner;
     }
   } else {
+    modalRoot.querySelectorAll(".sheet").forEach((el) => {
+      if (typeof el._cleanupSwipeDrag === "function") el._cleanupSwipeDrag();
+    });
     modalRoot.innerHTML = `<div class="modal-backdrop" id="modal-backdrop"><div class="sheet" id="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-sheet-title" tabindex="-1">${wrappedInner}</div></div>`;
   }
 
@@ -9693,11 +9723,16 @@ function renderModal(options = {}) {
     const snapshots = state.archiveManifest?.snapshots || [];
     const frameCount = snapshots.length;
     if (frameCount > 1) {
-      // Preload thumbnails only when not in data-saver / slow-connection mode
+      // Preload each unique thumbnail once when not in data-saver / slow-connection mode
       if (perfSettings().richSurfaceGrain && perfSettings().liveWallStream) {
+        if (!window._pubwallPreloadedThumbs) window._pubwallPreloadedThumbs = new Set();
+        const seen = window._pubwallPreloadedThumbs;
         for (const snap of snapshots) {
+          const thumbSrc = `./${snap.thumbPath}`;
+          if (seen.has(thumbSrc) || seen.size >= 64) continue;
+          seen.add(thumbSrc);
           const pre = new Image();
-          pre.src = `./${snap.thumbPath}`;
+          pre.src = thumbSrc;
         }
       }
       const playBtn = document.getElementById("timelapse-play");
@@ -10837,7 +10872,6 @@ if (elSpaceSwitcherBtn) {
 if (elReadonlyExportBtn) {
   elReadonlyExportBtn.onclick = exportViewportPostcard;
 }
-if (elStudioBtn) elStudioBtn.onclick = () => openModal("studio");
 elQuotaBtn.onclick = () => openModal("studio");
 elAtlasBtn.onclick = () => {
   state.showPinComposer = false;
@@ -11197,9 +11231,33 @@ window.addEventListener("blur", () => {
     }
   }
 });
+let lastHudHourBucket = currentHourBucket();
 setInterval(() => {
-  if (!document.hidden) {
+  if (document.hidden) return;
+  const nowBucket = currentHourBucket();
+  if (nowBucket !== lastHudHourBucket) {
+    lastHudHourBucket = nowBucket;
     renderHUD();
+    if (state.activeModal === "studio") {
+      renderModal({ liveUpdate: true });
+    }
+    return;
+  }
+  const inPrivate = isInPrivateStudio();
+  if (!inPrivate && strokesRemaining() <= 0) {
+    const maxHr = maxStrokesPerHour();
+    const countdown = formatCountdown(secondsUntilNextHour());
+    const quotaText = `0/${maxHr} · ${countdown}`;
+    if (elQuotaLabel) {
+      elQuotaLabel.textContent = quotaText;
+    } else if (elQuotaBtn) {
+      elQuotaBtn.textContent = quotaText;
+    }
+    if (!state.notice && !state.wallGazer && elBanner) {
+      const msg = `Hourly limit reached (${maxHr}/${maxHr}). Explore freely while strokes recharge in ${countdown}.`;
+      elBanner.dataset.renderKey = `${msg}::${msg}::`;
+      elBanner.textContent = msg;
+    }
   }
 }, 1000);
 
