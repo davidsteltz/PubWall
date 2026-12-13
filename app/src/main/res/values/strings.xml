@@ -4,7 +4,7 @@
     <!-- Auth / Welcome -->
     <string name="auth_brand_tagline">PUBWALL.ART</string>
     <string name="auth_headline">Draw together.</string>
-    <string name="auth_subtitle">Leave your mark on an infinite public canvas that updates live across every device.</string>
+    <string name="auth_subtitle">Explore and contribute to a shared world of community art, personal landmarks, and shareable memories.</string>
     <string name="auth_feature_realtime">Live infinite wall shared in real time</string>
     <string name="auth_feature_quota">Fair 30 strokes per hour to keep a friendly pace.</string>
     <string name="auth_feature_unlocks">Daily practice unlocks charcoal, markers, ink &amp; paint</string>
