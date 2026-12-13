@@ -25,7 +25,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./favicon.png?v=2" />
   <link rel="shortcut icon" type="image/png" href="./favicon.png?v=2" />
   <link rel="apple-touch-icon" href="./icon-512.png" />
-  <link rel="stylesheet" href="./styles.css?v=61" />
+  <link rel="stylesheet" href="./styles.css?v=62" />
 </head>
 <body>
   <canvas id="wall-canvas" aria-label="PubWall infinite drawing canvas"></canvas>
@@ -240,6 +240,21 @@
           </button>
         </div>
       </div>
+      <div class="pigment-divider"></div>
+      <div id="swatch-pad-wrap" class="swatch-pad-wrap">
+        <div class="pigment-section-header">
+          <span class="pigment-section-label">SWATCH PAD</span>
+          <span class="swatch-pad-hint">Test locally · No strokes spent</span>
+        </div>
+        <div id="swatch-pad-frame" class="swatch-pad-frame">
+          <canvas id="swatch-pad-canvas" class="swatch-pad-canvas" aria-label="Local brush swatch pad"></canvas>
+          <span id="swatch-pad-empty" class="swatch-pad-empty" aria-hidden="true">Sketch here to test brush, opacity &amp; blend</span>
+          <button id="btn-swatch-pad-clear" type="button" class="swatch-pad-clear-btn" title="Clear swatch pad" aria-label="Clear swatch pad" disabled>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+            <span>Clear</span>
+          </button>
+        </div>
+      </div>
     </div>
 
     <div id="gazer-bar" class="gazer-bar hidden">
@@ -300,6 +315,6 @@
 
   <div id="modal-root"></div>
 
-  <script type="module" src="./app.js?v=66"></script>
+  <script type="module" src="./app.js?v=67"></script>
 </body>
 </html>

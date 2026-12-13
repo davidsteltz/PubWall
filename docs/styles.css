@@ -963,6 +963,10 @@ html, body {
 
 .pigment-drawer {
   max-width: 480px;
+  max-height: min(76vh, calc(100dvh - 118px));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: none;
   background: rgba(36, 32, 29, 0.83);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
@@ -973,6 +977,10 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.pigment-drawer::-webkit-scrollbar {
+  display: none;
 }
 
 .pigment-section-header {
@@ -4510,6 +4518,115 @@ textarea:focus-visible,
   color: #F6E6C2;
   background: rgba(66, 104, 89, 0.42);
   border-color: rgba(128, 186, 163, 0.72);
+}
+
+/* Local Swatch Pad inside Pigment Drawer */
+.swatch-pad-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.swatch-pad-hint {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(251, 248, 242, 0.62);
+  letter-spacing: 0.01em;
+}
+
+.swatch-pad-frame {
+  position: relative;
+  width: 100%;
+  height: 140px;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #F6F1E7;
+  box-shadow: inset 0 1px 3px rgba(35, 29, 25, 0.14);
+  touch-action: none;
+}
+
+.swatch-pad-frame.is-dark-surface {
+  background: #1F2226;
+}
+
+.swatch-pad-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.swatch-pad-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(74, 62, 50, 0.56);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity 0.14s ease;
+}
+
+.swatch-pad-frame.is-dark-surface .swatch-pad-empty {
+  color: rgba(234, 226, 210, 0.56);
+}
+
+.swatch-pad-clear-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(46, 36, 31, 0.16);
+  background: rgba(251, 248, 242, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--espresso);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: opacity 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+
+.swatch-pad-frame.is-dark-surface .swatch-pad-clear-btn {
+  border-color: rgba(251, 248, 242, 0.22);
+  background: rgba(36, 32, 29, 0.74);
+  color: var(--limestone-paper);
+}
+
+.swatch-pad-clear-btn:hover:not(:disabled) {
+  background: rgba(251, 248, 242, 0.94);
+}
+
+.swatch-pad-frame.is-dark-surface .swatch-pad-clear-btn:hover:not(:disabled) {
+  background: rgba(36, 32, 29, 0.92);
+}
+
+.swatch-pad-clear-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.swatch-pad-clear-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 /* My Marks return banner & promote-to-pin action in Wall Atlas */

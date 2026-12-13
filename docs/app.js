@@ -1938,6 +1938,13 @@ const elOpacityLabel = document.getElementById("opacity-label");
 const elNibPreviewCanvas = document.getElementById("nib-preview-canvas");
 const elNibPreviewTool = document.getElementById("nib-preview-tool");
 const elNibPressurePill = document.getElementById("nib-pressure-pill");
+const elSwatchPadFrame = document.getElementById("swatch-pad-frame");
+const elSwatchPadCanvas = document.getElementById("swatch-pad-canvas");
+const elSwatchPadEmpty = document.getElementById("swatch-pad-empty");
+const elSwatchPadClearBtn = document.getElementById("btn-swatch-pad-clear");
+const elSwatchPadCtx = elSwatchPadCanvas
+  ? elSwatchPadCanvas.getContext("2d", { alpha: false }) || elSwatchPadCanvas.getContext("2d")
+  : null;
 const elBlendRow = document.getElementById("blend-row");
 const elResetMediumBtn = document.getElementById("btn-reset-medium");
 const elDock = document.getElementById("atelier-dock");
@@ -1950,6 +1957,288 @@ const elPigmentToggle = document.getElementById("btn-pigment-toggle");
 const elActiveToolIcon = document.getElementById("active-tool-icon");
 const elActiveToolLabel = document.getElementById("active-tool-label");
 const elPigmentDot = document.getElementById("pigment-dot");
+
+const MAX_SWATCH_PAD_STROKES = 60;
+let swatchPadStrokes = [];
+let swatchPadDraftPoints = [];
+let swatchPadDraftSeed = Math.floor(Math.random() * 1_000_000) + 1;
+let swatchPadPointerId = null;
+let swatchPadPointerType = "";
+let swatchPadRenderRafId = null;
+
+function syncSwatchPadControls(surfaceTone = activeSurfaceTone()) {
+  const hasMarks = swatchPadStrokes.length > 0 || swatchPadDraftPoints.length > 0;
+  if (elSwatchPadFrame) {
+    const tone = studioSurfaceToneById(surfaceTone);
+    elSwatchPadFrame.classList.toggle("is-dark-surface", Boolean(tone.isDark));
+  }
+  if (elSwatchPadEmpty) {
+    elSwatchPadEmpty.classList.toggle("hidden", hasMarks);
+  }
+  if (elSwatchPadClearBtn) {
+    elSwatchPadClearBtn.disabled = !hasMarks;
+  }
+}
+
+function renderSwatchPad() {
+  if (!elSwatchPadCanvas || !elSwatchPadCtx) return;
+  if (state.wallGazer || !state.showPigments) return;
+
+  const rect = elSwatchPadCanvas.getBoundingClientRect();
+  const w = Math.round(rect.width || elSwatchPadCanvas.clientWidth || 0);
+  const h = Math.round(rect.height || elSwatchPadCanvas.clientHeight || 0);
+  if (w < 16 || h < 16) return;
+
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  const pxW = Math.max(1, Math.round(w * dpr));
+  const pxH = Math.max(1, Math.round(h * dpr));
+  if (elSwatchPadCanvas.width !== pxW || elSwatchPadCanvas.height !== pxH) {
+    elSwatchPadCanvas.width = pxW;
+    elSwatchPadCanvas.height = pxH;
+  }
+  elSwatchPadCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const richGrain = perfSettings().richSurfaceGrain;
+  const surfaceTone = activeSurfaceTone();
+  const swatchCam = { centerX: w * 0.5, centerY: h * 0.5, zoom: 1 };
+
+  drawInfiniteWallSurface(elSwatchPadCtx, w, h, swatchCam, richGrain, state.gridStyle, false, surfaceTone);
+
+  for (let i = 0; i < swatchPadStrokes.length; i++) {
+    drawStrokeTactile(elSwatchPadCtx, swatchPadStrokes[i], w, h, swatchCam, 1.0, richGrain);
+  }
+
+  if (swatchPadDraftPoints.length > 0) {
+    const xs = swatchPadDraftPoints.map((pt) => pt.x);
+    const ys = swatchPadDraftPoints.map((pt) => pt.y);
+    const hasPressure = swatchPadDraftPoints.some((pt) => typeof pt.p === "number" && pt.p >= 0);
+    const ps = hasPressure
+      ? swatchPadDraftPoints.map((pt) => (typeof pt.p === "number" && pt.p >= 0 ? pt.p : 0.5))
+      : undefined;
+    drawStrokeTactile(
+      elSwatchPadCtx,
+      {
+        id: null,
+        toolId: state.selectedTool?.id || "graphite_pencil",
+        colorArgb: state.selectedColor,
+        strokeWidth: state.strokeWidth,
+        opacity: state.strokeOpacity,
+        blendMode: state.selectedBlendMode || "normal",
+        seed: swatchPadDraftSeed,
+        pointsX: xs,
+        pointsY: ys,
+        ...(ps ? { pointsP: ps } : {}),
+        minX: Math.min(...xs),
+        maxX: Math.max(...xs),
+        minY: Math.min(...ys),
+        maxY: Math.max(...ys)
+      },
+      w,
+      h,
+      swatchCam,
+      1.0,
+      richGrain
+    );
+  }
+
+  syncSwatchPadControls(surfaceTone);
+}
+
+function scheduleSwatchPadRender() {
+  if (swatchPadRenderRafId !== null) return;
+  swatchPadRenderRafId = requestAnimationFrame(() => {
+    swatchPadRenderRafId = null;
+    renderSwatchPad();
+  });
+}
+
+function releaseSwatchPadPointerCaptureSafe(pointerId) {
+  if (!elSwatchPadCanvas || pointerId === null || pointerId === undefined) return;
+  try {
+    if (typeof elSwatchPadCanvas.hasPointerCapture === "function" && elSwatchPadCanvas.hasPointerCapture(pointerId)) {
+      elSwatchPadCanvas.releasePointerCapture(pointerId);
+    }
+  } catch {}
+}
+
+function commitSwatchPadDraft() {
+  const raw = swatchPadDraftPoints;
+  const seed = swatchPadDraftSeed;
+  swatchPadDraftPoints = [];
+  if (!raw.length) {
+    scheduleSwatchPadRender();
+    return;
+  }
+  const prepared = simplifyPoints(raw);
+  if (prepared.length >= 2) {
+    const xs = prepared.map((p) => Number(p.x.toFixed(2)));
+    const ys = prepared.map((p) => Number(p.y.toFixed(2)));
+    const ps = extractPressureArray(prepared);
+    const stroke = {
+      id: `swatch_${Date.now()}_${seed}`,
+      toolId: state.selectedTool?.id || "graphite_pencil",
+      colorArgb: state.selectedColor,
+      strokeWidth: state.strokeWidth,
+      opacity: state.strokeOpacity,
+      blendMode: state.selectedBlendMode || "normal",
+      seed,
+      pointsX: xs,
+      pointsY: ys,
+      ...(ps ? { pointsP: ps } : {}),
+      minX: Math.min(...xs),
+      maxX: Math.max(...xs),
+      minY: Math.min(...ys),
+      maxY: Math.max(...ys)
+    };
+    swatchPadStrokes.push(stroke);
+    if (swatchPadStrokes.length > MAX_SWATCH_PAD_STROKES) {
+      swatchPadStrokes.splice(0, swatchPadStrokes.length - MAX_SWATCH_PAD_STROKES);
+    }
+  }
+  scheduleSwatchPadRender();
+}
+
+function cancelSwatchPadActiveStroke() {
+  if (swatchPadPointerId !== null) {
+    releaseSwatchPadPointerCaptureSafe(swatchPadPointerId);
+  }
+  swatchPadPointerId = null;
+  swatchPadPointerType = "";
+  if (swatchPadDraftPoints.length > 0) {
+    swatchPadDraftPoints = [];
+    scheduleSwatchPadRender();
+  }
+}
+
+function clearSwatchPad({ releaseBacking = false } = {}) {
+  if (swatchPadRenderRafId !== null) {
+    cancelAnimationFrame(swatchPadRenderRafId);
+    swatchPadRenderRafId = null;
+  }
+  if (swatchPadPointerId !== null) {
+    releaseSwatchPadPointerCaptureSafe(swatchPadPointerId);
+  }
+  swatchPadPointerId = null;
+  swatchPadPointerType = "";
+  swatchPadStrokes = [];
+  swatchPadDraftPoints = [];
+  if (releaseBacking && elSwatchPadCanvas) {
+    elSwatchPadCanvas.width = 0;
+    elSwatchPadCanvas.height = 0;
+    syncSwatchPadControls(activeSurfaceTone());
+  } else {
+    renderSwatchPad();
+  }
+}
+
+if (elSwatchPadCanvas) {
+  const localPointFromEvent = (evt) => {
+    const rect = elSwatchPadCanvas.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    const x = Math.max(-4, Math.min(rect.width + 4, evt.clientX - rect.left));
+    const y = Math.max(-4, Math.min(rect.height + 4, evt.clientY - rect.top));
+    const p = readEventPressure(evt);
+    return { x, y, p };
+  };
+
+  const appendSwatchPoint = (evt) => {
+    const pt = localPointFromEvent(evt);
+    if (!pt) return;
+    const prev = swatchPadDraftPoints[swatchPadDraftPoints.length - 1];
+    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.1) {
+      swatchPadDraftPoints.push(pt);
+    }
+  };
+
+  const stopBubble = (evt) => {
+    evt.stopPropagation();
+  };
+
+  // Prevent touch/wheel gestures inside the swatch pad from scrolling or dismissing the drawer
+  elSwatchPadCanvas.addEventListener("touchstart", (e) => {
+    e.stopPropagation();
+  }, { passive: true });
+  elSwatchPadCanvas.addEventListener("touchmove", (e) => {
+    e.stopPropagation();
+    if (e.cancelable) e.preventDefault();
+  }, { passive: false });
+  elSwatchPadCanvas.addEventListener("touchend", stopBubble, { passive: true });
+  elSwatchPadCanvas.addEventListener("touchcancel", stopBubble, { passive: true });
+  elSwatchPadCanvas.addEventListener("wheel", (e) => {
+    e.stopPropagation();
+  }, { passive: true });
+
+  elSwatchPadCanvas.addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (e.cancelable) e.preventDefault();
+
+    if (swatchPadPointerId !== null && swatchPadPointerId !== e.pointerId) {
+      if (e.pointerType === "pen" && swatchPadPointerType === "touch") {
+        cancelSwatchPadActiveStroke();
+      } else {
+        return;
+      }
+    }
+
+    swatchPadPointerId = e.pointerId;
+    swatchPadPointerType = e.pointerType || "";
+    swatchPadDraftSeed = Math.floor(Math.random() * 1_000_000) + 1;
+    swatchPadDraftPoints = [];
+    try { elSwatchPadCanvas.setPointerCapture(e.pointerId); } catch {}
+    appendSwatchPoint(e);
+    syncSwatchPadControls();
+    scheduleSwatchPadRender();
+  });
+
+  elSwatchPadCanvas.addEventListener("pointermove", (e) => {
+    e.stopPropagation();
+    if (swatchPadPointerId !== e.pointerId) return;
+    if (e.cancelable) e.preventDefault();
+    const events = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : null;
+    if (events && events.length > 0) {
+      for (const ce of events) {
+        if (Number.isFinite(ce.clientX) && Number.isFinite(ce.clientY)) {
+          appendSwatchPoint(ce);
+        }
+      }
+    }
+    appendSwatchPoint(e);
+    scheduleSwatchPadRender();
+  });
+
+  const endSwatchPointer = (e) => {
+    e.stopPropagation();
+    if (swatchPadPointerId !== e.pointerId) return;
+    releaseSwatchPadPointerCaptureSafe(e.pointerId);
+    swatchPadPointerId = null;
+    swatchPadPointerType = "";
+    if (e.type === "pointercancel") {
+      swatchPadDraftPoints = [];
+      scheduleSwatchPadRender();
+    } else {
+      commitSwatchPadDraft();
+    }
+  };
+
+  elSwatchPadCanvas.addEventListener("pointerup", endSwatchPointer);
+  elSwatchPadCanvas.addEventListener("pointercancel", endSwatchPointer);
+  elSwatchPadCanvas.addEventListener("lostpointercapture", endSwatchPointer);
+}
+
+if (elSwatchPadClearBtn) {
+  elSwatchPadClearBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+  elSwatchPadClearBtn.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true });
+  elSwatchPadClearBtn.onclick = (e) => {
+    e.stopPropagation();
+    clearSwatchPad({ releaseBacking: false });
+  };
+}
+
+window.addEventListener("blur", cancelSwatchPadActiveStroke);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) cancelSwatchPadActiveStroke();
+});
 
 let lastNibPreviewKey = "";
 function updateNibPreview() {
@@ -2339,6 +2628,9 @@ function resizeCanvas() {
   resetDraftBuffer();
   lastMinimapRenderSig = "";
   renderCanvas();
+  if (state.showPigments && !state.wallGazer) {
+    renderSwatchPad();
+  }
 }
 
 function screenToWorld(sx, sy) {
@@ -5840,7 +6132,20 @@ function renderHUD() {
       }
     }
   }
-  elPigmentDrawer.classList.toggle("hidden", state.wallGazer || !state.showPigments);
+  const pigmentDrawerOpen = !state.wallGazer && Boolean(state.showPigments);
+  const wasPigmentDrawerOpen = elPigmentDrawer.dataset.open === "1";
+  elPigmentDrawer.dataset.open = pigmentDrawerOpen ? "1" : "0";
+  elPigmentDrawer.classList.toggle("hidden", !pigmentDrawerOpen);
+  if (!pigmentDrawerOpen && wasPigmentDrawerOpen) {
+    clearSwatchPad({ releaseBacking: true });
+  } else if (pigmentDrawerOpen) {
+    if (!wasPigmentDrawerOpen) {
+      clearSwatchPad({ releaseBacking: false });
+      requestAnimationFrame(() => renderSwatchPad());
+    } else {
+      renderSwatchPad();
+    }
+  }
   elPigmentToggle.classList.toggle("open", state.showPigments);
   elPigmentToggle.setAttribute("aria-expanded", state.showPigments ? "true" : "false");
   const swatchBgClass = isLightPigmentArgb(state.selectedColor) ? "dark-bg" : "light-bg";
