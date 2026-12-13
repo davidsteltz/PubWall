@@ -5,4 +5,5 @@ Explore and contribute to a shared world of community art, personal landmarks, a
 - **Mindful Pace:** A limited strokes-per-hour rhythm keeps the wall collaborative and unhurried.
 - **Endless Exploration:** Pan, zoom, switch to read-only Wall Gazer mode, or toggle the Minimap and Wall Atlas to jump across sectors.
 ![PubWallPostCard](https://raw.githubusercontent.com/davidsteltz/PubWall/refs/heads/main/store-assets/photo_2026-12-12_17-12-41.jpg)
-Come stroke the wall today!
+## Come stroke the wall!
+[PubWall.Art](https://pubwall.art/)
