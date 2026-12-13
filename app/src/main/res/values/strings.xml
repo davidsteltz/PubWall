@@ -2,7 +2,7 @@
     <string name="app_name">PubWall</string>
 
     <!-- Auth / Welcome -->
-    <string name="auth_brand_tagline">INFINITE SHARED WALL</string>
+    <string name="auth_brand_tagline">PUBWALL.ART</string>
     <string name="auth_headline">Draw together.</string>
     <string name="auth_subtitle">Leave your mark on an infinite public canvas that updates live across every device.</string>
     <string name="auth_feature_realtime">Live infinite wall shared in real time</string>

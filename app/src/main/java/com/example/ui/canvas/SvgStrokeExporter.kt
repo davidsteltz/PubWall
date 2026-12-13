@@ -51,8 +51,9 @@ object SvgStrokeExporter {
     private fun sanitizeId(raw: String, fallback: String): String {
         val cleaned = raw.lowercase(Locale.US)
             .replace(Regex("[^a-z0-9_-]+"), "-")
+            .replace(Regex("-{2,}"), "-")
             .trim('-')
-            .take(32)
+            .take(48)
         return cleaned.ifEmpty { fallback }
     }
 

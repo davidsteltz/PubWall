@@ -83,6 +83,7 @@ const SIGNIN_NUDGE_DISMISSED_AT_KEY = "pubwall_signin_nudge_dismissed_at_v2";
 const SIGNIN_NUDGE_COOLDOWN_MS = 60 * 60 * 1000; // Re-remind once per hour while actively drawing locally
 const MINIMAP_POS_KEY = "pubwall_minimap_pos_v1";
 const GRID_STYLE_KEY = "pubwall_grid_style_v1";
+const POSTCARD_PREFS_KEY = "pubwall_postcard_prefs_v1";
 const COOKIE_NAME = "pubwall_device_id";
 const MAX_LOCAL_STROKES = 400;
 const MIN_ZOOM = 0.2;
@@ -609,11 +610,29 @@ const state = {
   studioLinkBusy: false,
   studioLinkError: "",
   studioLinkSuccess: "",
-  postcardFrame: "archival", // "archival" | "gallery_dark" | "studio_polaroid" | "borderless"
-  postcardShowBrand: true,
-  postcardShowCoords: true,
-  postcardShowDate: true,
-  postcardShowArtists: false,
+  ...(() => {
+    const defaults = {
+      postcardFrame: "archival",
+      postcardShowBrand: true,
+      postcardShowCoords: true,
+      postcardShowDate: true,
+      postcardShowArtists: false
+    };
+    try {
+      const raw = localStorage.getItem(POSTCARD_PREFS_KEY);
+      if (!raw) return defaults;
+      const p = JSON.parse(raw);
+      return {
+        postcardFrame: ["archival", "gallery_dark", "studio_polaroid", "borderless"].includes(p?.frame) ? p.frame : defaults.postcardFrame,
+        postcardShowBrand: typeof p?.showBrand === "boolean" ? p.showBrand : defaults.postcardShowBrand,
+        postcardShowCoords: typeof p?.showCoords === "boolean" ? p.showCoords : defaults.postcardShowCoords,
+        postcardShowDate: typeof p?.showDate === "boolean" ? p.showDate : defaults.postcardShowDate,
+        postcardShowArtists: typeof p?.showArtists === "boolean" ? p.showArtists : defaults.postcardShowArtists
+      };
+    } catch {
+      return defaults;
+    }
+  })(),
   svgExportData: null,
   deleteBusy: false,
   adminReports: [],
@@ -7371,6 +7390,12 @@ function getPostcardOptions() {
   };
 }
 
+function savePostcardPreferences() {
+  try {
+    localStorage.setItem(POSTCARD_PREFS_KEY, JSON.stringify(getPostcardOptions()));
+  } catch {}
+}
+
 function renderPostcardToCanvas(targetCanvas, opts = getPostcardOptions()) {
   const cardW = targetCanvas.width || 1600;
   const cardH = targetCanvas.height || 1200;
@@ -7687,8 +7712,11 @@ function exportViewportPostcard(opts = getPostcardOptions(), { preferShare = fal
                 : buildSpotLink()
             });
             return;
-          } catch {
-            // Fall through to clean download
+          } catch (shareErr) {
+            if (shareErr?.name === "AbortError") {
+              return;
+            }
+            // Fall through to clean download if Web Share is unavailable or failed
           }
         }
         const url = URL.createObjectURL(blob);
@@ -11201,6 +11229,7 @@ function renderModal(options = {}) {
     modalRoot.querySelectorAll("[data-postcard-frame]").forEach((btn) => {
       btn.onclick = () => {
         state.postcardFrame = btn.dataset.postcardFrame || "archival";
+        savePostcardPreferences();
         renderModal();
       };
     });
@@ -11224,6 +11253,7 @@ function renderModal(options = {}) {
           state.postcardShowDate = false;
           state.postcardShowArtists = false;
         }
+        savePostcardPreferences();
         renderModal();
       };
     });
@@ -11233,6 +11263,7 @@ function renderModal(options = {}) {
       if (el) {
         el.onchange = (e) => {
           state[key] = Boolean(e.target.checked);
+          savePostcardPreferences();
           renderModal();
         };
       }

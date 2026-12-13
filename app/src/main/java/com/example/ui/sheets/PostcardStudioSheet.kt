@@ -1,5 +1,6 @@
 package com.example.ui.sheets
 
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -56,6 +57,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -90,9 +92,36 @@ fun PostcardStudioSheet(
     onDismiss: () -> Unit,
     onExportPostcard: (PostcardOptions) -> Unit
 ) {
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.applicationContext.getSharedPreferences("pubwall_postcard_prefs", Context.MODE_PRIVATE)
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var options by remember { mutableStateOf(PostcardOptions()) }
+    var options by remember(prefs) {
+        val savedFrameId = prefs.getString("frame_style", PostcardFrameStyle.ARCHIVAL.id)
+        val savedFrame = PostcardFrameStyle.entries.firstOrNull { it.id == savedFrameId }
+            ?: PostcardFrameStyle.ARCHIVAL
+        mutableStateOf(
+            PostcardOptions(
+                frameStyle = savedFrame,
+                showBrand = prefs.getBoolean("show_brand", true),
+                showCoords = prefs.getBoolean("show_coords", true),
+                showDate = prefs.getBoolean("show_date", true),
+                showArtists = prefs.getBoolean("show_artists", false)
+            )
+        )
+    }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(options) {
+        prefs.edit()
+            .putString("frame_style", options.frameStyle.id)
+            .putBoolean("show_brand", options.showBrand)
+            .putBoolean("show_coords", options.showCoords)
+            .putBoolean("show_date", options.showDate)
+            .putBoolean("show_artists", options.showArtists)
+            .apply()
+    }
 
     val strokesKey = strokes.size to strokes.lastOrNull()?.id
     LaunchedEffect(options, strokesKey, camera, viewportSizePx, surfaceTone, studioTitle) {
