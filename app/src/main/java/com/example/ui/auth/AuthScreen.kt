@@ -140,7 +140,7 @@ fun AuthScreen(
                             color = EspressoInk
                         )
                         Text(
-                            text = "PUBLIC INFINITE ATELIER",
+                            text = stringResource(R.string.auth_brand_tagline),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

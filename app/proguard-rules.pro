@@ -9,3 +9,5 @@
 -keep class com.example.data.WallAdmire { *; }
 -keep class com.example.data.WallReportItem { *; }
 -keep class com.example.data.StaffMember { *; }
+-keep class com.example.data.PrivateStudio { *; }
+-keep class com.example.data.StudioInviteInfo { *; }
