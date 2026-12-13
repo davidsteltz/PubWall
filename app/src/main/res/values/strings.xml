@@ -367,6 +367,17 @@
     <string name="gazer_stroll_start">Stroll</string>
     <string name="gazer_stroll_pause">Pause</string>
     <string name="gazer_stroll_content_desc">Toggle ambient gallery stroll</string>
+
+    <!-- Unlock Celebration Banner -->
+    <string name="unlock_medium_title">Medium Unlocked: %1$s</string>
+    <string name="unlock_master_pigments_with_gouache_title">Unlocked: Atelier Gouache &amp; 8 new pigments!</string>
+    <string name="unlock_master_pigments_only_title">8 new Master Pigments unlocked!</string>
+    <string name="unlock_master_pigments_subtitle">All 6 Atelier mediums complete — 8 rare mineral pigments are now ready in your palette.</string>
+    <string name="unlock_master_pigments_only_subtitle">8 rare mineral colors are now ready in your palette.</string>
+    <string name="unlock_equip_action">Equip</string>
+    <string name="unlock_explore_palette_action">Open Palette</string>
+    <string name="unlock_dismiss_action">Dismiss</string>
+    <string name="unlock_master_pigments_swatch_desc">%1$s pigment unlocked</string>
 </resources>
 
 

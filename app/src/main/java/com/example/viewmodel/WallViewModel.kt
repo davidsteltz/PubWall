@@ -121,6 +121,7 @@ data class WallUiState(
     val myAdmiredStrokeIds: Set<String> = emptySet(),
     val totalAdmiresReceived: Int = 0,
     val newlyUnlockedTool: DrawingTool? = null,
+    val newlyUnlockedMasterPigments: Boolean = false,
     val staffRole: StaffRole = StaffRole.NONE,
     val adminReports: List<WallReportItem> = emptyList(),
     val adminArtists: List<UserProfile> = emptyList(),
@@ -1672,6 +1673,10 @@ class WallViewModel(
         }
 
         val previouslyUnlocked = state.profile.unlockedTools().toSet()
+        val wasMasterUnlocked = AtelierPalette.isMasterPaletteUnlocked(
+            state.profile.totalStrokes,
+            state.profile.activeDays
+        )
         viewModelScope.launch {
             val result = repository.commitStroke(
                 userId = currentUserId,
@@ -1698,8 +1703,15 @@ class WallViewModel(
                 val unlockedNow = DrawingTool.entries.firstOrNull { tool ->
                     tool !in previouslyUnlocked && tool.isUnlocked(nextTotal, nextDays)
                 }
-                if (unlockedNow != null) {
-                    _uiState.update { it.copy(newlyUnlockedTool = unlockedNow) }
+                val unlockedMasterNow = !wasMasterUnlocked &&
+                    AtelierPalette.isMasterPaletteUnlocked(nextTotal, nextDays)
+                if (unlockedNow != null || unlockedMasterNow) {
+                    _uiState.update { current ->
+                        current.copy(
+                            newlyUnlockedTool = unlockedNow ?: current.newlyUnlockedTool,
+                            newlyUnlockedMasterPigments = current.newlyUnlockedMasterPigments || unlockedMasterNow
+                        )
+                    }
                 }
                 if (!_uiState.value.performanceSettings.liveWallStream) {
                     manualRefreshWall(silent = true)
@@ -2490,12 +2502,24 @@ class WallViewModel(
     }
 
     fun dismissUnlockCelebration() {
-        _uiState.update { it.copy(newlyUnlockedTool = null) }
+        _uiState.update {
+            it.copy(
+                newlyUnlockedTool = null,
+                newlyUnlockedMasterPigments = false
+            )
+        }
     }
 
-    fun equipUnlockedTool(tool: DrawingTool) {
-        _uiState.update { it.copy(newlyUnlockedTool = null) }
-        selectTool(tool)
+    fun equipUnlockedTool(tool: DrawingTool?) {
+        _uiState.update {
+            it.copy(
+                newlyUnlockedTool = null,
+                newlyUnlockedMasterPigments = false
+            )
+        }
+        if (tool != null) {
+            selectTool(tool)
+        }
     }
 
     fun dismissNotice() {

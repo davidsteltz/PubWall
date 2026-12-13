@@ -1133,22 +1133,25 @@ fun WallScreen(
                 }
             }
 
-            // New Medium Unlocked Celebration Banner
+            // New Medium & Master Pigments Unlocked Celebration Banner
             AnimatedVisibility(
-                visible = uiState.newlyUnlockedTool != null,
+                visible = uiState.newlyUnlockedTool != null || uiState.newlyUnlockedMasterPigments,
                 enter = slideInVertically { -it } + fadeIn(),
                 exit = slideOutVertically { -it } + fadeOut()
             ) {
-                uiState.newlyUnlockedTool?.let { unlocked ->
+                val unlocked = uiState.newlyUnlockedTool
+                val includesMasterPigments = uiState.newlyUnlockedMasterPigments ||
+                    unlocked == DrawingTool.GOUACHE_PAINT
+                if (unlocked != null || includesMasterPigments) {
                     Surface(
                         color = CharcoalPanel,
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, OchreGold),
                         shadowElevation = 8.dp,
-                        modifier = Modifier.widthIn(max = 460.dp)
+                        modifier = Modifier.widthIn(max = 520.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -1158,37 +1161,103 @@ fun WallScreen(
                                 tint = OchreGold,
                                 modifier = Modifier.size(20.dp)
                             )
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 Text(
                                     text = when {
-                                        unlocked.isSecretKit -> stringResource(R.string.street_kit_surprise_title)
-                                        unlocked.isDraftingKit -> stringResource(R.string.drafting_kit_unlock_title)
-                                        else -> "Medium Unlocked: ${unlocked.displayName}"
+                                        unlocked?.isSecretKit == true ->
+                                            stringResource(R.string.street_kit_surprise_title)
+                                        unlocked?.isDraftingKit == true ->
+                                            stringResource(R.string.drafting_kit_unlock_title)
+                                        includesMasterPigments && unlocked != null ->
+                                            stringResource(R.string.unlock_master_pigments_with_gouache_title)
+                                        includesMasterPigments ->
+                                            stringResource(R.string.unlock_master_pigments_only_title)
+                                        else ->
+                                            stringResource(R.string.unlock_medium_title, unlocked!!.displayName)
                                     },
                                     style = MaterialTheme.typography.titleSmall,
                                     color = LimestonePaperLight
                                 )
                                 Text(
                                     text = when {
-                                        unlocked.isSecretKit -> stringResource(R.string.street_kit_surprise_subtitle)
-                                        unlocked.isDraftingKit -> stringResource(R.string.drafting_kit_unlock_subtitle)
-                                        else -> unlocked.subtitle
+                                        unlocked?.isSecretKit == true ->
+                                            stringResource(R.string.street_kit_surprise_subtitle)
+                                        unlocked?.isDraftingKit == true ->
+                                            stringResource(R.string.drafting_kit_unlock_subtitle)
+                                        includesMasterPigments && unlocked != null ->
+                                            stringResource(R.string.unlock_master_pigments_subtitle)
+                                        includesMasterPigments ->
+                                            stringResource(R.string.unlock_master_pigments_only_subtitle)
+                                        else -> unlocked!!.subtitle
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = LimestonePaperLight.copy(alpha = 0.78f)
                                 )
+                                if (includesMasterPigments) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    ) {
+                                        AtelierPalette.masterPigments.forEach { pigment ->
+                                            val swatchDesc = stringResource(
+                                                R.string.unlock_master_pigments_swatch_desc,
+                                                pigment.name
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(13.dp)
+                                                    .clip(CircleShape)
+                                                    .background(pigment.color)
+                                                    .border(
+                                                        1.dp,
+                                                        LimestonePaperLight.copy(alpha = 0.55f),
+                                                        CircleShape
+                                                    )
+                                                    .semantics { contentDescription = swatchDesc }
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             TextButton(
-                                onClick = { viewModel.equipUnlockedTool(unlocked) },
+                                onClick = {
+                                    viewModel.equipUnlockedTool(unlocked)
+                                    if (includesMasterPigments ||
+                                        unlocked?.isSecretKit == true ||
+                                        unlocked?.isDraftingKit == true
+                                    ) {
+                                        showPigmentDrawer = true
+                                    }
+                                },
                                 modifier = Modifier.testTag("equip_unlocked_button")
                             ) {
                                 Text(
                                     text = when {
-                                        unlocked.isSecretKit -> stringResource(R.string.street_kit_surprise_action)
-                                        unlocked.isDraftingKit -> stringResource(R.string.drafting_kit_unlock_action)
-                                        else -> "Equip"
+                                        unlocked?.isSecretKit == true ->
+                                            stringResource(R.string.street_kit_surprise_action)
+                                        unlocked?.isDraftingKit == true ->
+                                            stringResource(R.string.drafting_kit_unlock_action)
+                                        includesMasterPigments ->
+                                            stringResource(R.string.unlock_explore_palette_action)
+                                        else ->
+                                            stringResource(R.string.unlock_equip_action)
                                     },
                                     color = OchreGold
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.dismissUnlockCelebration() },
+                                modifier = Modifier.testTag("dismiss_unlocked_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = stringResource(R.string.unlock_dismiss_action),
+                                    tint = LimestonePaperLight.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }

@@ -357,6 +357,7 @@ fun GuestWallScreen(
     }
     var isSigningIn by remember { mutableStateOf(false) }
     var newlyUnlockedTool by remember { mutableStateOf<DrawingTool?>(null) }
+    var newlyUnlockedMasterPigments by remember { mutableStateOf(false) }
     var activeStencil by remember { mutableStateOf<com.example.data.StencilMask?>(null) }
     var activeGuide by remember { mutableStateOf<com.example.data.DraftingGuide?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -815,10 +816,19 @@ fun GuestWallScreen(
             notice = "Hourly stroke quota reached. Wait for quota to recharge before redoing."
             return
         }
+        val wasMasterUnlocked = AtelierPalette.isMasterPaletteUnlocked(
+            profile.totalStrokes,
+            profile.activeDays
+        )
         val restored = redoStack.removeAt(redoStack.lastIndex)
         val (updated, unlocked) = localStore.recordStroke(restored)
         localState = updated
         if (unlocked != null) newlyUnlockedTool = unlocked
+        if (!wasMasterUnlocked &&
+            AtelierPalette.isMasterPaletteUnlocked(updated.profile.totalStrokes, updated.profile.activeDays)
+        ) {
+            newlyUnlockedMasterPigments = true
+        }
         notice = "Redid stroke."
     }
 
@@ -1289,6 +1299,10 @@ fun GuestWallScreen(
                         blendMode = selectedBlendMode,
                         stencil = activeStencil
                     )
+                    val wasMasterUnlocked = AtelierPalette.isMasterPaletteUnlocked(
+                        profile.totalStrokes,
+                        profile.activeDays
+                    )
                     val (updated, unlocked) = localStore.recordStroke(created)
                     localState = updated
                     redoStack.clear()
@@ -1314,6 +1328,11 @@ fun GuestWallScreen(
                     }
                     if (unlocked != null) {
                         newlyUnlockedTool = unlocked
+                    }
+                    if (!wasMasterUnlocked &&
+                        AtelierPalette.isMasterPaletteUnlocked(updated.profile.totalStrokes, updated.profile.activeDays)
+                    ) {
+                        newlyUnlockedMasterPigments = true
                     }
                 }
             },
@@ -1604,10 +1623,16 @@ fun GuestWallScreen(
                 }
             }
 
-            // Tool Unlock Celebration Banner
-            AnimatedVisibility(visible = newlyUnlockedTool != null, enter = fadeIn(), exit = fadeOut()) {
+            // Tool & Master Pigments Unlock Celebration Banner
+            AnimatedVisibility(
+                visible = newlyUnlockedTool != null || newlyUnlockedMasterPigments,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
                 val unlocked = newlyUnlockedTool
-                if (unlocked != null) {
+                val includesMasterPigments = newlyUnlockedMasterPigments ||
+                    unlocked == DrawingTool.GOUACHE_PAINT
+                if (unlocked != null || includesMasterPigments) {
                     Surface(
                         color = EspressoInk,
                         shape = RoundedCornerShape(18.dp),
@@ -1626,35 +1651,105 @@ fun GuestWallScreen(
                                 tint = OchreGold,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Text(
-                                text = when {
-                                    unlocked.isSecretKit ->
-                                        stringResource(R.string.street_kit_surprise_title) + " " + stringResource(R.string.street_kit_surprise_subtitle)
-                                    unlocked.isDraftingKit ->
-                                        stringResource(R.string.drafting_kit_unlock_title) + " " + stringResource(R.string.drafting_kit_unlock_subtitle)
-                                    else -> "Unlocked ${unlocked.displayName}!"
-                                },
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = LimestonePaperLight,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            TextButton(
-                                onClick = {
-                                    selectAndPersistTool(unlocked)
-                                    newlyUnlockedTool = null
-                                }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
                                     text = when {
-                                        unlocked.isSecretKit -> stringResource(R.string.street_kit_surprise_action)
-                                        unlocked.isDraftingKit -> stringResource(R.string.drafting_kit_unlock_action)
-                                        else -> "Equip"
+                                        unlocked?.isSecretKit == true ->
+                                            stringResource(R.string.street_kit_surprise_title) + " " +
+                                                stringResource(R.string.street_kit_surprise_subtitle)
+                                        unlocked?.isDraftingKit == true ->
+                                            stringResource(R.string.drafting_kit_unlock_title) + " " +
+                                                stringResource(R.string.drafting_kit_unlock_subtitle)
+                                        includesMasterPigments && unlocked != null ->
+                                            stringResource(R.string.unlock_master_pigments_with_gouache_title)
+                                        includesMasterPigments ->
+                                            stringResource(R.string.unlock_master_pigments_only_title)
+                                        else ->
+                                            stringResource(R.string.unlock_medium_title, unlocked!!.displayName)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = LimestonePaperLight
+                                )
+                                if (includesMasterPigments) {
+                                    Text(
+                                        text = if (unlocked != null) {
+                                            stringResource(R.string.unlock_master_pigments_subtitle)
+                                        } else {
+                                            stringResource(R.string.unlock_master_pigments_only_subtitle)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LimestonePaperLight.copy(alpha = 0.78f)
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    ) {
+                                        AtelierPalette.masterPigments.forEach { pigment ->
+                                            val swatchDesc = stringResource(
+                                                R.string.unlock_master_pigments_swatch_desc,
+                                                pigment.name
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(13.dp)
+                                                    .clip(CircleShape)
+                                                    .background(pigment.color)
+                                                    .border(
+                                                        1.dp,
+                                                        LimestonePaperLight.copy(alpha = 0.55f),
+                                                        CircleShape
+                                                    )
+                                                    .semantics { contentDescription = swatchDesc }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    if (unlocked != null) {
+                                        selectAndPersistTool(unlocked)
+                                    }
+                                    if (includesMasterPigments ||
+                                        unlocked?.isSecretKit == true ||
+                                        unlocked?.isDraftingKit == true
+                                    ) {
+                                        showPigmentDrawer = true
+                                    }
+                                    newlyUnlockedTool = null
+                                    newlyUnlockedMasterPigments = false
+                                },
+                                modifier = Modifier.testTag("guest_equip_unlocked_button")
+                            ) {
+                                Text(
+                                    text = when {
+                                        unlocked?.isSecretKit == true ->
+                                            stringResource(R.string.street_kit_surprise_action)
+                                        unlocked?.isDraftingKit == true ->
+                                            stringResource(R.string.drafting_kit_unlock_action)
+                                        includesMasterPigments ->
+                                            stringResource(R.string.unlock_explore_palette_action)
+                                        else ->
+                                            stringResource(R.string.unlock_equip_action)
                                     },
                                     color = OchreGold
                                 )
                             }
-                            TextButton(onClick = { newlyUnlockedTool = null }) {
-                                Text("Dismiss", color = LimestonePaperLight.copy(alpha = 0.7f))
+                            TextButton(
+                                onClick = {
+                                    newlyUnlockedTool = null
+                                    newlyUnlockedMasterPigments = false
+                                },
+                                modifier = Modifier.testTag("guest_dismiss_unlocked_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.unlock_dismiss_action),
+                                    color = LimestonePaperLight.copy(alpha = 0.7f)
+                                )
                             }
                         }
                     }
@@ -2753,6 +2848,7 @@ fun GuestWallScreen(
                 showClearDataDialog = false
                 draftPoints.clear()
                 newlyUnlockedTool = null
+                newlyUnlockedMasterPigments = false
                 inspectedStroke = null
                 selectedArea = null
                 localState = localStore.clearAllLocalData()

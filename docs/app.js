@@ -541,6 +541,7 @@ const state = {
   inspectedToolName: "",
   inspectedIsSelf: false,
   newlyUnlockedTool: null,
+  newlyUnlockedMasterPigments: false,
   notice: null,
   noticeTimer: null,
   viewportSaveTimer: null,
@@ -3878,6 +3879,7 @@ async function finishDraftStroke() {
   const yesterdayUtc = yesterdayUtcDateString();
   const profile = activeProfile();
   const prevUnlocked = new Set(DRAWING_TOOLS.filter((t) => isToolUnlocked(t, profile.totalStrokes, profile.activeDays)).map((t) => t.id));
+  const prevMasterUnlocked = isMasterPaletteUnlocked(profile.totalStrokes, profile.activeDays);
 
   const payload = {
     toolId: state.selectedTool.id,
@@ -3948,7 +3950,9 @@ async function finishDraftStroke() {
         ? Number(state.cloudProfile.activeDays || 0) + 1
         : Number(state.cloudProfile.activeDays || 0);
       const unlockedNow = DRAWING_TOOLS.find((t) => !prevUnlocked.has(t.id) && isToolUnlocked(t, nextTotal, nextDays));
+      const unlockedMasterNow = !prevMasterUnlocked && isMasterPaletteUnlocked(nextTotal, nextDays);
       if (unlockedNow) state.newlyUnlockedTool = unlockedNow;
+      if (unlockedMasterNow) state.newlyUnlockedMasterPigments = true;
     } catch (err) {
       if (!handlePotentialServerQuotaError(err)) {
         showNotice(err?.message || "Could not sync stroke.");
@@ -4002,7 +4006,9 @@ async function finishDraftStroke() {
     const unlockedNow = DRAWING_TOOLS.find(
       (t) => !prevUnlocked.has(t.id) && isToolUnlocked(t, localStore.profile.totalStrokes, localStore.profile.activeDays)
     );
+    const unlockedMasterNow = !prevMasterUnlocked && isMasterPaletteUnlocked(localStore.profile.totalStrokes, localStore.profile.activeDays);
     if (unlockedNow) state.newlyUnlockedTool = unlockedNow;
+    if (unlockedMasterNow) state.newlyUnlockedMasterPigments = true;
 
     if (shouldShowNudgePopup) {
       dismissLocalSignInNudge();
@@ -5793,10 +5799,16 @@ function renderHUD() {
   }
 
   // Unlock celebration banner
-  if (state.newlyUnlockedTool) {
+  if (state.newlyUnlockedTool || state.newlyUnlockedMasterPigments) {
     const unlocked = state.newlyUnlockedTool;
-    const isSurpriseKit = Boolean(unlocked.isSecretKit);
-    const isDraftingUnlock = Boolean(unlocked.isDraftingKit);
+    const isSurpriseKit = Boolean(unlocked?.isSecretKit);
+    const isDraftingUnlock = Boolean(unlocked?.isDraftingKit);
+    const includesMasterPigments = Boolean(state.newlyUnlockedMasterPigments || unlocked?.id === "gouache_paint");
+    const masterDotsHtml = includesMasterPigments
+      ? `<span class="unlock-pigment-strip" aria-label="8 newly unlocked Master Pigments">${MASTER_PIGMENTS.map(
+          (p) => `<span class="unlock-pigment-dot" style="background:${p.hex}" title="${escapeHtml(p.name)}"></span>`
+        ).join("")}</span>`
+      : "";
     elUnlockBanner.classList.remove("hidden");
     elUnlockBanner.innerHTML = isSurpriseKit
       ? `
@@ -5810,7 +5822,22 @@ function renderHUD() {
         <button class="banner-action" id="btn-equip-unlocked">Open Drafting</button>
         <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
       `
-        : `
+        : includesMasterPigments
+          ? `
+        <div class="unlock-banner-body">
+          <span>${
+            unlocked
+              ? `<strong>Unlocked ${escapeHtml(unlocked.displayName)} &amp; 8 new pigments!</strong> All 6 Atelier mediums complete — Master Pigments are now ready in your palette.`
+              : `<strong>8 new Master Pigments unlocked!</strong> Rare mineral colors are now ready in your palette.`
+          }</span>
+          ${masterDotsHtml}
+        </div>
+        <div class="unlock-banner-actions">
+          <button class="banner-action" id="btn-equip-unlocked">${unlocked ? "Equip &amp; Explore" : "Open Palette"}</button>
+          <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
+        </div>
+      `
+          : `
         <span>Unlocked <strong>${escapeHtml(unlocked.displayName)}</strong>!</span>
         <button class="banner-action" id="btn-equip-unlocked">Equip</button>
         <button class="banner-action" style="color:rgba(251,248,242,0.65)" id="btn-dismiss-unlocked">Dismiss</button>
@@ -5818,17 +5845,29 @@ function renderHUD() {
     document.getElementById("btn-equip-unlocked").onclick = () => {
       if (isSurpriseKit) {
         state.activeKitTab = "street";
-        state.pigmentDrawerOpen = true;
+        state.showPigments = true;
       } else if (isDraftingUnlock) {
         state.activeKitTab = "drafting";
-        state.pigmentDrawerOpen = true;
+        state.showPigments = true;
+      } else if (includesMasterPigments) {
+        state.activeKitTab = "atelier";
+        state.showPigments = true;
       }
-      selectTool(unlocked);
+      if (unlocked) {
+        selectTool(unlocked);
+      }
       state.newlyUnlockedTool = null;
+      state.newlyUnlockedMasterPigments = false;
       renderHUD();
+      if (includesMasterPigments) {
+        requestAnimationFrame(() => {
+          elMasterSwatchRow?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+      }
     };
     document.getElementById("btn-dismiss-unlocked").onclick = () => {
       state.newlyUnlockedTool = null;
+      state.newlyUnlockedMasterPigments = false;
       renderHUD();
     };
   } else {
@@ -9930,6 +9969,7 @@ function renderModal(options = {}) {
       state.inspectedArtist = null;
       state.inspectedStroke = null;
       state.newlyUnlockedTool = null;
+      state.newlyUnlockedMasterPigments = false;
       state.sessionLocalStrokes = 0;
       state.signInNudgeDismissed = false;
       try { localStorage.removeItem(SIGNIN_NUDGE_DISMISSED_KEY); } catch { /* ignore */ }
@@ -10527,6 +10567,8 @@ function resetSignedOutUserState() {
   state.confirmDeleteStudioId = null;
   state.inspectedArtist = null;
   state.inspectedStroke = null;
+  state.newlyUnlockedTool = null;
+  state.newlyUnlockedMasterPigments = false;
   if (wasPrivateStudio) {
     clearPresenceOverlay();
     clearCanvasSelection();

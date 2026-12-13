@@ -276,6 +276,36 @@ html, body {
   min-width: 0;
 }
 
+.unlock-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.unlock-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.unlock-pigment-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.unlock-pigment-dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1.25px solid rgba(251, 248, 242, 0.55);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
 .banner-action.banner-action-pill {
   flex-shrink: 0;
   min-height: 32px;
