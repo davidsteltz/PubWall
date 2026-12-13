@@ -131,6 +131,8 @@ import com.example.data.WallStroke
 import com.example.data.WallStrokeCacheStore
 import com.example.data.WallStrokeDeltaBatch
 import com.example.data.WallStrokeMerger
+import com.example.ui.auth.PubWallSignInSheet
+import com.example.ui.auth.SignInContextReason
 import com.example.ui.canvas.CameraBoundPresenceOverlay
 import com.example.ui.canvas.FreshInkPulse
 import com.example.ui.canvas.GalleryStrollHelper
@@ -369,6 +371,8 @@ fun GuestWallScreen(
         mutableStateOf(localStore.isSignInNudgeDismissed())
     }
     var showLocalNudgeDialog by remember { mutableStateOf(false) }
+    var showSignInSheet by remember { mutableStateOf(false) }
+    var signInSheetReason by remember { mutableStateOf(SignInContextReason.DEFAULT) }
 
     val isGazer = guestMode == GuestWallMode.WALL_GAZER
 
@@ -731,10 +735,18 @@ fun GuestWallScreen(
             hudFade.clearZoneBounds(HudZone.MINIMAP)
         }
     }
-    LaunchedEffect(isGazer, showStudioSheet, showAtlasSheet, showArchiveSheet, showGuidelinesViewer, showPrivacyPolicySheet, showShortcutsSheet, showClearDataDialog) {
-        if (isGazer || showStudioSheet || showAtlasSheet || showArchiveSheet || showGuidelinesViewer || showPrivacyPolicySheet || showShortcutsSheet || showClearDataDialog) {
+    LaunchedEffect(isGazer, showStudioSheet, showAtlasSheet, showArchiveSheet, showGuidelinesViewer, showPrivacyPolicySheet, showShortcutsSheet, showClearDataDialog, showSignInSheet) {
+        if (isGazer || showStudioSheet || showAtlasSheet || showArchiveSheet || showGuidelinesViewer || showPrivacyPolicySheet || showShortcutsSheet || showClearDataDialog || showSignInSheet) {
             hudFade.wakeNow()
         }
+    }
+
+    fun openSignInSheet(reason: SignInContextReason = SignInContextReason.DEFAULT) {
+        if (isSigningIn) return
+        isStrolling = false
+        notice = null
+        signInSheetReason = reason
+        showSignInSheet = true
     }
 
     fun triggerGoogleSignIn() {
@@ -1512,7 +1524,11 @@ fun GuestWallScreen(
             }
             val signInCta: @Composable (Modifier) -> Unit = { ctaModifier ->
                 Button(
-                    onClick = { triggerGoogleSignIn() },
+                    onClick = {
+                        openSignInSheet(
+                            if (unsyncedLocalCount > 0) SignInContextReason.PUBLISH else SignInContextReason.DEFAULT
+                        )
+                    },
                     enabled = !isSigningIn,
                     shape = RoundedCornerShape(50),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -1618,7 +1634,11 @@ fun GuestWallScreen(
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         Button(
-                            onClick = { triggerGoogleSignIn() },
+                            onClick = {
+                                openSignInSheet(
+                                    if (localDraftCount > 0) SignInContextReason.PUBLISH else SignInContextReason.DEFAULT
+                                )
+                            },
                             enabled = !isSigningIn,
                             shape = RoundedCornerShape(50),
                             contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
@@ -1631,7 +1651,9 @@ fun GuestWallScreen(
                                 .testTag("guest_local_banner_sign_in")
                         ) {
                             Text(
-                                text = stringResource(R.string.action_sign_in_short),
+                                text = stringResource(
+                                    if (localDraftCount > 0) R.string.action_publish_now else R.string.action_sign_in_short
+                                ),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
                             )
                         }
@@ -2205,8 +2227,7 @@ fun GuestWallScreen(
                                 if (!isSelf) {
                                     OutlinedButton(
                                         onClick = {
-                                            notice = "Sign in with Google to admire artwork on the shared wall."
-                                            triggerGoogleSignIn()
+                                            openSignInSheet(SignInContextReason.ADMIRE)
                                         },
                                         border = BorderStroke(1.dp, LimestoneBorder),
                                         shape = RoundedCornerShape(12.dp),
@@ -2801,7 +2822,7 @@ fun GuestWallScreen(
                 localState = localStore.updatePreferences(artistName = name)
                 notice = "Artist signature saved as \"${localState.profile.artistName}\"."
             },
-            onSignInWithGoogle = { triggerGoogleSignIn() },
+            onSignInWithGoogle = { openSignInSheet(SignInContextReason.STUDIO) },
             onOpenArchive = { showArchiveSheet = true },
             onOpenGuidelines = { showGuidelinesViewer = true },
             onOpenPrivacyPolicy = { showPrivacyPolicySheet = true },
@@ -2956,12 +2977,29 @@ fun GuestWallScreen(
                 signInNudgeDismissed = true
                 localStore.dismissSignInNudge()
                 showLocalNudgeDialog = false
-                triggerGoogleSignIn()
+                openSignInSheet(SignInContextReason.PUBLISH)
             },
             onKeepDrawingLocally = {
                 signInNudgeDismissed = true
                 localStore.dismissSignInNudge()
                 showLocalNudgeDialog = false
+            }
+        )
+    }
+
+    if (showSignInSheet) {
+        PubWallSignInSheet(
+            credentialManager = credentialManager,
+            reason = signInSheetReason,
+            unsyncedLocalCount = localState.unpublishedStrokes.size,
+            initialArtistName = profile.artistName,
+            onDismiss = { showSignInSheet = false },
+            onAuthSuccess = { welcomeNotice ->
+                showSignInSheet = false
+                if (!welcomeNotice.isNullOrBlank()) {
+                    notice = welcomeNotice
+                }
+                onSignedInFromGuest(isGazer)
             }
         )
     }

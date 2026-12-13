@@ -111,6 +111,8 @@ import com.example.data.PerformanceSettings
 import com.example.data.PrivateStudioRepository
 import com.example.data.WallStroke
 import com.example.auth.deleteCurrentAuthAccount
+import com.example.auth.isCurrentUserEmailPasswordAccount
+import com.example.auth.reauthenticateEmailPasswordUser
 import com.example.auth.signOutUser
 import com.example.data.ArtistNameFormatter
 import com.example.data.ArtistWallEntry
@@ -2767,14 +2769,36 @@ fun WallScreen(
     }
 
     if (showDeleteAccountDialog) {
+        val needsPasswordReauth = remember { isCurrentUserEmailPasswordAccount() }
+        var deleteDialogError by remember { mutableStateOf<String?>(null) }
         DeleteAccountConfirmDialog(
             isDeleting = uiState.isDeletingAccount,
-            onDismiss = { showDeleteAccountDialog = false },
-            onConfirmDelete = {
+            requiresPasswordReauth = needsPasswordReauth,
+            errorMessage = deleteDialogError,
+            onDismiss = {
+                deleteDialogError = null
+                showDeleteAccountDialog = false
+            },
+            onConfirmDelete = { password ->
                 scope.launch {
+                    deleteDialogError = null
+                    if (needsPasswordReauth) {
+                        viewModel.setDeletingAccount(deleting = true)
+                        val reauth = reauthenticateEmailPasswordUser(password)
+                        if (reauth.isFailure) {
+                            viewModel.setDeletingAccount(deleting = false)
+                            deleteDialogError = reauth.exceptionOrNull()?.localizedMessage
+                                ?: "Incorrect password. Please try again."
+                            return@launch
+                        }
+                    }
                     val dataDeleted = viewModel.deleteAllFirestoreDataForAccount()
                     if (dataDeleted.isSuccess) {
-                        val authDeleted = deleteCurrentAuthAccount(context, credentialManager)
+                        val authDeleted = deleteCurrentAuthAccount(
+                            context = context,
+                            credentialManager = credentialManager,
+                            reauthPassword = password
+                        )
                         if (authDeleted.isSuccess) {
                             showDeleteAccountDialog = false
                             onSignedOut()

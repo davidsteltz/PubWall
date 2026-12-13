@@ -50,6 +50,66 @@ async function matchesBootstrapAdminEmail(email) {
   }
 }
 
+export function detectInAppBrowser(uaOverride) {
+  const ua = String(
+    uaOverride !== undefined ? uaOverride : (typeof navigator !== "undefined" ? navigator.userAgent : "")
+  );
+  if (!ua) return { isInApp: false, appName: "" };
+  const rules = [
+    [/Instagram/i, "Instagram"],
+    [/FBAN|FBAV|FB_IAB/i, "Facebook"],
+    [/BytedanceWebview|TikTok|musical_ly/i, "TikTok"],
+    [/Reddit/i, "Reddit"],
+    [/Barcelona/i, "Threads"],
+    [/LinkedInApp/i, "LinkedIn"],
+    [/Snapchat/i, "Snapchat"],
+    [/\bLine\//i, "LINE"],
+    [/MicroMessenger/i, "WeChat"],
+    [/Twitter/i, "X / Twitter"],
+    [/Pinterest/i, "Pinterest"],
+    [/; wv\)/i, "an in-app browser"]
+  ];
+  for (const [pattern, name] of rules) {
+    if (pattern.test(ua)) return { isInApp: true, appName: name };
+  }
+  return { isInApp: false, appName: "" };
+}
+
+export function formatFriendlyAuthError(err) {
+  const code = String(err?.code || "").toLowerCase();
+  switch (code) {
+    case "auth/operation-not-allowed":
+      return "PubWall email accounts aren't enabled on this server yet. Please continue with Google for now.";
+    case "auth/invalid-credential":
+    case "auth/wrong-password":
+    case "auth/user-not-found":
+      return "Incorrect email or password. Double-check your details or reset your password.";
+    case "auth/email-already-in-use":
+      return "An account already exists for that email. Try signing in instead, or continue with Google.";
+    case "auth/weak-password":
+      return "Please choose a password with at least 6 characters.";
+    case "auth/invalid-email":
+      return "Please enter a valid email address.";
+    case "auth/too-many-requests":
+      return "Too many sign-in attempts. Please wait a minute and try again.";
+    case "auth/network-request-failed":
+      return "Network error — check your connection and try again.";
+    case "auth/popup-blocked":
+      return "Your browser blocked the sign-in window. Redirecting to sign in…";
+    case "auth/popup-closed-by-user":
+    case "auth/cancelled-popup-request":
+      return "";
+    case "auth/disallowed-useragent":
+      return "Google Sign-In is blocked inside this in-app browser. Sign in with a PubWall email below, or open pubwall.art in Safari or Chrome.";
+    case "auth/requires-recent-login":
+      return "For your security, please re-confirm your sign-in before deleting your account.";
+    case "auth/account-exists-with-different-credential":
+      return "An account with this email already exists using a different sign-in method. Try signing in with Google or your PubWall email.";
+    default:
+      return err?.message || "Sign-in failed. Please try again.";
+  }
+}
+
 export class CloudWallBridge {
   constructor() {
     this.configured = isFirebaseWebConfigured();
@@ -81,7 +141,7 @@ export class CloudWallBridge {
     this._pointsPRejectedByRules = false;
   }
 
-  async init(onAuthStateChange) {
+  async init(onAuthStateChange, onRedirectError) {
     if (!this.configured) return false;
     if (this.initialized) return true;
 
@@ -120,17 +180,117 @@ export class CloudWallBridge {
     authMod.onAuthStateChanged(this.auth, (user) => {
       onAuthStateChange(user);
     });
+
+    // Complete any pending signInWithRedirect flow (e.g. mobile Safari or popup-blocked browsers)
+    authMod.getRedirectResult(this.auth).catch((err) => {
+      if (typeof onRedirectError === "function") {
+        onRedirectError(err);
+      }
+    });
     return true;
   }
 
-  async signInWithGoogle() {
+  _requireReady() {
     if (!this.configured || !this.initialized) {
       throw new Error(
         "Add your Firebase Web App apiKey & appId in docs/firebase-web-config.js to enable live cloud sync."
       );
     }
+  }
+
+  isEmailPasswordUser(user = this.auth?.currentUser) {
+    return Boolean((user?.providerData || []).some((p) => p?.providerId === "password"));
+  }
+
+  isGoogleUser(user = this.auth?.currentUser) {
+    return Boolean((user?.providerData || []).some((p) => p?.providerId === "google.com"));
+  }
+
+  async signInWithGoogle({ allowRedirectFallback = true } = {}) {
+    this._requireReady();
     const provider = new this.sdk.GoogleAuthProvider();
-    return this.sdk.signInWithPopup(this.auth, provider);
+    provider.setCustomParameters({ prompt: "select_account" });
+    try {
+      return await this.sdk.signInWithPopup(this.auth, provider);
+    } catch (err) {
+      const code = String(err?.code || "");
+      const shouldRedirect =
+        allowRedirectFallback &&
+        (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment");
+      if (shouldRedirect) {
+        await this.sdk.signInWithRedirect(this.auth, provider);
+        return { redirected: true };
+      }
+      throw err;
+    }
+  }
+
+  async signInWithEmail(email, password) {
+    this._requireReady();
+    const cleanEmail = String(email || "").trim();
+    const cleanPass = String(password || "");
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      const e = new Error("Please enter a valid email address.");
+      e.code = "auth/invalid-email";
+      throw e;
+    }
+    if (!cleanPass) {
+      const e = new Error("Please enter your password.");
+      e.code = "auth/wrong-password";
+      throw e;
+    }
+    return this.sdk.signInWithEmailAndPassword(this.auth, cleanEmail, cleanPass);
+  }
+
+  async signUpWithEmail(email, password, artistName = "") {
+    this._requireReady();
+    const cleanEmail = String(email || "").trim();
+    const cleanPass = String(password || "");
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      const e = new Error("Please enter a valid email address.");
+      e.code = "auth/invalid-email";
+      throw e;
+    }
+    if (cleanPass.length < 6) {
+      const e = new Error("Please choose a password with at least 6 characters.");
+      e.code = "auth/weak-password";
+      throw e;
+    }
+    const cred = await this.sdk.createUserWithEmailAndPassword(this.auth, cleanEmail, cleanPass);
+    const chosenName = sanitizeCustomArtistName(artistName, "");
+    if (chosenName && cred?.user) {
+      try {
+        await this.sdk.updateProfile(cred.user, { displayName: chosenName });
+      } catch {
+        // Non-fatal; ensureProfile still sets a valid artistName
+      }
+    }
+    if (cred?.user) {
+      try {
+        await this.sdk.sendEmailVerification(cred.user);
+      } catch {
+        // Best-effort verification email
+      }
+    }
+    return cred;
+  }
+
+  async sendPasswordReset(email) {
+    this._requireReady();
+    const cleanEmail = String(email || "").trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      const e = new Error("Please enter a valid email address.");
+      e.code = "auth/invalid-email";
+      throw e;
+    }
+    await this.sdk.sendPasswordResetEmail(this.auth, cleanEmail);
+  }
+
+  async resendVerificationEmail() {
+    this._requireReady();
+    const user = this.auth?.currentUser;
+    if (!user) throw new Error("Sign in first to verify your email.");
+    await this.sdk.sendEmailVerification(user);
   }
 
   async signOut() {
@@ -813,7 +973,13 @@ export class CloudWallBridge {
     });
   }
 
-  async deleteAccountAndData(uid) {
+  async deleteAccountAndData(uid, reauthPassword = "") {
+    const user = this.auth?.currentUser || null;
+    // Re-authenticate password users BEFORE wiping Firestore data so wrong passwords never leave half-deleted accounts
+    if (user && this.isEmailPasswordUser(user) && reauthPassword) {
+      const cred = this.sdk.EmailAuthProvider.credential(user.email || "", reauthPassword);
+      await this.sdk.reauthenticateWithCredential(user, cred);
+    }
     this.detachListeners();
     const [myStrokes, myReports, myAdmires, myBookmarks] = await Promise.all([
       this.sdk.getDocs(this.sdk.query(this.sdk.collection(this.db, "wall_strokes"), this.sdk.where("userId", "==", uid))),
@@ -828,8 +994,18 @@ export class CloudWallBridge {
       await batch.commit();
     }
     await this.sdk.deleteDoc(this.sdk.doc(this.db, "users", uid));
-    if (this.auth && this.auth.currentUser) {
-      await this.sdk.deleteUser(this.auth.currentUser);
+    if (user) {
+      try {
+        await this.sdk.deleteUser(user);
+      } catch (err) {
+        if (String(err?.code || "") === "auth/requires-recent-login" && this.isGoogleUser(user)) {
+          const provider = new this.sdk.GoogleAuthProvider();
+          await this.sdk.reauthenticateWithPopup(user, provider);
+          await this.sdk.deleteUser(user);
+        } else {
+          throw err;
+        }
+      }
     }
   }
 

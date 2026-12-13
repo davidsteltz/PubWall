@@ -229,7 +229,11 @@ fun LocalArtistStudioSheet(
                                 )
                             } else {
                                 Text(
-                                    text = stringResource(R.string.auth_sign_in_google),
+                                    text = if (unpublishedCount > 0) {
+                                        stringResource(R.string.optional_cloud_sync_cta_with_count, unpublishedCount)
+                                    } else {
+                                        stringResource(R.string.optional_cloud_sync_cta)
+                                    },
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                                 )
                             }

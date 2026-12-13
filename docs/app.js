@@ -1,4 +1,4 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=45";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=46";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
 import { StudioSoundEngine } from "./studio-audio.js?v=43";
 import { PresenceNibOverlay } from "./presence.js?v=2";
@@ -585,6 +585,18 @@ const state = {
   signInNudgeDismissed: (() => {
     try { return localStorage.getItem(SIGNIN_NUDGE_DISMISSED_KEY) === "1"; } catch { return false; }
   })(),
+  authModalReason: "default", // "default" | "publish" | "admire" | "private_studios" | "studio"
+  authTab: "signin", // "signin" | "signup" | "reset"
+  authEmail: "",
+  authPassword: "",
+  authArtistName: "",
+  authShowPassword: false,
+  authBusy: false,
+  authError: "",
+  authInfo: "",
+  deleteReauthPassword: "",
+  deleteError: "",
+  deleteBusy: false,
   adminReports: [],
   adminArtists: [],
   staffMembers: [],
@@ -3649,7 +3661,14 @@ async function copySpotLink() {
       document.execCommand("copy");
       ta.remove();
     }
-    showNotice("Spot link copied! Share it to jump right here.");
+    if (!state.user && countUnpublishedLocalStrokes() > 0) {
+      showNotice("Spot link copied! Publish your local strokes so others see them here.", {
+        actionLabel: "Publish",
+        onAction: () => openSignInModal("publish")
+      });
+    } else {
+      showNotice("Spot link copied! Share it to jump right here.");
+    }
   } catch {
     showNotice(`Spot link: ${url}`);
   }
@@ -5769,7 +5788,10 @@ function renderHUD() {
   elSignInBtn.classList.toggle("hidden", Boolean(state.user));
   elSignInBtn.classList.toggle("has-local-drafts", unsyncedLocalCount > 0);
   if (!state.user) {
-    elSignInBtn.textContent = unsyncedLocalCount > 0 ? `Sign In · ${unsyncedLocalCount}` : "Sign In";
+    elSignInBtn.textContent = unsyncedLocalCount > 0 ? `Publish ${unsyncedLocalCount}` : "Sign In";
+    elSignInBtn.title = unsyncedLocalCount > 0
+      ? `Sign in to publish your ${unsyncedLocalCount} local stroke${unsyncedLocalCount === 1 ? "" : "s"} to the live wall`
+      : "Sign in with Google or a PubWall account";
   }
 
   // Cursor classes
@@ -5918,11 +5940,14 @@ function renderHUD() {
     if (showLocalBar) {
       elLocalOnlyBar.classList.toggle("is-idle", unsyncedLocalCount === 0);
       if (elLocalOnlyBadge) {
-        elLocalOnlyBadge.textContent = unsyncedLocalCount > 0 ? "Local Only" : "Local Mode";
+        elLocalOnlyBadge.textContent = unsyncedLocalCount > 0 ? "Local Draft" : "Local Mode";
       }
       elLocalOnlyText.textContent = unsyncedLocalCount > 0
-        ? `${unsyncedLocalCount} stroke${unsyncedLocalCount === 1 ? "" : "s"} saved only on this device — sign in to add ${unsyncedLocalCount === 1 ? "it" : "them"} to the live wall.`
+        ? `${unsyncedLocalCount} local stroke${unsyncedLocalCount === 1 ? "" : "s"} · only visible to you until published.`
         : "Drawing locally on this device — sign in to publish to the live wall.";
+      if (elLocalBarSignInBtn) {
+        elLocalBarSignInBtn.textContent = unsyncedLocalCount > 0 ? "Publish Now" : "Sign In";
+      }
     }
   }
 
@@ -6705,8 +6730,7 @@ function selectBlendMode(modeId) {
 async function handleToggleAdmire(stroke) {
   if (!stroke || !stroke.id) return;
   if (!state.user) {
-    showNotice("Sign in with Google to admire artwork on the shared wall.");
-    triggerGoogleSignIn();
+    openSignInModal("admire");
     return;
   }
   if (stroke.userId === state.user.uid) {
@@ -7829,6 +7853,14 @@ function closeModal() {
   state.atlasWarpX = "";
   state.atlasWarpY = "";
   state.atlasWarpError = "";
+  state.authPassword = "";
+  state.authShowPassword = false;
+  state.authBusy = false;
+  state.authError = "";
+  state.authInfo = "";
+  state.deleteReauthPassword = "";
+  state.deleteError = "";
+  state.deleteBusy = false;
   lastRenderedModalType = null;
   lastRenderedModalHtml = "";
   modalPointerActive = false;
@@ -7927,15 +7959,23 @@ function renderModal(options = {}) {
 
       ${!state.user ? `
         <div class="sync-card">
-          <h3>Join the Live Shared Wall (Optional)</h3>
+          <h3>${unpublishedCount > 0 ? `Publish ${unpublishedCount} Local Stroke${unpublishedCount === 1 ? "" : "s"}` : "Join the Live Shared Wall"}</h3>
           <p>${
             unpublishedCount > 0
-              ? `You have ${unpublishedCount} local stroke(s) saved in this browser. Sign in with Google anytime to sync them with the live shared wall.`
-              : "Your strokes, 30/hr quota, and tool unlocks are saved right in this browser. Sign in with Google anytime to draw live with Android & Web artists."
+              ? `You have ${unpublishedCount} stroke${unpublishedCount === 1 ? "" : "s"} saved only in this browser. Sign in with Google or a PubWall account to publish them straight to the live shared wall.`
+              : "Your strokes, 30/hr quota, and tool unlocks are saved in this browser. Sign in with Google or a PubWall account anytime to draw live with Android &amp; Web artists."
           }</p>
-          <button class="btn light full" id="modal-google-signin">Sign in with Google</button>
+          <button class="btn light full" id="modal-google-signin">${unpublishedCount > 0 ? `Sign In &amp; Publish (${unpublishedCount})` : "Sign In or Create Account"}</button>
         </div>
-      ` : ""}
+      ` : (cloud.isEmailPasswordUser(state.user) && !state.user.emailVerified ? `
+        <div class="verify-email-card">
+          <div class="verify-email-copy">
+            <strong>Verify your email</strong>
+            <span>We sent a quick verification link to ${escapeHtml(state.user.email || "your inbox")} to secure your PubWall account.</span>
+          </div>
+          <button type="button" class="btn light" id="btn-studio-resend-verify" style="padding:7px 12px;font-size:12px;white-space:nowrap;">Resend Link</button>
+        </div>
+      ` : "")}
 
       <div class="metric-grid">
         <div class="metric-card">
@@ -8897,13 +8937,21 @@ function renderModal(options = {}) {
       </div>
     `;
   } else if (state.activeModal === "delete") {
+    const needsPassword = Boolean(state.user && cloud.isEmailPasswordUser(state.user));
     inner = `
       <div class="sheet-handle"></div>
       <h2 class="sheet-title" id="modal-sheet-title">Delete PubWall Account?</h2>
       <p class="sheet-subtitle">This permanently deletes your artist profile, daily streak, public wall strokes, admires, saved corners, submitted reports, and sign-in account. Delete any owned Private Studios first if you want them removed. This action cannot be undone.</p>
+      ${needsPassword ? `
+        <div class="auth-field-group">
+          <label class="auth-label" for="delete-reauth-password">Confirm your PubWall password</label>
+          <input class="text-input" id="delete-reauth-password" type="password" autocomplete="current-password" placeholder="Enter your password to confirm" value="${escapeHtml(state.deleteReauthPassword || "")}" ${state.deleteBusy ? "disabled" : ""} />
+        </div>
+      ` : ""}
+      ${state.deleteError ? `<div class="auth-alert error" role="alert">${escapeHtml(state.deleteError)}</div>` : ""}
       <div class="btn-row">
-        <button class="btn" id="btn-close-modal">Cancel</button>
-        <button class="btn terracotta" id="btn-confirm-delete">Delete Permanently</button>
+        <button class="btn" id="btn-close-modal" ${state.deleteBusy ? "disabled" : ""}>Cancel</button>
+        <button class="btn terracotta" id="btn-confirm-delete" ${state.deleteBusy ? "disabled" : ""}>${state.deleteBusy ? "Deleting…" : "Delete Permanently"}</button>
       </div>
     `;
   } else if (state.activeModal === "local_signin_nudge") {
@@ -8912,11 +8960,128 @@ function renderModal(options = {}) {
       <div class="sheet-handle"></div>
       <div class="local-nudge-badge">Not on the live wall</div>
       <h2 class="sheet-title" id="modal-sheet-title">Only you can see these strokes</h2>
-      <p class="sheet-subtitle">You have <strong>${unsynced} stroke${unsynced === 1 ? "" : "s"}</strong> saved only in this browser. Nobody else on PubWall can see your art yet — sign in with Google to publish your drawings straight to the live shared wall.</p>
+      <p class="sheet-subtitle">You have <strong>${unsynced} stroke${unsynced === 1 ? "" : "s"}</strong> saved only in this browser. Nobody else on PubWall can see your art yet — sign in with Google or a quick PubWall account to publish them straight to the live shared wall.</p>
       <div class="btn-row">
         <button class="btn" id="btn-local-nudge-later">Keep Drawing Locally</button>
-        <button class="btn terracotta" id="btn-local-nudge-signin">Sign In &amp; Publish</button>
+        <button class="btn terracotta" id="btn-local-nudge-signin">Publish to Live Wall</button>
       </div>
+    `;
+  } else if (state.activeModal === "auth") {
+    const unsynced = countUnpublishedLocalStrokes();
+    const inApp = detectInAppBrowser();
+    const reason = state.authModalReason || "default";
+    const tab = state.authTab || "signin";
+    const headingMap = {
+      publish: unsynced > 0
+        ? `Publish ${unsynced} local stroke${unsynced === 1 ? "" : "s"}`
+        : "Join the Live Wall",
+      admire: "Sign in to admire artwork",
+      private_studios: "Sign in for Private Studios",
+      studio: "Sync your Artist Studio",
+      default: unsynced > 0
+        ? `Publish ${unsynced} local stroke${unsynced === 1 ? "" : "s"}`
+        : "Sign in to PubWall"
+    };
+    const subtitleMap = {
+      publish: unsynced > 0
+        ? "Your local strokes will automatically publish to the shared limestone wall the moment you sign in."
+        : "Draw live alongside artists on web & Android, keep your unlocks, and admire artwork.",
+      admire: unsynced > 0
+        ? `Leave quiet ♥ admires on the shared wall—plus we'll bring your ${unsynced} local stroke${unsynced === 1 ? "" : "s"} onto the live wall too.`
+        : "Leave quiet ♥ admires on artwork, save corners across devices, and draw live with everyone.",
+      private_studios: "Create your own invite-only infinite canvas or join a friend's studio with an invite code.",
+      studio: "Keep your strokes, unlocked tools, and daily streak synced across every browser and device.",
+      default: unsynced > 0
+        ? "Sign in in seconds—your local strokes will publish automatically to the live shared wall."
+        : "Draw live with artists around the world and keep your tools synced across devices."
+    };
+    const modalTitle = tab === "reset"
+      ? "Reset PubWall Password"
+      : (headingMap[reason] || headingMap.default);
+    const modalSub = tab === "reset"
+      ? "Enter the email for your PubWall account and we'll send you a password reset link."
+      : (subtitleMap[reason] || subtitleMap.default);
+    inner = `
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          ${unsynced > 0 && tab !== "reset" ? `<div class="auth-draft-pill">${unsynced} local stroke${unsynced === 1 ? "" : "s"} ready to publish</div>` : ""}
+          <h2 class="sheet-title" id="modal-sheet-title">${escapeHtml(modalTitle)}</h2>
+          <p class="sheet-subtitle">${escapeHtml(modalSub)}</p>
+        </div>
+        <button class="minimap-close" id="btn-close-modal" aria-label="Close sign in">✕</button>
+      </div>
+
+      ${inApp.isInApp ? `
+        <div class="auth-inapp-card" role="note">
+          <div class="auth-inapp-copy">
+            <strong>Opened inside ${escapeHtml(inApp.appName)}</strong>
+            <span>Google Sign-In is often blocked in in-app browsers. Use a <strong>PubWall email account</strong> right below, or open pubwall.art in Safari/Chrome.</span>
+          </div>
+          <button type="button" class="btn" id="btn-auth-copy-url" style="padding:7px 11px;font-size:12px;white-space:nowrap;">Copy Link</button>
+        </div>
+      ` : ""}
+
+      ${state.authError ? `<div class="auth-alert error" role="alert">${escapeHtml(state.authError)}</div>` : ""}
+      ${state.authInfo ? `<div class="auth-alert info" role="status">${escapeHtml(state.authInfo)}</div>` : ""}
+
+      ${tab !== "reset" ? `
+        <button type="button" class="auth-google-btn" id="btn-auth-google" ${state.authBusy ? "disabled" : ""}>
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.55-.2-2.27H12v4.3h6.45a5.52 5.52 0 0 1-2.39 3.62v3.01h3.87c2.26-2.08 3.56-5.15 3.56-8.66z"/>
+            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3.01c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.1A12 12 0 0 0 12 24z"/>
+            <path fill="#FBBC05" d="M5.28 14.28A7.22 7.22 0 0 1 4.9 12c0-.79.14-1.56.38-2.28v-3.1H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.38l4-3.1z"/>
+            <path fill="#EA4335" d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.94 1.19 15.23 0 12 0A12 12 0 0 0 1.28 6.62l4 3.1c.95-2.84 3.6-4.95 6.72-4.95z"/>
+          </svg>
+          <span>${state.authBusy ? "Connecting…" : "Continue with Google"}</span>
+        </button>
+
+        <div class="auth-or-divider" aria-hidden="true">
+          <span>or use a PubWall account</span>
+        </div>
+
+        <div class="auth-tab-row" role="tablist" aria-label="PubWall account mode">
+          <button type="button" role="tab" aria-selected="${tab === "signin" ? "true" : "false"}" class="auth-tab-btn ${tab === "signin" ? "active" : ""}" data-auth-tab="signin" ${state.authBusy ? "disabled" : ""}>Sign In</button>
+          <button type="button" role="tab" aria-selected="${tab === "signup" ? "true" : "false"}" class="auth-tab-btn ${tab === "signup" ? "active" : ""}" data-auth-tab="signup" ${state.authBusy ? "disabled" : ""}>Create Account</button>
+        </div>
+      ` : ""}
+
+      <form id="auth-email-form" class="auth-form" novalidate>
+        ${tab === "signup" ? `
+          <div class="auth-field-group">
+            <label class="auth-label" for="auth-artist-name">Artist Signature <span style="opacity:0.65;font-weight:500;">(optional)</span></label>
+            <input class="text-input" id="auth-artist-name" type="text" maxlength="40" autocomplete="nickname" placeholder="e.g. Chalk Wanderer" value="${escapeHtml(state.authArtistName || "")}" ${state.authBusy ? "disabled" : ""} />
+          </div>
+        ` : ""}
+        <div class="auth-field-group">
+          <label class="auth-label" for="auth-email-input">Email</label>
+          <input class="text-input" id="auth-email-input" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" value="${escapeHtml(state.authEmail || "")}" ${state.authBusy ? "disabled" : ""} required />
+        </div>
+        ${tab !== "reset" ? `
+          <div class="auth-field-group">
+            <div class="auth-label-row">
+              <label class="auth-label" for="auth-password-input">Password</label>
+              ${tab === "signin" ? `<button type="button" class="auth-link-btn" id="btn-auth-forgot" ${state.authBusy ? "disabled" : ""}>Forgot password?</button>` : `<span class="auth-hint-inline">Min 6 characters</span>`}
+            </div>
+            <div class="auth-password-wrap">
+              <input class="text-input" id="auth-password-input" type="${state.authShowPassword ? "text" : "password"}" autocomplete="${tab === "signup" ? "new-password" : "current-password"}" placeholder="${tab === "signup" ? "Create a password" : "Enter your password"}" value="${escapeHtml(state.authPassword || "")}" ${state.authBusy ? "disabled" : ""} required />
+              <button type="button" class="auth-toggle-pw" id="btn-auth-toggle-pw" aria-label="${state.authShowPassword ? "Hide password" : "Show password"}">${state.authShowPassword ? "Hide" : "Show"}</button>
+            </div>
+          </div>
+        ` : ""}
+        <button type="submit" class="btn ${unsynced > 0 && tab !== "reset" ? "terracotta" : "primary"} full" id="btn-auth-submit" ${state.authBusy ? "disabled" : ""}>
+          ${state.authBusy
+            ? "Please wait…"
+            : tab === "reset"
+              ? "Send Password Reset Email"
+              : tab === "signup"
+                ? (unsynced > 0 ? `Create Account & Publish (${unsynced})` : "Create PubWall Account")
+                : (unsynced > 0 ? `Sign In & Publish (${unsynced})` : "Sign In with Email")}
+        </button>
+        ${tab === "reset" ? `
+          <button type="button" class="btn full" id="btn-auth-back-signin" ${state.authBusy ? "disabled" : ""}>← Back to Sign In</button>
+        ` : ""}
+      </form>
     `;
   } else if (state.activeModal === "private_studios") {
     const managedStudio = state.managingStudioId
@@ -9085,7 +9250,7 @@ function renderModal(options = {}) {
           <div class="ps-lease-card">
             <h3>Sign In for Private Studios</h3>
             <p>Open your own studio or join one with an invite code.</p>
-            <button type="button" class="btn light full" id="btn-ps-signin">Sign in with Google</button>
+            <button type="button" class="btn light full" id="btn-ps-signin">Sign In or Create Account</button>
           </div>
         ` : canCreate ? `
           <div class="ps-section-card">
@@ -9239,7 +9404,22 @@ function renderModal(options = {}) {
   // Bind modal-specific handlers
   if (state.activeModal === "studio") {
     const signBtn = document.getElementById("modal-google-signin");
-    if (signBtn) signBtn.onclick = () => { closeModal(); triggerGoogleSignIn(); };
+    if (signBtn) signBtn.onclick = () => { closeModal(); openSignInModal("studio"); };
+
+    const resendVerifyBtn = document.getElementById("btn-studio-resend-verify");
+    if (resendVerifyBtn) {
+      resendVerifyBtn.onclick = async () => {
+        resendVerifyBtn.disabled = true;
+        try {
+          await cloud.resendVerificationEmail();
+          showNotice("Verification link sent! Check your inbox.");
+        } catch (err) {
+          showNotice(formatFriendlyAuthError(err) || "Unable to send verification email right now.");
+        } finally {
+          resendVerifyBtn.disabled = false;
+        }
+      };
+    }
 
     document.getElementById("btn-save-handle").onclick = () => {
       const rawVal = document.getElementById("artist-handle-input").value.trim();
@@ -10032,14 +10212,34 @@ function renderModal(options = {}) {
       showNotice("Cleared local browser cookie & saved strokes.");
     };
   } else if (state.activeModal === "delete") {
+    const pwInput = document.getElementById("delete-reauth-password");
+    if (pwInput) {
+      pwInput.oninput = (e) => {
+        state.deleteReauthPassword = e.target.value;
+        if (state.deleteError) state.deleteError = "";
+      };
+    }
     document.getElementById("btn-confirm-delete").onclick = async () => {
-      closeModal();
+      if (state.deleteBusy || !state.user) return;
+      const needsPassword = cloud.isEmailPasswordUser(state.user);
+      const pw = state.deleteReauthPassword || "";
+      if (needsPassword && !pw) {
+        state.deleteError = "Please enter your password to confirm account deletion.";
+        renderModal();
+        return;
+      }
+      state.deleteBusy = true;
+      state.deleteError = "";
+      renderModal();
       try {
-        await cloud.deleteAccountAndData(state.user.uid);
+        await cloud.deleteAccountAndData(state.user.uid, pw);
+        closeModal();
         resetSignedOutUserState();
         showNotice("Account and cloud artwork permanently deleted.");
       } catch (err) {
-        showNotice(err?.message || "Please sign in again before deleting your account.");
+        state.deleteBusy = false;
+        state.deleteError = formatFriendlyAuthError(err) || "Please sign in again before deleting your account.";
+        renderModal();
       }
     };
   } else if (state.activeModal === "local_signin_nudge") {
@@ -10048,7 +10248,7 @@ function renderModal(options = {}) {
       signInNowBtn.onclick = () => {
         dismissLocalSignInNudge();
         closeModal();
-        triggerGoogleSignIn();
+        openSignInModal("publish");
       };
     }
     const laterBtn = document.getElementById("btn-local-nudge-later");
@@ -10056,6 +10256,118 @@ function renderModal(options = {}) {
       laterBtn.onclick = () => {
         dismissLocalSignInNudge();
         closeModal();
+      };
+    }
+  } else if (state.activeModal === "auth") {
+    const googleBtn = document.getElementById("btn-auth-google");
+    if (googleBtn) {
+      googleBtn.onclick = () => triggerGoogleSignIn();
+    }
+    const copyUrlBtn = document.getElementById("btn-auth-copy-url");
+    if (copyUrlBtn) {
+      copyUrlBtn.onclick = async () => {
+        const url = window.location.href;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(url);
+          } else {
+            const ta = document.createElement("textarea");
+            ta.value = url;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            ta.remove();
+          }
+          state.authInfo = "Link copied! Paste it into Safari or Chrome to sign in with Google.";
+          renderModal();
+        } catch {
+          state.authInfo = `Open ${url} in Safari or Chrome.`;
+          renderModal();
+        }
+      };
+    }
+    modalRoot.querySelectorAll("[data-auth-tab]").forEach((btn) => {
+      btn.onclick = () => {
+        state.authTab = btn.dataset.authTab;
+        state.authError = "";
+        state.authInfo = "";
+        renderModal();
+      };
+    });
+    const forgotBtn = document.getElementById("btn-auth-forgot");
+    if (forgotBtn) {
+      forgotBtn.onclick = () => {
+        state.authTab = "reset";
+        state.authError = "";
+        state.authInfo = "";
+        renderModal();
+      };
+    }
+    const backBtn = document.getElementById("btn-auth-back-signin");
+    if (backBtn) {
+      backBtn.onclick = () => {
+        state.authTab = "signin";
+        state.authError = "";
+        state.authInfo = "";
+        renderModal();
+      };
+    }
+    const togglePwBtn = document.getElementById("btn-auth-toggle-pw");
+    if (togglePwBtn) {
+      togglePwBtn.onclick = () => {
+        state.authShowPassword = !state.authShowPassword;
+        renderModal();
+      };
+    }
+    const nameInput = document.getElementById("auth-artist-name");
+    if (nameInput) {
+      nameInput.oninput = (e) => { state.authArtistName = e.target.value; };
+    }
+    const emailInput = document.getElementById("auth-email-input");
+    if (emailInput) {
+      emailInput.oninput = (e) => { state.authEmail = e.target.value; };
+    }
+    const passwordInput = document.getElementById("auth-password-input");
+    if (passwordInput) {
+      passwordInput.oninput = (e) => { state.authPassword = e.target.value; };
+    }
+    const emailForm = document.getElementById("auth-email-form");
+    if (emailForm) {
+      emailForm.onsubmit = async (e) => {
+        e.preventDefault();
+        if (state.authBusy) return;
+        if (!cloud.configured) {
+          state.authError = "Cloud sync is not configured in this preview build.";
+          renderModal();
+          return;
+        }
+        state.authBusy = true;
+        state.authError = "";
+        state.authInfo = "";
+        renderModal();
+        try {
+          if (state.authTab === "reset") {
+            await cloud.sendPasswordReset(state.authEmail);
+            state.authBusy = false;
+            state.authInfo = "Password reset email sent! Check your inbox and spam folder.";
+            renderModal();
+          } else if (state.authTab === "signup") {
+            await cloud.signUpWithEmail(state.authEmail, state.authPassword, state.authArtistName);
+            state.authBusy = false;
+            state.authPassword = "";
+            showNotice("Welcome to PubWall! Check your inbox to verify your email.");
+          } else {
+            await cloud.signInWithEmail(state.authEmail, state.authPassword);
+            state.authBusy = false;
+            state.authPassword = "";
+          }
+        } catch (err) {
+          state.authBusy = false;
+          state.authError = formatFriendlyAuthError(err) || "Sign-in failed. Please try again.";
+          renderModal();
+        }
       };
     }
   } else if (state.activeModal === "private_studios") {
@@ -10344,7 +10656,7 @@ function renderModal(options = {}) {
       if (psSignInBtn) {
         psSignInBtn.onclick = () => {
           closeModal();
-          triggerGoogleSignIn();
+          openSignInModal("private_studios");
         };
       }
 
@@ -10435,16 +10747,60 @@ function locateArtist(entry) {
 }
 
 // --- Optional Cloud Sign-In & Sync ---
+function openSignInModal(reason = "default") {
+  if (state.user) return;
+  state.authModalReason = reason;
+  state.authTab = "signin";
+  state.authPassword = "";
+  state.authShowPassword = false;
+  state.authBusy = false;
+  state.authError = "";
+  state.authInfo = "";
+  if (!state.authArtistName) {
+    const localName = sanitizeCustomArtistName(localStore.profile?.artistName, "");
+    if (localName && localName !== "Local Artist" && localName !== "Wall Artist") {
+      state.authArtistName = localName;
+    }
+  }
+  openModal("auth");
+}
+
 async function triggerGoogleSignIn() {
   if (!cloud.configured) {
-    showNotice("Local cookie mode active. Add your Firebase Web config in docs/firebase-web-config.js to enable live Google Sign-In sync.");
+    const msg = "Local cookie mode active. Add your Firebase Web config in docs/firebase-web-config.js to enable live sync.";
+    if (state.activeModal === "auth") {
+      state.authError = msg;
+      renderModal();
+    } else {
+      showNotice(msg);
+    }
     return;
   }
+  if (state.authBusy) return;
+  state.authBusy = true;
+  state.authError = "";
+  state.authInfo = "";
+  if (state.activeModal === "auth") renderModal();
   try {
-    await cloud.signInWithGoogle();
+    const res = await cloud.signInWithGoogle({ allowRedirectFallback: true });
+    if (res?.redirected) {
+      state.authInfo = "Redirecting to Google Sign-In…";
+      if (state.activeModal === "auth") renderModal();
+      return;
+    }
+    state.authBusy = false;
   } catch (err) {
-    if (err?.code !== "auth/popup-closed-by-user") {
-      showNotice(err?.message || "Google Sign-In failed.");
+    state.authBusy = false;
+    const msg = formatFriendlyAuthError(err);
+    if (msg) {
+      if (state.activeModal === "auth") {
+        state.authError = msg;
+        renderModal();
+      } else {
+        showNotice(msg);
+      }
+    } else if (state.activeModal === "auth") {
+      renderModal();
     }
   }
 }
@@ -10745,9 +11101,11 @@ async function initOptionalFirebase() {
         resetSignedOutUserState();
         return;
       }
-      if (state.activeModal === "local_signin_nudge") {
+      if (state.activeModal === "local_signin_nudge" || state.activeModal === "auth") {
         closeModal();
       }
+      state.authBusy = false;
+      state.authPassword = "";
       state.sessionLocalStrokes = 0;
       try {
         await cloud.ensureProfile(user);
@@ -10871,6 +11229,9 @@ async function initOptionalFirebase() {
       });
       syncWallSubscription();
       syncAdmiresSubscription();
+    }, (redirectErr) => {
+      const msg = formatFriendlyAuthError(redirectErr);
+      if (msg) showNotice(msg);
     });
   } catch (err) {
     console.warn("Firebase Web optional init skipped:", err);
@@ -10901,8 +11262,8 @@ if (elRefreshWallBtn) elRefreshWallBtn.onclick = manualRefreshWall;
 elUndoBtn.onclick = undoLastStroke;
 if (elRedoBtn) elRedoBtn.onclick = redoLastStroke;
 if (elResetMediumBtn) elResetMediumBtn.onclick = resetCurrentMediumDefaults;
-elSignInBtn.onclick = triggerGoogleSignIn;
-if (elLocalBarSignInBtn) elLocalBarSignInBtn.onclick = triggerGoogleSignIn;
+elSignInBtn.onclick = () => openSignInModal(countUnpublishedLocalStrokes() > 0 ? "publish" : "default");
+if (elLocalBarSignInBtn) elLocalBarSignInBtn.onclick = () => openSignInModal(countUnpublishedLocalStrokes() > 0 ? "publish" : "default");
 function dismissLocalSignInNudge() {
   state.signInNudgeDismissed = true;
   try { localStorage.setItem(SIGNIN_NUDGE_DISMISSED_KEY, "1"); } catch { /* ignore */ }

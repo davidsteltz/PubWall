@@ -669,9 +669,12 @@ internal fun ReportArtworkDialog(
 @Composable
 fun DeleteAccountConfirmDialog(
     isDeleting: Boolean,
+    requiresPasswordReauth: Boolean = false,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
-    onConfirmDelete: () -> Unit
+    onConfirmDelete: (password: String) -> Unit
 ) {
+    var passwordDraft by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = { if (!isDeleting) onDismiss() },
         containerColor = LimestonePaperLight,
@@ -691,16 +694,39 @@ fun DeleteAccountConfirmDialog(
             )
         },
         text = {
-            Text(
-                text = stringResource(R.string.delete_account_message),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.delete_account_message),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (requiresPasswordReauth) {
+                    OutlinedTextField(
+                        value = passwordDraft,
+                        onValueChange = { passwordDraft = it },
+                        label = { Text(stringResource(R.string.delete_account_password_label)) },
+                        placeholder = { Text(stringResource(R.string.delete_account_password_placeholder)) },
+                        singleLine = true,
+                        enabled = !isDeleting,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("delete_account_password_input")
+                    )
+                }
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
         },
         confirmButton = {
             Button(
-                onClick = onConfirmDelete,
-                enabled = !isDeleting,
+                onClick = { onConfirmDelete(passwordDraft) },
+                enabled = !isDeleting && (!requiresPasswordReauth || passwordDraft.isNotEmpty()),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = Color.White

@@ -79,6 +79,7 @@ fun AuthScreen(
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var showPrivacyPolicy by remember { mutableStateOf(false) }
+    var showPubWallSignInSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -313,6 +314,24 @@ fun AuthScreen(
                     }
                 }
 
+                // Secondary PubWall Email Account option
+                OutlinedButton(
+                    onClick = { showPubWallSignInSheet = true },
+                    enabled = !isSigningIn,
+                    border = BorderStroke(1.dp, EspressoInk.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("auth_pubwall_email_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.auth_use_pubwall_email_cta),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = EspressoInk
+                    )
+                }
+
                 // Try Now (15 Free Strokes) & Wall Gazer (Read-Only)
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalButton(
@@ -397,6 +416,18 @@ fun AuthScreen(
 
     if (showPrivacyPolicy) {
         PrivacyPolicySheet(onDismiss = { showPrivacyPolicy = false })
+    }
+
+    if (showPubWallSignInSheet) {
+        PubWallSignInSheet(
+            credentialManager = credentialManager,
+            reason = SignInContextReason.DEFAULT,
+            onDismiss = { showPubWallSignInSheet = false },
+            onAuthSuccess = {
+                showPubWallSignInSheet = false
+                onAuthSuccess()
+            }
+        )
     }
 }
 
