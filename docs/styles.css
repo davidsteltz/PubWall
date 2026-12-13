@@ -1019,6 +1019,10 @@ html, body {
   display: none;
 }
 
+.pigment-drawer > * {
+  flex-shrink: 0;
+}
+
 .pigment-section-header {
   display: flex;
   align-items: center;
@@ -1096,8 +1100,10 @@ html, body {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
+  min-height: 50px;
   overflow-x: auto;
-  padding: 6px 5px;
+  padding: 7px 6px;
   scrollbar-width: none;
 }
 
@@ -1700,7 +1706,9 @@ html, body {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
   overflow-x: auto;
+  padding: 2px 0;
   scrollbar-width: none;
 }
 
