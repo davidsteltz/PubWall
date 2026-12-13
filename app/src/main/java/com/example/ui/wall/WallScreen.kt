@@ -763,7 +763,7 @@ fun WallScreen(
                 viewModel.cancelDraftStroke()
             },
             onStrokeSoundBegin = { sx, sy, vw ->
-                if (!uiState.wallGazerMode && !uiState.isQuotaExhausted) {
+                if (!uiState.wallGazerMode && !uiState.isQuotaExhausted && viewModel.draftPointsState.isNotEmpty()) {
                     hudFade.onStrokeBegin(sx, sy)
                     soundEngine.beginStroke(uiState.selectedTool, sx, sy, vw)
                     if (uiState.selectedTool == DrawingTool.STONE_SCRATCH) {
@@ -772,7 +772,7 @@ fun WallScreen(
                 }
             },
             onStrokeSoundMove = { sx, sy, vw ->
-                if (!uiState.wallGazerMode && !uiState.isQuotaExhausted) {
+                if (!uiState.wallGazerMode && !uiState.isQuotaExhausted && viewModel.draftPointsState.isNotEmpty()) {
                     hudFade.onStrokeMove(sx, sy)
                     soundEngine.updateStroke(uiState.selectedTool, sx, sy, vw)
                 }
@@ -1272,6 +1272,11 @@ fun WallScreen(
             } else {
                 null
             }
+            val bannerActionLabel = if (gridNotice == null && uiState.statusNotice != null) {
+                uiState.statusNoticeActionLabel
+            } else {
+                null
+            }
             AnimatedVisibility(
                 visible = bannerText != null,
                 enter = fadeIn(),
@@ -1279,15 +1284,43 @@ fun WallScreen(
             ) {
                 Surface(
                     color = CharcoalPanel.copy(alpha = 0.92f),
-                    shape = RoundedCornerShape(50),
-                    shadowElevation = 4.dp
+                    shape = if (bannerActionLabel != null) RoundedCornerShape(18.dp) else RoundedCornerShape(50),
+                    border = if (bannerActionLabel != null) BorderStroke(1.dp, TerracottaPrimary.copy(alpha = 0.55f)) else null,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.widthIn(max = 520.dp)
                 ) {
-                    Text(
-                        text = bannerText.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LimestonePaperLight,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(
+                            start = 16.dp,
+                            end = if (bannerActionLabel != null) 8.dp else 16.dp,
+                            top = if (bannerActionLabel != null) 6.dp else 8.dp,
+                            bottom = if (bannerActionLabel != null) 6.dp else 8.dp
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = bannerText.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LimestonePaperLight,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (bannerActionLabel != null) {
+                            TextButton(
+                                onClick = { viewModel.jumpToFrontierNearestArt() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("frontier_notice_action_button")
+                            ) {
+                                Text(
+                                    text = bannerActionLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = OchreGold
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2097,6 +2130,18 @@ fun WallScreen(
                     }
                 }
             } else {
+            CameraBoundFrontierPill(
+                cameraState = viewModel.cameraState,
+                strokes = strokes,
+                enabled = uiState.interactionMode == InteractionMode.DRAW &&
+                    !uiState.wallGazerMode &&
+                    !uiState.isCurrentSpaceReadOnly &&
+                    !showPigmentDrawer,
+                onJumpNearestArt = { tx, ty ->
+                    val targetZoom = if (viewModel.cameraState.value.zoom < 0.75f) 1f else viewModel.cameraState.value.zoom
+                    viewModel.jumpToWorldPoint(tx, ty, targetZoom = targetZoom, animate = true)
+                }
+            )
             // Unified Brushes, Pigments, Tip Size, Opacity & Blending Popover
             AnimatedVisibility(
                 visible = showPigmentDrawer,
@@ -2420,6 +2465,7 @@ fun WallScreen(
             onCenterArtwork = { viewModel.centerOnArtwork(strokes) },
             onRandomArtwork = { viewModel.jumpToRandomArtwork(strokes) },
             onJumpSector = { cx, cy -> viewModel.jumpToSector(cx, cy) },
+            onWarpToPoint = { wx, wy -> viewModel.warpToCoordinates(wx, wy) },
             onJumpRecentMark = { mark ->
                 viewModel.jumpToWorldPoint(mark.x, mark.y, mark.zoom)
             },
@@ -3020,3 +3066,70 @@ private fun CameraBoundWallMinimap(
         modifier = modifier
     )
 }
+
+@Composable
+private fun CameraBoundFrontierPill(
+    cameraState: StateFlow<CameraState>,
+    strokes: List<WallStroke>,
+    enabled: Boolean,
+    onJumpNearestArt: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (!enabled) return
+    val cam by cameraState.collectAsStateWithLifecycle()
+    val check = remember(cam.centerX, cam.centerY, strokes) {
+        WallSectorMath.checkStrokeFrontier(cam.centerX, cam.centerY, strokes)
+    }
+    AnimatedVisibility(
+        visible = !check.allowed,
+        enter = fadeIn() + slideInVertically { it / 2 },
+        exit = fadeOut() + slideOutVertically { it / 2 },
+        modifier = modifier
+    ) {
+        Surface(
+            onClick = { onJumpNearestArt(check.nearestCenterX, check.nearestCenterY) },
+            color = CharcoalPanel.copy(alpha = 0.94f),
+            shape = RoundedCornerShape(50),
+            border = BorderStroke(1.dp, TerracottaPrimary.copy(alpha = 0.6f)),
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("frontier_boundary_pill")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = PubWallIcons.Explore,
+                    contentDescription = null,
+                    tint = OchreGold,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = stringResource(R.string.frontier_pill_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LimestonePaperLight.copy(alpha = 0.88f)
+                )
+                Text(
+                    text = "·",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LimestonePaperLight.copy(alpha = 0.45f)
+                )
+                Text(
+                    text = stringResource(R.string.frontier_pill_cta),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = OchreGold
+                )
+                Icon(
+                    imageVector = PubWallIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = OchreGold,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+    }
+}
+

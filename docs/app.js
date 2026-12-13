@@ -54,7 +54,7 @@ import {
   studioSurfaceToneById,
   toolById,
   toolProgress
-} from "./renderer.js?v=50";
+} from "./renderer.js?v=51";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -1753,7 +1753,7 @@ const hudFade = (() => {
   const zones = [
     { el: elHudTop, childSelector: ".hud-group, .server-quota-bar:not(.hidden), .local-only-bar:not(.hidden), .banner:not(.hidden)", rects: [], hidden: false },
     { el: elHudRight, childSelector: null, rects: [], hidden: false },
-    { el: elHudBottom, childSelector: ".nav-tip-card:not(.hidden), .inspector-card:not(.hidden), .pigment-drawer:not(.hidden), .atelier-dock:not(.hidden), .gazer-bar:not(.hidden)", rects: [], hidden: false },
+    { el: elHudBottom, childSelector: ".nav-tip-card:not(.hidden), .inspector-card:not(.hidden), .pigment-drawer:not(.hidden), .frontier-pill:not(.hidden), .atelier-dock:not(.hidden), .gazer-bar:not(.hidden)", rects: [], hidden: false },
     { el: minimapCard, childSelector: null, rects: [], hidden: false }
   ];
 
@@ -1961,6 +1961,7 @@ const elSwatchPadCtx = elSwatchPadCanvas
   : null;
 const elBlendRow = document.getElementById("blend-row");
 const elResetMediumBtn = document.getElementById("btn-reset-medium");
+const elFrontierPill = document.getElementById("frontier-pill");
 const elDock = document.getElementById("atelier-dock");
 const elGazerBar = document.getElementById("gazer-bar");
 const elGazerStrollBtn = document.getElementById("btn-gazer-stroll");
@@ -3085,7 +3086,7 @@ function renderCanvas(options = null) {
     if (minimapSig !== lastMinimapRenderSig || pulses.length > 0) {
       lastMinimapRenderSig = minimapSig;
       const miniSpatial = getSpatialIndex(strokes);
-      state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, pulses, bounds, interaction, miniSpatial);
+      state.minimapTransform = drawMinimap(minimapCanvas, strokes, state.camera, viewW, viewH, pulses, bounds, interaction, miniSpatial, MAX_FRONTIER_SECTORS);
       updateMinimapZoomBadge();
     }
   }
@@ -3667,7 +3668,7 @@ function ensureFreshPulseLoop() {
         panningMap: minimapDrag.active && (minimapDrag.mode === "pan-map" || minimapDrag.mode === "pinch")
       };
       const curStrokes = activeStrokes();
-      state.minimapTransform = drawMinimap(minimapCanvas, curStrokes, state.camera, viewW, viewH, state.freshPulses, bounds, interaction, getSpatialIndex(curStrokes));
+      state.minimapTransform = drawMinimap(minimapCanvas, curStrokes, state.camera, viewW, viewH, state.freshPulses, bounds, interaction, getSpatialIndex(curStrokes), MAX_FRONTIER_SECTORS);
     }
     if (state.freshPulses.length > 0) {
       state.freshPulseRaf = requestAnimationFrame(tick);
@@ -5777,6 +5778,16 @@ function renderHUD() {
   canvas.classList.toggle("mode-zoom", effectiveMode === "zoom");
   canvas.classList.toggle("mode-select", effectiveMode === "select");
 
+  if (elFrontierPill) {
+    const canDrawHere = effectiveMode === "draw" && !state.showPigments && !state.activeModal;
+    if (canDrawHere) {
+      const frontier = checkStrokeFrontier(state.camera.centerX, state.camera.centerY);
+      elFrontierPill.classList.toggle("hidden", frontier.allowed);
+    } else {
+      elFrontierPill.classList.add("hidden");
+    }
+  }
+
   // Minimap visibility
   minimapCard.classList.toggle("hidden", !state.showMinimap);
   minimapCard.classList.toggle("below-signin", !state.user);
@@ -6281,6 +6292,7 @@ function renderHUD() {
       btn.onclick = () => selectColor(Number(btn.dataset.color));
     });
   }
+  updateAllSwatchRowFades();
 
   // Blend mode chips & per-medium Reset button
   if (elBlendRow) {
@@ -11081,9 +11093,39 @@ function isTypingTarget(el) {
   return false;
 }
 
+function updateSwatchRowFade(rowEl) {
+  if (!rowEl) return;
+  const maxScroll = Math.max(0, rowEl.scrollWidth - rowEl.clientWidth);
+  const canLeft = maxScroll > 2 && rowEl.scrollLeft > 2;
+  const canRight = maxScroll > 2 && rowEl.scrollLeft < maxScroll - 2;
+  rowEl.classList.toggle("can-scroll-left", canLeft);
+  rowEl.classList.toggle("can-scroll-right", canRight);
+}
+
+function updateAllSwatchRowFades() {
+  updateSwatchRowFade(elSwatchRow);
+  updateSwatchRowFade(elMasterSwatchRow);
+}
+
+if (elSwatchRow) {
+  elSwatchRow.addEventListener("scroll", () => updateSwatchRowFade(elSwatchRow), { passive: true });
+}
+if (elMasterSwatchRow) {
+  elMasterSwatchRow.addEventListener("scroll", () => updateSwatchRowFade(elMasterSwatchRow), { passive: true });
+}
+if (elFrontierPill) {
+  elFrontierPill.addEventListener("click", () => {
+    const res = checkStrokeFrontier(state.camera.centerX, state.camera.centerY);
+    const target = res.nearest || { centerX: 0, centerY: 0 };
+    const targetZoom = state.camera.zoom < 0.75 ? 1 : state.camera.zoom;
+    glideCameraTo(target.centerX, target.centerY, targetZoom, 520);
+  });
+}
+
 window.addEventListener("resize", () => {
   resizeCanvas();
   clampActiveMinimapPosition();
+  updateAllSwatchRowFades();
 });
 
 window.addEventListener("keydown", (e) => {

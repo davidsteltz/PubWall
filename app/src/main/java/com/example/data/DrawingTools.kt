@@ -3,10 +3,13 @@ package com.example.data
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.max
 
 const val MAX_STROKES_PER_HOUR = 30
 const val WALL_SECTOR_SIZE = 1200f
+const val MAX_FRONTIER_SECTORS = 3
 const val DRAFTING_KIT_UNLOCK_STROKES = 300
 const val STREET_KIT_UNLOCK_STROKES = 1000
 
@@ -400,5 +403,143 @@ object WallSectorMath {
         return candidates
             .take(maxSectors.coerceAtLeast(1))
             .map { (cx, cy, _) -> "c_${cx}_${cy}" }
+    }
+
+    data class FrontierCheckResult(
+        val allowed: Boolean,
+        val sectorX: Int,
+        val sectorY: Int,
+        val nearestCenterX: Float,
+        val nearestCenterY: Float
+    )
+
+    data class FrontierSectorOverlay(
+        val cells: List<Pair<Int, Int>>,
+        val edges: List<FloatArray>
+    )
+
+    private data class PopulatedSectorAccum(
+        val ax: Int,
+        val ay: Int,
+        var sumX: Double = 0.0,
+        var sumY: Double = 0.0,
+        var count: Int = 0
+    )
+
+    private fun sectorLongKey(gx: Int, gy: Int): Long {
+        return (gx.toLong() shl 32) or (gy.toLong() and 0xffffffffL)
+    }
+
+    private fun extractPopulatedSectors(strokes: List<WallStroke>): Map<Long, PopulatedSectorAccum> {
+        if (strokes.isEmpty()) return emptyMap()
+        val map = HashMap<Long, PopulatedSectorAccum>(minOf(strokes.size, 256))
+        for (i in strokes.indices) {
+            val s = strokes[i]
+            val parsed = if (s.chunkId.isNotBlank()) parseSector(s.chunkId) else null
+            val hasBounds = s.minX.isFinite() && s.maxX.isFinite() && s.minY.isFinite() && s.maxY.isFinite()
+            val cx = if (hasBounds) {
+                ((s.minX + s.maxX) * 0.5).toFloat()
+            } else {
+                s.pointsX.firstOrNull()?.toFloat() ?: 0f
+            }
+            val cy = if (hasBounds) {
+                ((s.minY + s.maxY) * 0.5).toFloat()
+            } else {
+                s.pointsY.firstOrNull()?.toFloat() ?: 0f
+            }
+            val ax = parsed?.first ?: sectorCoord(cx)
+            val ay = parsed?.second ?: sectorCoord(cy)
+            val key = sectorLongKey(ax, ay)
+            val acc = map.getOrPut(key) { PopulatedSectorAccum(ax, ay) }
+            acc.sumX += cx.toDouble()
+            acc.sumY += cy.toDouble()
+            acc.count += 1
+        }
+        return map
+    }
+
+    fun checkStrokeFrontier(
+        worldX: Float,
+        worldY: Float,
+        strokes: List<WallStroke>,
+        maxFrontierSectors: Int = MAX_FRONTIER_SECTORS
+    ): FrontierCheckResult {
+        val sx = sectorCoord(worldX)
+        val sy = sectorCoord(worldY)
+        val populated = extractPopulatedSectors(strokes)
+        if (populated.isEmpty()) {
+            val dist = max(abs(sx), abs(sy))
+            return if (dist <= maxFrontierSectors) {
+                FrontierCheckResult(true, sx, sy, 0f, 0f)
+            } else {
+                FrontierCheckResult(false, sx, sy, 0f, 0f)
+            }
+        }
+
+        var bestCheb = Int.MAX_VALUE
+        var bestDistSq = Double.POSITIVE_INFINITY
+        var bestX = 0f
+        var bestY = 0f
+
+        for (rec in populated.values) {
+            val cheb = max(abs(sx - rec.ax), abs(sy - rec.ay))
+            if (cheb <= maxFrontierSectors) {
+                return FrontierCheckResult(true, sx, sy, worldX, worldY)
+            }
+            val targetX = (rec.sumX / rec.count).toFloat()
+            val targetY = (rec.sumY / rec.count).toFloat()
+            val dx = (targetX - worldX).toDouble()
+            val dy = (targetY - worldY).toDouble()
+            val distSq = dx * dx + dy * dy
+            if (cheb < bestCheb || (cheb == bestCheb && distSq < bestDistSq)) {
+                bestCheb = cheb
+                bestDistSq = distSq
+                bestX = targetX
+                bestY = targetY
+            }
+        }
+
+        return FrontierCheckResult(false, sx, sy, bestX, bestY)
+    }
+
+    fun computeFrontierOverlay(
+        strokes: List<WallStroke>,
+        maxFrontierSectors: Int = MAX_FRONTIER_SECTORS
+    ): FrontierSectorOverlay {
+        val populated = extractPopulatedSectors(strokes)
+        val anchors: List<Pair<Int, Int>> = if (populated.isEmpty()) {
+            listOf(0 to 0)
+        } else {
+            populated.values.map { it.ax to it.ay }
+        }
+        val rad = maxFrontierSectors.coerceAtLeast(0)
+        val allowed = HashSet<Long>(anchors.size * (2 * rad + 1) * (2 * rad + 1))
+        val cells = ArrayList<Pair<Int, Int>>(allowed.size.coerceAtLeast(49))
+
+        for ((ax, ay) in anchors) {
+            for (dx in -rad..rad) {
+                for (dy in -rad..rad) {
+                    val gx = ax + dx
+                    val gy = ay + dy
+                    val k = sectorLongKey(gx, gy)
+                    if (allowed.add(k)) {
+                        cells.add(gx to gy)
+                    }
+                }
+            }
+        }
+
+        val edges = ArrayList<FloatArray>(cells.size)
+        for ((gx, gy) in cells) {
+            val x0 = gx * WALL_SECTOR_SIZE
+            val x1 = (gx + 1) * WALL_SECTOR_SIZE
+            val y0 = gy * WALL_SECTOR_SIZE
+            val y1 = (gy + 1) * WALL_SECTOR_SIZE
+            if (!allowed.contains(sectorLongKey(gx, gy - 1))) edges.add(floatArrayOf(x0, y0, x1, y0))
+            if (!allowed.contains(sectorLongKey(gx, gy + 1))) edges.add(floatArrayOf(x0, y1, x1, y1))
+            if (!allowed.contains(sectorLongKey(gx - 1, gy))) edges.add(floatArrayOf(x0, y0, x0, y1))
+            if (!allowed.contains(sectorLongKey(gx + 1, gy))) edges.add(floatArrayOf(x1, y0, x1, y1))
+        }
+        return FrontierSectorOverlay(cells = cells, edges = edges)
     }
 }

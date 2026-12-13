@@ -112,6 +112,7 @@ import com.example.auth.onGoogleSignInClicked
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
 import com.example.data.LocalDeviceWallStore
+import com.example.data.MAX_FRONTIER_SECTORS
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PendingTrialStroke
 import com.example.data.PerformanceSettings
@@ -361,6 +362,8 @@ fun GuestWallScreen(
     var activeStencil by remember { mutableStateOf<com.example.data.StencilMask?>(null) }
     var activeGuide by remember { mutableStateOf<com.example.data.DraftingGuide?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var noticeActionLabel by remember { mutableStateOf<String?>(null) }
+    var noticeActionTarget by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var sessionLocalStrokes by remember { mutableIntStateOf(0) }
     var signInNudgeDismissed by remember(localStore) {
         mutableStateOf(localStore.isSignInNudgeDismissed())
@@ -407,10 +410,12 @@ fun GuestWallScreen(
     }
 
     // Auto-clear transient status notices
-    LaunchedEffect(notice) {
+    LaunchedEffect(notice, noticeActionLabel) {
         if (notice != null) {
-            delay(3800L)
+            delay(if (noticeActionLabel != null) 5600L else 3800L)
             notice = null
+            noticeActionLabel = null
+            noticeActionTarget = null
         }
     }
 
@@ -1264,11 +1269,22 @@ fun GuestWallScreen(
                 inspectedStroke = null
                 selectedArea = null
                 if (isQuotaExhausted) {
+                    noticeActionLabel = null
+                    noticeActionTarget = null
                     notice = "Hourly limit reached ($MAX_STROKES_PER_HOUR/$MAX_STROKES_PER_HOUR). " +
                         "Resets in ${QuotaClock.formatCountdown(secondsUntilQuotaReset)}."
                     return@GuestCameraBoundWallCanvas
                 }
+                val frontier = WallSectorMath.checkStrokeFrontier(pt.x, pt.y, displayedWallStrokes)
+                if (!frontier.allowed) {
+                    notice = context.getString(R.string.frontier_blocked_notice, MAX_FRONTIER_SECTORS)
+                    noticeActionLabel = context.getString(R.string.frontier_nearest_art_action)
+                    noticeActionTarget = frontier.nearestCenterX to frontier.nearestCenterY
+                    return@GuestCameraBoundWallCanvas
+                }
                 notice = null
+                noticeActionLabel = null
+                noticeActionTarget = null
                 draftPoints.clear()
                 draftPoints.add(pt)
                 draftSeed = Random.nextLong(1L, 999_999_999L)
@@ -1337,7 +1353,7 @@ fun GuestWallScreen(
                 }
             },
             onStrokeSoundBegin = { sx, sy, vw ->
-                if (!isGazer && !isQuotaExhausted) {
+                if (!isGazer && !isQuotaExhausted && draftPoints.isNotEmpty()) {
                     hudFade.onStrokeBegin(sx, sy)
                     soundEngine.beginStroke(selectedTool, sx, sy, vw)
                     if (selectedTool == DrawingTool.STONE_SCRATCH) {
@@ -1346,7 +1362,7 @@ fun GuestWallScreen(
                 }
             },
             onStrokeSoundMove = { sx, sy, vw ->
-                if (!isGazer && !isQuotaExhausted) {
+                if (!isGazer && !isQuotaExhausted && draftPoints.isNotEmpty()) {
                     hudFade.onStrokeMove(sx, sy)
                     soundEngine.updateStroke(selectedTool, sx, sy, vw)
                 }
@@ -1762,20 +1778,65 @@ fun GuestWallScreen(
                 isQuotaExhausted -> stringResource(R.string.quota_reached_banner)
                 else -> null
             }
+            val bannerActionLabel = if (gridNotice == null && notice != null) {
+                noticeActionLabel
+            } else {
+                null
+            }
             AnimatedVisibility(visible = bannerMessage != null, enter = fadeIn(), exit = fadeOut()) {
                 Surface(
                     color = CharcoalPanel.copy(alpha = 0.93f),
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, if (isQuotaExhausted) OchreGold else CharcoalPanelElevated),
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            bannerActionLabel != null -> TerracottaPrimary.copy(alpha = 0.55f)
+                            isQuotaExhausted -> OchreGold
+                            else -> CharcoalPanelElevated
+                        }
+                    ),
                     shadowElevation = 6.dp,
                     modifier = Modifier.widthIn(max = 520.dp)
                 ) {
-                    Text(
-                        text = bannerMessage.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LimestonePaperLight,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(
+                            start = 14.dp,
+                            end = if (bannerActionLabel != null) 8.dp else 14.dp,
+                            top = if (bannerActionLabel != null) 6.dp else 8.dp,
+                            bottom = if (bannerActionLabel != null) 6.dp else 8.dp
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = bannerMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LimestonePaperLight,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (bannerActionLabel != null) {
+                            TextButton(
+                                onClick = {
+                                    val target = noticeActionTarget ?: (0f to 0f)
+                                    notice = null
+                                    noticeActionLabel = null
+                                    noticeActionTarget = null
+                                    val targetZoom = if (cameraState.value.zoom < 0.75f) 1f else cameraState.value.zoom
+                                    glideCameraTo(target.first, target.second, targetZoom)
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("guest_frontier_notice_action_button")
+                            ) {
+                                Text(
+                                    text = bannerActionLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = OchreGold
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2415,6 +2476,15 @@ fun GuestWallScreen(
                     }
                 }
             } else {
+                GuestCameraBoundFrontierPill(
+                    cameraState = cameraState,
+                    strokes = displayedWallStrokes,
+                    enabled = interactionMode == InteractionMode.DRAW && !isGazer && !showPigmentDrawer,
+                    onJumpNearestArt = { tx, ty ->
+                        val targetZoom = if (cameraState.value.zoom < 0.75f) 1f else cameraState.value.zoom
+                        glideCameraTo(tx, ty, targetZoom)
+                    }
+                )
                 AnimatedVisibility(
                     visible = showPigmentDrawer,
                     enter = slideInVertically { it / 2 } + fadeIn(),
@@ -2778,6 +2848,16 @@ fun GuestWallScreen(
             onJumpSector = { cx, cy ->
                 val (wx, wy) = WallSectorMath.sectorCenterWorld(cx, cy)
                 glideCameraTo(wx, wy, 0.85f)
+            },
+            onWarpToPoint = { wx, wy ->
+                val curZoom = cameraState.value.zoom
+                val targetZoom = if (curZoom < 0.75f) 1f else curZoom
+                glideCameraTo(wx, wy, targetZoom)
+                val clampedX = wx.coerceIn(-950_000f, 950_000f).toInt()
+                val clampedY = wy.coerceIn(-950_000f, 950_000f).toInt()
+                noticeActionLabel = null
+                noticeActionTarget = null
+                notice = "Warped to X $clampedX, Y $clampedY."
             },
             onJumpRecentMark = { mark ->
                 glideCameraTo(mark.x, mark.y, mark.zoom)
@@ -3177,3 +3257,70 @@ private fun GuestCameraBoundWallMinimap(
         modifier = modifier
     )
 }
+
+@Composable
+private fun GuestCameraBoundFrontierPill(
+    cameraState: StateFlow<CameraState>,
+    strokes: List<WallStroke>,
+    enabled: Boolean,
+    onJumpNearestArt: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (!enabled) return
+    val cam by cameraState.collectAsStateWithLifecycle()
+    val check = remember(cam.centerX, cam.centerY, strokes) {
+        WallSectorMath.checkStrokeFrontier(cam.centerX, cam.centerY, strokes)
+    }
+    AnimatedVisibility(
+        visible = !check.allowed,
+        enter = fadeIn() + slideInVertically { it / 2 },
+        exit = fadeOut() + slideOutVertically { it / 2 },
+        modifier = modifier
+    ) {
+        Surface(
+            onClick = { onJumpNearestArt(check.nearestCenterX, check.nearestCenterY) },
+            color = CharcoalPanel.copy(alpha = 0.94f),
+            shape = RoundedCornerShape(50),
+            border = BorderStroke(1.dp, TerracottaPrimary.copy(alpha = 0.6f)),
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("guest_frontier_boundary_pill")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = PubWallIcons.Explore,
+                    contentDescription = null,
+                    tint = OchreGold,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = stringResource(R.string.frontier_pill_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LimestonePaperLight.copy(alpha = 0.88f)
+                )
+                Text(
+                    text = "·",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LimestonePaperLight.copy(alpha = 0.45f)
+                )
+                Text(
+                    text = stringResource(R.string.frontier_pill_cta),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = OchreGold
+                )
+                Icon(
+                    imageVector = PubWallIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = OchreGold,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+    }
+}
+

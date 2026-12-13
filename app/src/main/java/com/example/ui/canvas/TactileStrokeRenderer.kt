@@ -276,7 +276,8 @@ object TactileStrokeRenderer {
         camera: CameraState,
         richSurfaceGrain: Boolean = true,
         gridStyle: WallGridStyle = WallGridStyle.SQUARE,
-        surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE
+        surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE,
+        showOriginCrosshair: Boolean = true
     ) {
         val (centerColor, edgeColor, minorBase, majorBase, dotBase, grainDarkBase, grainLightBase) = when (surfaceTone) {
             StudioSurfaceTone.LIMESTONE -> SurfacePalette(
@@ -516,14 +517,16 @@ object TactileStrokeRenderer {
         }
 
         // Origin (0, 0) subtle brass studio registration crosshair
-        val originX = (0f - camera.centerX) * zoom + halfW
-        val originY = (0f - camera.centerY) * zoom + halfH
-        if (originX in -40f..(size.width + 40f) && originY in -40f..(size.height + 40f)) {
-            val cross = 14f * zoom.coerceIn(0.6f, 1.5f)
-            val originColor = TerracottaPrimary.copy(alpha = 0.38f)
-            drawLine(originColor, Offset(originX - cross, originY), Offset(originX + cross, originY), 1.5f)
-            drawLine(originColor, Offset(originX, originY - cross), Offset(originX, originY + cross), 1.5f)
-            drawCircle(originColor, radius = 3.5f, center = Offset(originX, originY), style = Stroke(1.3f))
+        if (showOriginCrosshair) {
+            val originX = (0f - camera.centerX) * zoom + halfW
+            val originY = (0f - camera.centerY) * zoom + halfH
+            if (originX in -40f..(size.width + 40f) && originY in -40f..(size.height + 40f)) {
+                val cross = 14f * zoom.coerceIn(0.6f, 1.5f)
+                val originColor = TerracottaPrimary.copy(alpha = 0.38f)
+                drawLine(originColor, Offset(originX - cross, originY), Offset(originX + cross, originY), 1.5f)
+                drawLine(originColor, Offset(originX, originY - cross), Offset(originX, originY + cross), 1.5f)
+                drawCircle(originColor, radius = 3.5f, center = Offset(originX, originY), style = Stroke(1.3f))
+            }
         }
     }
 

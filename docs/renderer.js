@@ -3067,6 +3067,84 @@ export function computeMinimapFitBounds(strokes, camera, viewW, viewH) {
 }
 
 const minimapStrokeLayerCache = new WeakMap();
+let minimapFrontierOverlayCache = null;
+
+function frontierCellKey(gx, gy) {
+  return (gx + 16384) * 32768 + (gy + 16384);
+}
+
+export function computeFrontierSectorOverlay(strokes, strokeSig, frontierSectors) {
+  const cacheKey = `${strokeSig}|${frontierSectors}`;
+  if (minimapFrontierOverlayCache && minimapFrontierOverlayCache.cacheKey === cacheKey) {
+    return minimapFrontierOverlayCache.data;
+  }
+
+  const anchors = new Map();
+  for (let i = 0; i < strokes.length; i++) {
+    const s = strokes[i];
+    if (!s) continue;
+    let ax = null;
+    let ay = null;
+    if (s.chunkId) {
+      const parsed = parseSector(s.chunkId);
+      if (parsed) {
+        ax = parsed[0];
+        ay = parsed[1];
+      }
+    }
+    if (ax == null || ay == null) {
+      const hasBounds = Number.isFinite(s.minX) && Number.isFinite(s.maxX) && Number.isFinite(s.minY) && Number.isFinite(s.maxY);
+      const cx = hasBounds
+        ? (s.minX + s.maxX) * 0.5
+        : (Array.isArray(s.pointsX) && s.pointsX.length ? Number(s.pointsX[0]) || 0 : 0);
+      const cy = hasBounds
+        ? (s.minY + s.maxY) * 0.5
+        : (Array.isArray(s.pointsY) && s.pointsY.length ? Number(s.pointsY[0]) || 0 : 0);
+      ax = Math.floor(cx / WALL_SECTOR_SIZE);
+      ay = Math.floor(cy / WALL_SECTOR_SIZE);
+    }
+    const aKey = frontierCellKey(ax, ay);
+    if (!anchors.has(aKey)) anchors.set(aKey, [ax, ay]);
+  }
+  if (anchors.size === 0) {
+    anchors.set(frontierCellKey(0, 0), [0, 0]);
+  }
+
+  const allowed = new Set();
+  const cells = [];
+  const rad = Math.max(0, Math.round(frontierSectors));
+  for (const [ax, ay] of anchors.values()) {
+    for (let dx = -rad; dx <= rad; dx++) {
+      for (let dy = -rad; dy <= rad; dy++) {
+        const gx = ax + dx;
+        const gy = ay + dy;
+        const k = frontierCellKey(gx, gy);
+        if (!allowed.has(k)) {
+          allowed.add(k);
+          cells.push([gx, gy]);
+        }
+      }
+    }
+  }
+
+  const edges = [];
+  for (let i = 0; i < cells.length; i++) {
+    const gx = cells[i][0];
+    const gy = cells[i][1];
+    const x0 = gx * WALL_SECTOR_SIZE;
+    const x1 = (gx + 1) * WALL_SECTOR_SIZE;
+    const y0 = gy * WALL_SECTOR_SIZE;
+    const y1 = (gy + 1) * WALL_SECTOR_SIZE;
+    if (!allowed.has(frontierCellKey(gx, gy - 1))) edges.push([x0, y0, x1, y0]);
+    if (!allowed.has(frontierCellKey(gx, gy + 1))) edges.push([x0, y1, x1, y1]);
+    if (!allowed.has(frontierCellKey(gx - 1, gy))) edges.push([x0, y0, x0, y1]);
+    if (!allowed.has(frontierCellKey(gx + 1, gy))) edges.push([x1, y0, x1, y1]);
+  }
+
+  const data = { cells, edges };
+  minimapFrontierOverlayCache = { cacheKey, data };
+  return data;
+}
 
 export function drawMinimap(
   canvas,
@@ -3077,7 +3155,8 @@ export function drawMinimap(
   freshPulses = [],
   lockedBounds = null,
   interactionState = null,
-  spatialIndex = null
+  spatialIndex = null,
+  frontierSectors = 0
 ) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
@@ -3090,7 +3169,8 @@ export function drawMinimap(
     canvas.height = h * dpr;
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = "#F6F1E7";
+  const showFrontier = frontierSectors > 0;
+  ctx.fillStyle = showFrontier ? "#EAE2D4" : "#F6F1E7";
   ctx.fillRect(0, 0, w, h);
 
   const halfVw = (viewW * 0.5) / Math.max(0.05, camera.zoom);
@@ -3123,6 +3203,30 @@ export function drawMinimap(
   const visMinY = minY - offY / Math.max(1e-6, scale);
   const visMaxY = minY + (h - offY) / Math.max(1e-6, scale);
 
+  const lastId = strokes.length > 0 ? strokes[strokes.length - 1]?.id || "" : "";
+  const firstId = strokes.length > 0 ? strokes[0]?.id || "" : "";
+  const strokeSig = `${strokes.length}:${firstId}:${lastId}`;
+
+  // Paint buildable frontier limestone island and dashed outer frontier border
+  const frontierOverlay = showFrontier
+    ? computeFrontierSectorOverlay(strokes, strokeSig, frontierSectors)
+    : null;
+  if (frontierOverlay) {
+    ctx.fillStyle = "#F6F1E7";
+    const cellPx = WALL_SECTOR_SIZE * scale;
+    const drawCellPx = cellPx + 0.5;
+    for (let i = 0; i < frontierOverlay.cells.length; i++) {
+      const gx = frontierOverlay.cells[i][0];
+      const gy = frontierOverlay.cells[i][1];
+      const wx0 = gx * WALL_SECTOR_SIZE;
+      const wy0 = gy * WALL_SECTOR_SIZE;
+      if (wx0 + WALL_SECTOR_SIZE < visMinX || wx0 > visMaxX || wy0 + WALL_SECTOR_SIZE < visMinY || wy0 > visMaxY) {
+        continue;
+      }
+      ctx.fillRect(toMx(wx0), toMy(wy0), drawCellPx, drawCellPx);
+    }
+  }
+
   // Subtle dashed sector grid (auto-strides when zoomed far out so it stays clean)
   const sectorPx = WALL_SECTOR_SIZE * scale;
   const sectorStride = Math.max(1, Math.ceil(22 / Math.max(0.001, sectorPx)));
@@ -3148,6 +3252,28 @@ export function drawMinimap(
   ctx.stroke();
   ctx.setLineDash([]);
 
+  if (frontierOverlay && frontierOverlay.edges.length > 0) {
+    ctx.strokeStyle = "rgba(184, 74, 50, 0.44)";
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    for (let i = 0; i < frontierOverlay.edges.length; i++) {
+      const e = frontierOverlay.edges[i];
+      if (
+        Math.max(e[0], e[2]) < visMinX ||
+        Math.min(e[0], e[2]) > visMaxX ||
+        Math.max(e[1], e[3]) < visMinY ||
+        Math.min(e[1], e[3]) > visMaxY
+      ) {
+        continue;
+      }
+      ctx.moveTo(toMx(e[0]), toMy(e[1]));
+      ctx.lineTo(toMx(e[2]), toMy(e[3]));
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
   // Origin (0,0) brass/terracotta crosshair
   const ox = toMx(0);
   const oy = toMy(0);
@@ -3165,9 +3291,6 @@ export function drawMinimap(
 
   // Padded offscreen stroke-layer cache (2× size) + SpatialStrokeIndex culling:
   // panning across the wall blits 1 cached minimap stroke bitmap instead of looping all strokes!
-  const lastId = strokes.length > 0 ? strokes[strokes.length - 1]?.id || "" : "";
-  const firstId = strokes.length > 0 ? strokes[0]?.id || "" : "";
-  const strokeSig = `${strokes.length}:${firstId}:${lastId}`;
   let layerCache = minimapStrokeLayerCache.get(canvas);
   const scaleMatches = layerCache && Math.abs(layerCache.scale - scale) / Math.max(1e-6, scale) < 0.008;
   const boundsCovered =

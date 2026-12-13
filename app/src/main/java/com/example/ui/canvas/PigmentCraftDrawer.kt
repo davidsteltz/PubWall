@@ -1,22 +1,30 @@
 package com.example.ui.canvas
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -33,15 +41,30 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -50,6 +73,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AtelierPalette
@@ -60,7 +84,10 @@ import com.example.data.DrawingTool
 import com.example.data.StencilMask
 import com.example.data.StencilShape
 import com.example.data.StrokeBlendMode
+import com.example.data.StrokePoint
+import com.example.data.StrokeSimplifier
 import com.example.data.StudioSurfaceTone
+import com.example.data.WallStroke
 import com.example.ui.theme.CharcoalPanel
 import com.example.ui.theme.CharcoalPanelElevated
 import com.example.ui.theme.EspressoInk
@@ -74,7 +101,10 @@ import com.example.ui.theme.PubWallIcons
 import com.example.ui.theme.SageSync
 import com.example.ui.theme.TerracottaContainer
 import com.example.ui.theme.TerracottaPrimary
+import com.example.viewmodel.CameraState
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+import kotlin.random.Random
 
 /**
  * Shared Pigment & Craft Drawer used by both Signed-In and On-Device Guest walls.
@@ -140,10 +170,13 @@ fun PigmentCraftDrawer(
         modifier = modifier
             .fillMaxWidth()
             .widthIn(max = if (isWideScreen) 580.dp else 460.dp)
+            .heightIn(max = if (isWideScreen) 560.dp else 500.dp)
             .testTag("pigment_craft_drawer")
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (onSelectTool != null) {
@@ -758,8 +791,333 @@ fun PigmentCraftDrawer(
                     }
                 }
             }
+
+            HorizontalDivider(color = CharcoalPanelElevated)
+
+            SwatchPadSection(
+                selectedTool = selectedTool,
+                selectedColorArgb = selectedColorArgb,
+                strokeWidth = strokeWidth,
+                strokeOpacity = strokeOpacity,
+                selectedBlendMode = selectedBlendMode,
+                surfaceTone = surfaceTone
+            )
         }
     }
+}
+
+@Composable
+private fun SwatchPadSection(
+    selectedTool: DrawingTool,
+    selectedColorArgb: Long,
+    strokeWidth: Float,
+    strokeOpacity: Float,
+    selectedBlendMode: StrokeBlendMode,
+    surfaceTone: StudioSurfaceTone
+) {
+    val swatchCamera = remember { CameraState(centerX = 0f, centerY = 0f, zoom = 1f) }
+    val swatchStrokes = remember { mutableStateListOf<WallStroke>() }
+    val draftPoints = remember { mutableStateListOf<StrokePoint>() }
+    var draftSeed by remember { mutableLongStateOf(104729L) }
+    var sprayHoldWorldPos by remember { mutableStateOf<StrokePoint?>(null) }
+    var padSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val latestTool by rememberUpdatedState(selectedTool)
+    val latestColorArgb by rememberUpdatedState(selectedColorArgb)
+    val latestWidth by rememberUpdatedState(strokeWidth)
+    val latestOpacity by rememberUpdatedState(strokeOpacity)
+    val latestBlendMode by rememberUpdatedState(selectedBlendMode)
+    val latestPadSize by rememberUpdatedState(padSize)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            sprayHoldWorldPos = null
+            draftPoints.clear()
+            swatchStrokes.clear()
+        }
+    }
+
+    LaunchedEffect(sprayHoldWorldPos != null && selectedTool.isSprayTool) {
+        if (sprayHoldWorldPos == null || !selectedTool.isSprayTool) return@LaunchedEffect
+        var tick = 0
+        while (sprayHoldWorldPos != null && latestTool.isSprayTool) {
+            delay(55L)
+            val anchor = sprayHoldWorldPos ?: break
+            tick += 1
+            val sign = if (tick % 2 == 0) 1f else -1f
+            val alt = if ((tick / 2) % 2 == 0) 1f else -1f
+            draftPoints.add(StrokePoint(anchor.x + sign * 1.4f, anchor.y + alt * 1.1f, anchor.pressure))
+        }
+    }
+
+    val hasInk = swatchStrokes.isNotEmpty() || draftPoints.isNotEmpty()
+    val needsOffscreenBlend = selectedBlendMode != StrokeBlendMode.NORMAL ||
+        swatchStrokes.any { it.strokeBlendMode != StrokeBlendMode.NORMAL }
+    val borderColor = if (surfaceTone.isDark) Color.White.copy(alpha = 0.24f) else LimestoneBorder
+    val swatchCanvasDesc = stringResource(R.string.swatch_pad_canvas_desc)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.swatch_pad_label),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = LimestonePaperLight.copy(alpha = 0.78f)
+            )
+            Text(
+                text = stringResource(R.string.swatch_pad_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = LimestonePaperLight.copy(alpha = 0.56f)
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(140.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+                .testTag("pigment_swatch_pad")
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        compositingStrategy = if (needsOffscreenBlend) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        }
+                    )
+                    .semantics { contentDescription = swatchCanvasDesc }
+                    .onSizeChanged { padSize = it }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val firstDown = awaitFirstDown(requireUnconsumed = false)
+                            firstDown.consume()
+                            val downPressure = readSwatchStylusPressure(firstDown)
+                            val startPt = offsetToSwatchWorld(firstDown.position, latestPadSize, downPressure)
+                            draftPoints.clear()
+                            draftPoints.add(startPt)
+                            draftSeed = Random.nextLong(1L, 999_999_999L)
+                            sprayHoldWorldPos = if (latestTool.isSprayTool) startPt else null
+                            val activePointerId = firstDown.id
+
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) {
+                                    sprayHoldWorldPos = null
+                                    val finalized = commitSwatchStroke(
+                                        draft = draftPoints.toList(),
+                                        tool = latestTool,
+                                        colorArgb = latestColorArgb,
+                                        width = latestWidth,
+                                        opacity = latestOpacity,
+                                        blendMode = latestBlendMode,
+                                        seed = draftSeed
+                                    )
+                                    draftPoints.clear()
+                                    if (finalized != null) {
+                                        swatchStrokes.add(finalized)
+                                        if (swatchStrokes.size > 60) {
+                                            swatchStrokes.removeAt(0)
+                                        }
+                                    }
+                                    break
+                                }
+                                event.changes.forEach { if (it.pressed) it.consume() }
+                                val active = pressed.firstOrNull { it.id == activePointerId } ?: pressed.first()
+                                if (active.positionChanged()) {
+                                    val nextPt = offsetToSwatchWorld(
+                                        active.position,
+                                        latestPadSize,
+                                        readSwatchStylusPressure(active)
+                                    )
+                                    val last = draftPoints.lastOrNull()
+                                    if (last == null ||
+                                        (nextPt.x - last.x) * (nextPt.x - last.x) +
+                                        (nextPt.y - last.y) * (nextPt.y - last.y) >= 1.5f
+                                    ) {
+                                        draftPoints.add(nextPt)
+                                        if (latestTool.isSprayTool) {
+                                            sprayHoldWorldPos = nextPt
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+            ) {
+                clipRect {
+                    with(TactileStrokeRenderer) {
+                        drawInfiniteWallSurface(
+                            camera = swatchCamera,
+                            richSurfaceGrain = true,
+                            gridStyle = WallGridStyle.NONE,
+                            surfaceTone = surfaceTone,
+                            showOriginCrosshair = false
+                        )
+                        for (stroke in swatchStrokes) {
+                            drawWallStroke(
+                                stroke = stroke,
+                                camera = swatchCamera,
+                                richSurfaceGrain = true
+                            )
+                        }
+                        if (draftPoints.isNotEmpty()) {
+                            drawDraftStroke(
+                                worldPoints = draftPoints,
+                                tool = selectedTool,
+                                colorArgb = selectedColorArgb,
+                                worldWidth = strokeWidth,
+                                opacity = strokeOpacity,
+                                seed = draftSeed,
+                                camera = swatchCamera,
+                                blendMode = selectedBlendMode,
+                                richSurfaceGrain = true
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!hasInk) {
+                Text(
+                    text = stringResource(R.string.swatch_pad_empty),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (surfaceTone.isDark) {
+                        LimestonePaperLight.copy(alpha = 0.56f)
+                    } else {
+                        EspressoInk.copy(alpha = 0.45f)
+                    },
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+
+            if (hasInk) {
+                Surface(
+                    color = CharcoalPanel.copy(alpha = 0.86f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(50))
+                        .clickable {
+                            sprayHoldWorldPos = null
+                            draftPoints.clear()
+                            swatchStrokes.clear()
+                        }
+                        .testTag("swatch_pad_clear_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = PubWallIcons.DeleteOutline,
+                            contentDescription = stringResource(R.string.swatch_pad_clear),
+                            tint = LimestonePaperLight.copy(alpha = 0.9f),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.swatch_pad_clear),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = LimestonePaperLight.copy(alpha = 0.92f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun readSwatchStylusPressure(change: PointerInputChange): Float {
+    if (change.type != PointerType.Stylus) return -1f
+    val p = change.pressure
+    return if (p.isFinite() && p > 0f) p.coerceIn(0.05f, 1f) else -1f
+}
+
+private fun offsetToSwatchWorld(offset: Offset, size: IntSize, pressure: Float): StrokePoint {
+    val halfW = size.width * 0.5f
+    val halfH = size.height * 0.5f
+    return StrokePoint(
+        x = offset.x - halfW,
+        y = offset.y - halfH,
+        pressure = pressure
+    )
+}
+
+private fun commitSwatchStroke(
+    draft: List<StrokePoint>,
+    tool: DrawingTool,
+    colorArgb: Long,
+    width: Float,
+    opacity: Float,
+    blendMode: StrokeBlendMode,
+    seed: Long
+): WallStroke? {
+    if (draft.isEmpty()) return null
+    val rawPoints = if (draft.size == 1) {
+        val first = draft.first()
+        listOf(first, StrokePoint(first.x + 0.8f, first.y + 0.5f, first.pressure))
+    } else {
+        draft
+    }
+    val prepared = StrokeSimplifier.prepareForPersistence(rawPoints)
+    if (prepared.size < 2) return null
+
+    var minX = Double.POSITIVE_INFINITY
+    var minY = Double.POSITIVE_INFINITY
+    var maxX = Double.NEGATIVE_INFINITY
+    var maxY = Double.NEGATIVE_INFINITY
+    val xs = ArrayList<Double>(prepared.size)
+    val ys = ArrayList<Double>(prepared.size)
+    val hasPressure = prepared.any { it.pressure >= 0f }
+    val ps = if (hasPressure) ArrayList<Double>(prepared.size) else emptyList()
+    for (p in prepared) {
+        val px = p.x.toDouble()
+        val py = p.y.toDouble()
+        xs.add(px)
+        ys.add(py)
+        if (ps is ArrayList<Double>) {
+            ps.add(if (p.pressure >= 0f) p.pressure.toDouble().coerceIn(0.05, 1.0) else 0.5)
+        }
+        if (px < minX) minX = px
+        if (py < minY) minY = py
+        if (px > maxX) maxX = px
+        if (py > maxY) maxY = py
+    }
+
+    return WallStroke(
+        id = "swatch_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}",
+        userId = "swatch_local",
+        authorName = "Swatch",
+        visibility = "local",
+        toolId = tool.id,
+        colorArgb = colorArgb,
+        strokeWidth = width.toDouble(),
+        opacity = opacity.toDouble(),
+        blendMode = blendMode.id,
+        seed = seed,
+        chunkId = "c_0_0",
+        pointsX = xs,
+        pointsY = ys,
+        pointsP = ps,
+        minX = minX,
+        minY = minY,
+        maxX = maxX,
+        maxY = maxY
+    )
 }
 
 @Composable

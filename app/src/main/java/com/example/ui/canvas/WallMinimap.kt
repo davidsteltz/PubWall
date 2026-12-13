@@ -80,8 +80,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AtelierPalette
+import com.example.data.MAX_FRONTIER_SECTORS
 import com.example.data.SpatialStrokeIndex
 import com.example.data.WALL_SECTOR_SIZE
+import com.example.data.WallSectorMath
 import com.example.data.WallStroke
 import com.example.ui.theme.CharcoalPanel
 import com.example.ui.theme.CharcoalPanelElevated
@@ -690,6 +692,14 @@ fun WallMinimap(
                 }
 
                 // Interactive Zoomable & Pannable Miniature Canvas
+                val frontierOverlay = remember(
+                    strokes,
+                    strokes.size,
+                    strokes.firstOrNull()?.id,
+                    strokes.lastOrNull()?.id
+                ) {
+                    WallSectorMath.computeFrontierOverlay(strokes, MAX_FRONTIER_SECTORS)
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -866,15 +876,32 @@ fun WallMinimap(
                         }
                         .testTag("wall_minimap_canvas")
                     ) {
-                        // Limestone parchment minimap backdrop
-                        drawRect(color = LimestoneCanvas)
+                        // Subtle uncharted limestone backdrop + buildable 3-sector frontier island
+                        drawRect(color = Color(0xFFEAE2D4))
 
                         val b = activeBounds
                         val vis = b.visibleWorldBounds(size.width, size.height)
 
+                        val sectorSizeMiniW = b.worldLengthToMini(WALL_SECTOR_SIZE, size.width, size.height)
+                        for ((gx, gy) in frontierOverlay.cells) {
+                            val wx0 = gx * WALL_SECTOR_SIZE
+                            val wy0 = gy * WALL_SECTOR_SIZE
+                            if (wx0 + WALL_SECTOR_SIZE < vis.minX || wx0 > vis.maxX ||
+                                wy0 + WALL_SECTOR_SIZE < vis.minY || wy0 > vis.maxY
+                            ) {
+                                continue
+                            }
+                            val topLeft = b.worldToMini(wx0, wy0, size.width, size.height)
+                            drawRect(
+                                color = LimestoneCanvas,
+                                topLeft = topLeft,
+                                size = Size(sectorSizeMiniW + 0.6f, sectorSizeMiniW + 0.6f)
+                            )
+                        }
+
                         // Adaptive dashed sector boundaries (every 1200 world units, strided when zoomed out)
                         val gridColor = LimestoneGridMajor.copy(alpha = 0.8f)
-                        val sectorPx = b.worldLengthToMini(WALL_SECTOR_SIZE, size.width, size.height)
+                        val sectorPx = sectorSizeMiniW
                         val stride = max(1, ceil(22f / sectorPx.coerceAtLeast(0.001f)).toInt())
                         val gridStep = WALL_SECTOR_SIZE * stride
 
@@ -1028,6 +1055,27 @@ fun WallMinimap(
                                     )
                                 }
                             }
+                        }
+
+                        // Dashed outer boundary of the 3-sector buildable frontier
+                        val frontierBorderColor = TerracottaPrimary.copy(alpha = 0.44f)
+                        for (edge in frontierOverlay.edges) {
+                            val ex0 = edge[0]
+                            val ey0 = edge[1]
+                            val ex1 = edge[2]
+                            val ey1 = edge[3]
+                            if (maxOf(ex0, ex1) < vis.minX || minOf(ex0, ex1) > vis.maxX ||
+                                maxOf(ey0, ey1) < vis.minY || minOf(ey0, ey1) > vis.maxY
+                            ) {
+                                continue
+                            }
+                            drawLine(
+                                color = frontierBorderColor,
+                                start = b.worldToMini(ex0, ey0, size.width, size.height),
+                                end = b.worldToMini(ex1, ey1, size.width, size.height),
+                                strokeWidth = 1.2f,
+                                pathEffect = minimapDashEffect
+                            )
                         }
 
                         // Live "Fresh Ink" golden pulse ripples for recent strokes from other artists

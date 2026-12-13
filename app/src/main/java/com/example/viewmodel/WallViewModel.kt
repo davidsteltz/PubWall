@@ -13,6 +13,7 @@ import com.example.data.ArtistWallEntry
 import com.example.data.AtelierPalette
 import com.example.data.DrawingTool
 import com.example.data.MAX_EXTRA_HOURLY_QUOTA
+import com.example.data.MAX_FRONTIER_SECTORS
 import com.example.data.MAX_STUDIO_LEASE_SLOTS
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.PendingTrialStroke
@@ -135,7 +136,9 @@ data class WallUiState(
     val adminAllStudios: List<PrivateStudio> = emptyList(),
     val studioBookmarks: List<SavedCorner> = emptyList(),
     val isStudioActionBusy: Boolean = false,
-    val statusNotice: String? = null
+    val statusNotice: String? = null,
+    val statusNoticeActionLabel: String? = null,
+    val statusNoticeTarget: Pair<Float, Float>? = null
 ) {
     val activePrivateStudio: PrivateStudio?
         get() = (activeSpace as? ActiveWallSpace.PrivateStudioSpace)?.let { space ->
@@ -1586,6 +1589,16 @@ class WallViewModel(
                 showNotice("You're visiting \"${activeStudio.name}\" in read-only mode.")
                 return
             }
+            val frontier = WallSectorMath.checkStrokeFrontier(worldPoint.x, worldPoint.y, currentSpaceStrokes())
+            if (!frontier.allowed) {
+                showNotice(
+                    message = "Uncharted stone — draw within $MAX_FRONTIER_SECTORS sectors of existing art",
+                    actionLabel = "Nearest Art",
+                    actionTarget = frontier.nearestCenterX to frontier.nearestCenterY,
+                    durationMs = 5600L
+                )
+                return
+            }
             hasUserMovedCamera = true
             draftPointsState.clear()
             draftPointsState.add(worldPoint)
@@ -1606,12 +1619,28 @@ class WallViewModel(
             )
             return
         }
+        val frontier = WallSectorMath.checkStrokeFrontier(worldPoint.x, worldPoint.y, currentSpaceStrokes())
+        if (!frontier.allowed) {
+            showNotice(
+                message = "Uncharted stone — draw within $MAX_FRONTIER_SECTORS sectors of existing art",
+                actionLabel = "Nearest Art",
+                actionTarget = frontier.nearestCenterX to frontier.nearestCenterY,
+                durationMs = 5600L
+            )
+            return
+        }
         hasUserMovedCamera = true
         draftPointsState.clear()
         draftPointsState.add(worldPoint)
         _uiState.update {
             it.copy(activeDraftSeed = Random.nextLong(1L, 999_999_999L))
         }
+    }
+
+    private fun currentSpaceStrokes(): List<WallStroke> {
+        val ready = (wallFeedState.value as? WallFeedState.Ready)?.strokes
+        if (ready != null) return ready
+        return if (_uiState.value.isInPrivateStudio) studioStrokesFlow.value else manualWallStrokes.value
     }
 
     fun extendStroke(worldPoint: StrokePoint) {
@@ -2041,6 +2070,29 @@ class WallViewModel(
     fun resetZoomTo100() {
         val cam = _cameraState.value
         jumpToWorldPoint(cam.centerX, cam.centerY, 1f, animate = true)
+    }
+
+    fun warpToCoordinates(worldX: Float, worldY: Float) {
+        val curZoom = _cameraState.value.zoom
+        val targetZoom = if (curZoom < 0.75f) 1f else curZoom
+        jumpToWorldPoint(worldX, worldY, targetZoom = targetZoom, animate = true)
+        val clampedX = worldX.coerceIn(-WORLD_LIMIT, WORLD_LIMIT).toInt()
+        val clampedY = worldY.coerceIn(-WORLD_LIMIT, WORLD_LIMIT).toInt()
+        val wasClamped = kotlin.math.abs(worldX) > WORLD_LIMIT || kotlin.math.abs(worldY) > WORLD_LIMIT
+        showNotice(
+            if (wasClamped) {
+                "Warped to X $clampedX, Y $clampedY (clamped to wall bounds)."
+            } else {
+                "Warped to X $clampedX, Y $clampedY."
+            }
+        )
+    }
+
+    fun jumpToFrontierNearestArt() {
+        val target = _uiState.value.statusNoticeTarget ?: (0f to 0f)
+        val targetZoom = if (_cameraState.value.zoom < 0.75f) 1f else _cameraState.value.zoom
+        dismissNotice()
+        jumpToWorldPoint(target.first, target.second, targetZoom = targetZoom, animate = true)
     }
 
     fun panCameraToWorldPoint(worldX: Float, worldY: Float) {
@@ -2523,16 +2575,41 @@ class WallViewModel(
     }
 
     fun dismissNotice() {
-        _uiState.update { it.copy(statusNotice = null) }
+        _uiState.update {
+            it.copy(
+                statusNotice = null,
+                statusNoticeActionLabel = null,
+                statusNoticeTarget = null
+            )
+        }
     }
 
-    private fun showNotice(message: String) {
-        _uiState.update { it.copy(statusNotice = message) }
+    private fun showNotice(
+        message: String,
+        actionLabel: String? = null,
+        actionTarget: Pair<Float, Float>? = null,
+        durationMs: Long = 3800L
+    ) {
+        _uiState.update {
+            it.copy(
+                statusNotice = message,
+                statusNoticeActionLabel = actionLabel,
+                statusNoticeTarget = actionTarget
+            )
+        }
         noticeClearJob?.cancel()
         noticeClearJob = viewModelScope.launch {
-            delay(3800L)
+            delay(durationMs)
             _uiState.update { current ->
-                if (current.statusNotice == message) current.copy(statusNotice = null) else current
+                if (current.statusNotice == message) {
+                    current.copy(
+                        statusNotice = null,
+                        statusNoticeActionLabel = null,
+                        statusNoticeTarget = null
+                    )
+                } else {
+                    current
+                }
             }
         }
     }

@@ -378,6 +378,26 @@
     <string name="unlock_explore_palette_action">Open Palette</string>
     <string name="unlock_dismiss_action">Dismiss</string>
     <string name="unlock_master_pigments_swatch_desc">%1$s pigment unlocked</string>
+
+    <!-- Frontier Guard & Boundary Pill -->
+    <string name="frontier_blocked_notice">Uncharted stone — draw within %1$d sectors of existing art</string>
+    <string name="frontier_nearest_art_action">Nearest Art</string>
+    <string name="frontier_pill_label">Uncharted stone</string>
+    <string name="frontier_pill_cta">Nearest Art →</string>
+
+    <!-- Wall Atlas Coordinate Warp -->
+    <string name="atlas_warp_toggle">Warp</string>
+    <string name="atlas_warp_submit">Warp</string>
+    <string name="atlas_warp_hint">Enter coordinates, or paste \"X, Y\" or a spot link.</string>
+    <string name="atlas_warp_error">Enter valid numeric X and Y coordinates.</string>
+    <string name="atlas_coords_tap_hint">Tap coordinates to warp</string>
+
+    <!-- Local Swatch Pad inside Pigment Craft Drawer -->
+    <string name="swatch_pad_label">SWATCH PAD</string>
+    <string name="swatch_pad_hint">Test locally · No strokes spent</string>
+    <string name="swatch_pad_empty">Sketch here to test brush, opacity &amp; blend</string>
+    <string name="swatch_pad_clear">Clear</string>
+    <string name="swatch_pad_canvas_desc">Local brush swatch pad</string>
 </resources>
 
 

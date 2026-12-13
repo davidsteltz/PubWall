@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,10 +27,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import com.example.ui.theme.PubWallIcons
 import androidx.compose.material3.Button
@@ -38,11 +43,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -56,6 +63,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -67,13 +77,15 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.IconButton
+import kotlin.math.roundToInt
+import android.net.Uri
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.DrawingTool
@@ -984,6 +996,7 @@ fun WallAtlasSheet(
     onJumpOrigin: () -> Unit,
     onCenterArtwork: () -> Unit,
     onRandomArtwork: () -> Unit,
+    onWarpToPoint: ((Float, Float) -> Unit)? = null,
     onJumpSector: (Int, Int) -> Unit,
     onJumpRecentMark: ((RecentMarkSpot) -> Unit)? = null,
     onPinRecentMark: ((RecentMarkSpot) -> Unit)? = null,
@@ -1003,6 +1016,64 @@ fun WallAtlasSheet(
     var pinLabelDraft by remember(currentSector) {
         mutableStateOf("Sector (${currentSector.first}, ${currentSector.second})")
     }
+    var showWarpComposer by remember { mutableStateOf(false) }
+    var warpXDraft by remember { mutableStateOf("") }
+    var warpYDraft by remember { mutableStateOf("") }
+    var warpError by remember { mutableStateOf<String?>(null) }
+    val warpXFocusRequester = remember { FocusRequester() }
+    val warpYFocusRequester = remember { FocusRequester() }
+    val warpErrorInvalid = stringResource(R.string.atlas_warp_error)
+
+    LaunchedEffect(showWarpComposer) {
+        if (showWarpComposer) {
+            delay(60L)
+            runCatching { warpXFocusRequester.requestFocus() }
+        }
+    }
+
+    val toggleWarpComposer = {
+        showWarpComposer = !showWarpComposer
+        warpError = null
+        if (showWarpComposer && warpXDraft.isBlank() && warpYDraft.isBlank()) {
+            warpXDraft = cameraX.roundToInt().toString()
+            warpYDraft = cameraY.roundToInt().toString()
+        }
+    }
+
+    val applyWarpPairIfPresent: (String) -> Boolean = { raw ->
+        val pair = parseWarpInputPair(raw)
+        if (pair != null) {
+            warpXDraft = pair.first.toString()
+            warpYDraft = pair.second.toString()
+            warpError = null
+            true
+        } else {
+            false
+        }
+    }
+
+    val submitWarp = {
+        val pairFromX = parseWarpInputPair(warpXDraft)
+        val pairFromY = parseWarpInputPair(warpYDraft)
+        if (pairFromX != null) {
+            warpXDraft = pairFromX.first.toString()
+            warpYDraft = pairFromX.second.toString()
+        } else if (pairFromY != null) {
+            warpXDraft = pairFromY.first.toString()
+            warpYDraft = pairFromY.second.toString()
+        }
+        val parsedX = parseWarpCoordinateInt(warpXDraft)
+        val parsedY = parseWarpCoordinateInt(warpYDraft)
+        if (parsedX == null || parsedY == null) {
+            warpError = warpErrorInvalid
+        } else {
+            warpError = null
+            showWarpComposer = false
+            onWarpToPoint?.invoke(parsedX.toFloat(), parsedY.toFloat())
+            onDismiss()
+        }
+    }
+
     val canShowRecentTab = onJumpRecentMark != null || recentMarks.isNotEmpty()
     val canShowPinnedTab = onPinCurrentCorner != null || savedCorners.isNotEmpty()
     var activeTab by remember {
@@ -1076,11 +1147,40 @@ fun WallAtlasSheet(
                                     ),
                                     color = OchreContainer
                                 )
-                                Text(
-                                    text = "X ${cameraX.toInt()}  •  Y ${cameraY.toInt()}  •  $zoomPercent%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LimestonePaperLight.copy(alpha = 0.78f)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .then(
+                                            if (onWarpToPoint != null) {
+                                                Modifier.clickable(
+                                                    onClickLabel = stringResource(R.string.atlas_coords_tap_hint),
+                                                    onClick = toggleWarpComposer
+                                                )
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .padding(vertical = 2.dp)
+                                        .testTag("atlas_coords_warp_toggle")
+                                ) {
+                                    Text(
+                                        text = "X ${cameraX.toInt()}  •  Y ${cameraY.toInt()}  •  $zoomPercent%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LimestonePaperLight.copy(alpha = 0.84f)
+                                    )
+                                    if (onWarpToPoint != null) {
+                                        Icon(
+                                            imageVector = Icons.Filled.KeyboardArrowDown,
+                                            contentDescription = stringResource(R.string.atlas_coords_tap_hint),
+                                            tint = OchreContainer.copy(alpha = 0.9f),
+                                            modifier = Modifier
+                                                .size(15.dp)
+                                                .rotate(if (showWarpComposer) 180f else 0f)
+                                        )
+                                    }
+                                }
                             }
                             Surface(
                                 color = Color.White.copy(alpha = 0.11f),
@@ -1154,6 +1254,147 @@ fun WallAtlasSheet(
                                 },
                                 modifier = Modifier.weight(1f)
                             )
+                            if (onWarpToPoint != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(22.dp)
+                                        .background(Color.White.copy(alpha = 0.12f))
+                                )
+                                AtlasHeroJumpButton(
+                                    icon = PubWallIcons.Explore,
+                                    label = stringResource(R.string.atlas_warp_toggle),
+                                    testTag = "atlas_warp_toggle",
+                                    onClick = toggleWarpComposer,
+                                    modifier = Modifier
+                                        .weight(0.92f)
+                                        .then(
+                                            if (showWarpComposer) {
+                                                Modifier.background(Color.White.copy(alpha = 0.1f))
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                )
+                            }
+                        }
+
+                        if (onWarpToPoint != null) {
+                            AnimatedVisibility(visible = showWarpComposer) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color.Black.copy(alpha = 0.18f))
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = warpXDraft,
+                                            onValueChange = { raw ->
+                                                if (!applyWarpPairIfPresent(raw)) {
+                                                    warpXDraft = raw
+                                                    warpError = null
+                                                }
+                                            },
+                                            prefix = {
+                                                Text(
+                                                    text = "X",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = OchreContainer
+                                                )
+                                            },
+                                            singleLine = true,
+                                            isError = warpError != null,
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Text,
+                                                imeAction = ImeAction.Next
+                                            ),
+                                            keyboardActions = KeyboardActions(
+                                                onNext = { runCatching { warpYFocusRequester.requestFocus() } }
+                                            ),
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedTextColor = LimestonePaperLight,
+                                                unfocusedTextColor = LimestonePaperLight,
+                                                cursorColor = OchreGold,
+                                                focusedBorderColor = OchreGold,
+                                                unfocusedBorderColor = Color.White.copy(alpha = 0.24f),
+                                                errorBorderColor = TerracottaPrimary
+                                            ),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .focusRequester(warpXFocusRequester)
+                                                .testTag("atlas_warp_x_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = warpYDraft,
+                                            onValueChange = { raw ->
+                                                if (!applyWarpPairIfPresent(raw)) {
+                                                    warpYDraft = raw
+                                                    warpError = null
+                                                }
+                                            },
+                                            prefix = {
+                                                Text(
+                                                    text = "Y",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = OchreContainer
+                                                )
+                                            },
+                                            singleLine = true,
+                                            isError = warpError != null,
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Text,
+                                                imeAction = ImeAction.Go
+                                            ),
+                                            keyboardActions = KeyboardActions(
+                                                onGo = { submitWarp() }
+                                            ),
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedTextColor = LimestonePaperLight,
+                                                unfocusedTextColor = LimestonePaperLight,
+                                                cursorColor = OchreGold,
+                                                focusedBorderColor = OchreGold,
+                                                unfocusedBorderColor = Color.White.copy(alpha = 0.24f),
+                                                errorBorderColor = TerracottaPrimary
+                                            ),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .focusRequester(warpYFocusRequester)
+                                                .testTag("atlas_warp_y_input")
+                                        )
+                                        Button(
+                                            onClick = submitWarp,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = TerracottaPrimary,
+                                                contentColor = Color.White
+                                            ),
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("atlas_warp_submit_button")
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.atlas_warp_submit),
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = warpError ?: stringResource(R.string.atlas_warp_hint),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (warpError != null) Color(0xFFF3A294) else LimestonePaperLight.copy(alpha = 0.68f)
+                                    )
+                                }
+                            }
                         }
 
                         if (showReturnToLastSketch && latestMark != null && onJumpRecentMark != null) {
@@ -1949,4 +2190,58 @@ private fun AtlasToolListRow(
         }
     }
 }
+
+private const val ATLAS_WARP_WORLD_LIMIT = 950_000
+
+private fun clampWarpCoord(value: Double): Int =
+    value.roundToInt().coerceIn(-ATLAS_WARP_WORLD_LIMIT, ATLAS_WARP_WORLD_LIMIT)
+
+private fun parseWarpCoordinateInt(raw: String): Int? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val cleaned = trimmed
+        .removePrefix("x:")
+        .removePrefix("X:")
+        .removePrefix("y:")
+        .removePrefix("Y:")
+        .trim()
+    val parsed = cleaned.toDoubleOrNull() ?: return null
+    if (!parsed.isFinite()) return null
+    return clampWarpCoord(parsed)
+}
+
+private val WARP_PAIR_REGEX = Regex(
+    "^\\s*(?:x\\s*[:=]?\\s*)?([-+]?\\d+(?:\\.\\d+)?)\\s*[,;•\\s]+\\s*(?:y\\s*[:=]?\\s*)?([-+]?\\d+(?:\\.\\d+)?)\\s*$",
+    RegexOption.IGNORE_CASE
+)
+
+private fun parseWarpInputPair(raw: String): Pair<Int, Int>? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+
+    if (trimmed.contains("x=", ignoreCase = true) && trimmed.contains("y=", ignoreCase = true)) {
+        val uriCandidate = if ("://" in trimmed) {
+            trimmed
+        } else if (trimmed.startsWith("?")) {
+            "https://pubwall.art/$trimmed"
+        } else if (trimmed.contains("?")) {
+            "https://$trimmed"
+        } else {
+            "https://pubwall.art/?$trimmed"
+        }
+        val uri = runCatching { Uri.parse(uriCandidate) }.getOrNull()
+        val xParam = uri?.getQueryParameter("x")?.toDoubleOrNull()
+        val yParam = uri?.getQueryParameter("y")?.toDoubleOrNull()
+        if (xParam != null && xParam.isFinite() && yParam != null && yParam.isFinite()) {
+            return clampWarpCoord(xParam) to clampWarpCoord(yParam)
+        }
+    }
+
+    val match = WARP_PAIR_REGEX.matchEntire(trimmed) ?: return null
+    val xVal = match.groupValues[1].toDoubleOrNull() ?: return null
+    val yVal = match.groupValues[2].toDoubleOrNull() ?: return null
+    if (!xVal.isFinite() || !yVal.isFinite()) return null
+    return clampWarpCoord(xVal) to clampWarpCoord(yVal)
+}
+
 
