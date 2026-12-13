@@ -12,6 +12,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -204,11 +205,7 @@ private class WallSectorTileCache(
 
     fun quantizedTilePx(zoom: Float): Int {
         val target = WALL_SECTOR_SIZE * zoom
-        return when {
-            target <= 384f -> 384
-            target <= 560f -> 512
-            else -> 768
-        }
+        return if (target <= 384f) 384 else 512
     }
 
     fun drawSector(
@@ -238,11 +235,13 @@ private class WallSectorTileCache(
         val key = SectorTileKey(cx = cx, cy = cy, tilePx = tilePx, richDetail = richDetail)
         var entry = cache[key]
         if (entry == null || entry.signature != sig) {
-            // Frame-time budget: always bake at least 1 unseen tile per frame, then cap at 6ms
-            // so flinging into a crowded unseen mural stays smooth without dropping frames.
-            val overBudget = bakedThisFrame[0] >= 1 && (System.nanoTime() - frameStartNs) > 6_000_000L
+            val sectorStrokes = spatialIndex.querySector(cx, cy)
+            // Never stall a single UI draw frame (>1000ms SurfaceSyncGroup deadline) by baking
+            // dense sectors or multiple uncached tiles synchronously inside Canvas.onDraw.
+            val overBudget = bakedThisFrame[0] >= 1 ||
+                (System.nanoTime() - frameStartNs) > 6_000_000L ||
+                sectorStrokes.size > 160
             if (overBudget) {
-                val sectorStrokes = spatialIndex.querySector(cx, cy)
                 if (sectorStrokes.isNotEmpty()) {
                     scope.clipRect(left = sx0, top = sy0, right = sx1, bottom = sy1) {
                         for (stroke in sectorStrokes) {
@@ -539,11 +538,13 @@ fun InfiniteWallCanvas(
             strokes.any { it.strokeBlendMode != StrokeBlendMode.NORMAL }
     }
 
-    // Idle 1-sector perimeter ring pre-warming after camera settles (1 tile per frame slice)
+    var tileWarmRevision by remember { mutableIntStateOf(0) }
+
+    // Paced pre-warming of uncached visible sectors first, then 1-sector perimeter ring after camera settles
     LaunchedEffect(camera, resolvedSpatialIndex, richSurfaceGrain, canvasSize, hasDraftPoints) {
         if (hasDraftPoints || strokes.size < 48 || camera.zoom !in 0.14f..1.85f) return@LaunchedEffect
         if (canvasSize.width <= 0 || canvasSize.height <= 0) return@LaunchedEffect
-        delay(190L)
+        delay(90L)
         val halfW = canvasSize.width * 0.5f
         val halfH = canvasSize.height * 0.5f
         val minCx = WallSectorMath.sectorCoord(camera.centerX - halfW / camera.zoom)
@@ -554,6 +555,26 @@ fun InfiniteWallCanvas(
         if (visibleCount !in 1..20) return@LaunchedEffect
         val tilePx = sectorTileCache.quantizedTilePx(camera.zoom)
         var baked = 0
+        for (cx in minCx..maxCx) {
+            for (cy in minCy..maxCy) {
+                val didBake = sectorTileCache.prewarmSectorIfNeeded(
+                    cx = cx,
+                    cy = cy,
+                    tilePx = tilePx,
+                    richDetail = richSurfaceGrain,
+                    spatialIndex = resolvedSpatialIndex,
+                    density = density,
+                    layoutDirection = layoutDir
+                )
+                if (didBake) {
+                    tileWarmRevision += 1
+                    baked += 1
+                    if (baked >= 6) return@LaunchedEffect
+                    delay(20L)
+                }
+            }
+        }
+        delay(100L)
         for (cx in (minCx - 1)..(maxCx + 1)) {
             for (cy in (minCy - 1)..(maxCy + 1)) {
                 if (cx in minCx..maxCx && cy in minCy..maxCy) continue
@@ -568,7 +589,7 @@ fun InfiniteWallCanvas(
                 )
                 if (didBake) {
                     baked += 1
-                    if (baked >= 4) return@LaunchedEffect
+                    if (baked >= 6) return@LaunchedEffect
                     delay(20L)
                 }
             }
@@ -1082,6 +1103,8 @@ fun InfiniteWallCanvas(
                 visibleSectorCount in 1..20
 
             if (canUseSectorTiles) {
+                @Suppress("UNUSED_VARIABLE")
+                val warmTick = tileWarmRevision
                 val tilePx = sectorTileCache.quantizedTilePx(camera.zoom)
                 val frameStartNs = System.nanoTime()
                 val bakedThisFrame = intArrayOf(0)

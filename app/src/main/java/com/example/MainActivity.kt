@@ -15,8 +15,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalContext
 import androidx.credentials.CredentialManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import com.example.ai.configureAppCheck
 import com.example.auth.attemptAutoSignIn
 import com.example.data.LocalDeviceWallStore
@@ -119,11 +123,7 @@ fun EtchWallApp(
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
-            val nextUser = auth.currentUser
-            if (nextUser != null) {
-                pendingLocalStrokesToSync = localStore.getUnpublishedStrokes()
-            }
-            currentUser = nextUser
+            currentUser = auth.currentUser
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose {
@@ -131,22 +131,32 @@ fun EtchWallApp(
         }
     }
 
-    // Silently restore an existing authorized Google session if available,
-    // without ever blocking users who prefer on-device mode.
+    LaunchedEffect(currentUser?.uid) {
+        val signedInUser = currentUser
+        if (signedInUser != null) {
+            pendingLocalStrokesToSync = withContext(Dispatchers.IO) {
+                localStore.getUnpublishedStrokes()
+            }
+        } else {
+            pendingLocalStrokesToSync = emptyList()
+        }
+    }
+
+    // Silently restore an existing authorized Google session after Frame 1 completes its
+    // initial SurfaceSyncGroup so CredentialManager IPC never stalls initial window sync.
     LaunchedEffect(Unit) {
+        withFrameNanos { }
+        delay(600L)
         if (Firebase.auth.currentUser == null) {
             attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,
                 onAuthSuccess = {
-                    pendingLocalStrokesToSync = localStore.getUnpublishedStrokes()
                     currentUser = Firebase.auth.currentUser
                 },
                 onUnauthenticated = { /* Stay seamlessly in on-device cookie mode */ },
                 scope = scope
             )
-        } else {
-            pendingLocalStrokesToSync = localStore.getUnpublishedStrokes()
         }
     }
 
@@ -154,6 +164,7 @@ fun EtchWallApp(
     if (user == null) {
         GuestWallScreen(
             localStore = localStore,
+            sharedCredentialManager = credentialManager,
             initialMode = GuestWallMode.TRY_NOW,
             performanceSettings = performanceSettings,
             onUpdatePerformanceSettings = updatePerformanceSettings,
@@ -161,7 +172,6 @@ fun EtchWallApp(
             onConsumeDeepLinkSpot = onConsumeDeepLinkSpot,
             onSignedInFromGuest = { inGazer ->
                 startSignedInGazerMode = inGazer
-                pendingLocalStrokesToSync = localStore.getUnpublishedStrokes()
                 currentUser = Firebase.auth.currentUser
             }
         )
@@ -170,6 +180,7 @@ fun EtchWallApp(
             WallScreen(
                 currentUserId = user.uid,
                 initialDisplayName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(user.displayName),
+                sharedCredentialManager = credentialManager,
                 initialWallGazerMode = startSignedInGazerMode,
                 performanceSettings = performanceSettings,
                 onUpdatePerformanceSettings = updatePerformanceSettings,

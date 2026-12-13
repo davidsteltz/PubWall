@@ -61,6 +61,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -178,17 +179,20 @@ import com.example.viewmodel.WallViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Composable
 fun WallScreen(
     currentUserId: String,
     initialDisplayName: String,
+    sharedCredentialManager: CredentialManager? = null,
     initialWallGazerMode: Boolean = false,
     performanceSettings: PerformanceSettings = PerformanceSettings.Full,
     onUpdatePerformanceSettings: (PerformanceSettings) -> Unit = {},
@@ -202,7 +206,7 @@ fun WallScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = sharedCredentialManager ?: remember(context) { CredentialManager.create(context) }
 
     val viewModel: WallViewModel = viewModel(
         key = currentUserId,
@@ -335,7 +339,13 @@ fun WallScreen(
     var stylusDetected by remember { mutableStateOf(false) }
     val recentMarksSpaceKey = uiState.activePrivateStudio?.id?.let { "studio:$it" } ?: "public"
     var recentMarks by remember(tipStore, recentMarksSpaceKey) {
-        mutableStateOf(tipStore.loadRecentMarks(recentMarksSpaceKey))
+        mutableStateOf<List<com.example.data.RecentMarkSpot>>(emptyList())
+    }
+    LaunchedEffect(tipStore, recentMarksSpaceKey) {
+        withFrameNanos { }
+        recentMarks = withContext(Dispatchers.IO) {
+            tipStore.loadRecentMarks(recentMarksSpaceKey)
+        }
     }
     var isStrolling by remember { mutableStateOf(false) }
     val strollVisitedKeys = remember(recentMarksSpaceKey) { mutableSetOf<String>() }

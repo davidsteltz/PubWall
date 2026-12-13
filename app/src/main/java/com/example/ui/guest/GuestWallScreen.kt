@@ -66,6 +66,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -170,6 +171,7 @@ import com.example.ui.theme.TerracottaPrimary
 import com.example.viewmodel.CameraState
 import com.example.viewmodel.InteractionMode
 import com.example.viewmodel.WallViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -181,6 +183,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -201,6 +204,7 @@ enum class GuestWallMode {
 @Composable
 fun GuestWallScreen(
     localStore: LocalDeviceWallStore,
+    sharedCredentialManager: CredentialManager? = null,
     initialMode: GuestWallMode = GuestWallMode.TRY_NOW,
     performanceSettings: PerformanceSettings = PerformanceSettings.Full,
     onUpdatePerformanceSettings: (PerformanceSettings) -> Unit = {},
@@ -210,7 +214,7 @@ fun GuestWallScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = sharedCredentialManager ?: remember(context) { CredentialManager.create(context) }
     val haptic = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val soundEngine = remember { StudioSoundEngine() }
@@ -257,9 +261,10 @@ fun GuestWallScreen(
         }
     }
 
-    var localState by remember(localStore) { mutableStateOf(localStore.loadState()) }
-    var savedCorners by remember(localStore) { mutableStateOf(localStore.loadLocalBookmarks()) }
-    var recentMarks by remember(localStore) { mutableStateOf(localStore.loadRecentMarks("public")) }
+    var localState by remember(localStore) { mutableStateOf(localStore.loadProfileStateOnly()) }
+    var savedCorners by remember(localStore) { mutableStateOf<List<SavedCorner>>(emptyList()) }
+    var recentMarks by remember(localStore) { mutableStateOf<List<com.example.data.RecentMarkSpot>>(emptyList()) }
+    var hasUserEditedMedium by remember(localStore) { mutableStateOf(false) }
     var stylusDetected by remember { mutableStateOf(false) }
     var isStrolling by remember { mutableStateOf(false) }
     val strollVisitedKeys = remember { mutableSetOf<String>() }
@@ -280,14 +285,38 @@ fun GuestWallScreen(
             DrawingTool.GRAPHITE_PENCIL
         }
     }
-    val initialMediumSettings = remember(initialTool, localStore) {
-        localStore.loadMediumSettings(initialTool)
+    val initialMediumSettings = remember(initialTool) {
+        com.example.data.MediumBrushSettings.defaultFor(initialTool)
     }
     var selectedTool by remember { mutableStateOf(initialTool) }
     var selectedColorArgb by remember { mutableLongStateOf(localState.profile.selectedColor) }
     var strokeWidth by remember { mutableFloatStateOf(initialMediumSettings.width) }
     var strokeOpacity by remember { mutableFloatStateOf(initialMediumSettings.opacity) }
     var selectedBlendMode by remember { mutableStateOf(initialMediumSettings.blendMode) }
+
+    LaunchedEffect(localStore) {
+        withFrameNanos { }
+        val (typedState, typedCorners) = withContext(Dispatchers.IO) {
+            localStore.loadState() to localStore.loadLocalBookmarks()
+        }
+        val (typedMarks, typedMedium) = withContext(Dispatchers.IO) {
+            localStore.loadRecentMarks("public") to localStore.loadMediumSettings(initialTool)
+        }
+        if (localState.strokes.isEmpty() && typedState.strokes.isNotEmpty()) {
+            localState = typedState.copy(profile = localState.profile)
+        }
+        if (savedCorners.isEmpty() && typedCorners.isNotEmpty()) {
+            savedCorners = typedCorners
+        }
+        if (recentMarks.isEmpty() && typedMarks.isNotEmpty()) {
+            recentMarks = typedMarks
+        }
+        if (!hasUserEditedMedium && selectedTool == initialTool) {
+            strokeWidth = typedMedium.width
+            strokeOpacity = typedMedium.opacity
+            selectedBlendMode = typedMedium.blendMode
+        }
+    }
     val redoStack = remember { mutableStateListOf<PendingTrialStroke>() }
     val cameraState = remember {
         MutableStateFlow(
@@ -493,6 +522,8 @@ fun GuestWallScreen(
 
     // Step 1 + 2: Hydrate from on-device cache & zero-read CDN archive index / wall-seed.json before opening Firestore
     LaunchedEffect(strokeCacheStore, publicWallRepository) {
+        withFrameNanos { }
+        delay(80L)
         strokeCacheStore.loadCache()?.let { cached ->
             if (cached.strokes.isNotEmpty()) {
                 wallSeedGeneratedAt = cached.seedGeneratedAt
@@ -727,6 +758,7 @@ fun GuestWallScreen(
         opacity: Float = strokeOpacity,
         blend: StrokeBlendMode = selectedBlendMode
     ) {
+        hasUserEditedMedium = true
         localStore.saveMediumSettings(
             tool,
             com.example.data.MediumBrushSettings(width, opacity, blend)
@@ -738,6 +770,7 @@ fun GuestWallScreen(
             notice = "Unlock ${tool.displayName} with ${tool.unlockRequirementText()}."
             return
         }
+        hasUserEditedMedium = true
         val remembered = localStore.loadMediumSettings(tool)
         selectedTool = tool
         strokeWidth = remembered.width
@@ -754,6 +787,7 @@ fun GuestWallScreen(
     }
 
     fun resetCurrentMediumToDefaults() {
+        hasUserEditedMedium = true
         val defaults = localStore.resetMediumSettings(selectedTool)
         strokeWidth = defaults.width
         strokeOpacity = defaults.opacity

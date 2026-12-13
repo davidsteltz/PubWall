@@ -57,13 +57,17 @@ class LocalDeviceWallStore(context: Context) {
         Context.MODE_PRIVATE
     )
 
-    fun loadState(): LocalDeviceState {
-        val deviceId = ensureDeviceId()
+    @Volatile
+    private var cachedStrokesRaw: String? = null
+    @Volatile
+    private var cachedStrokesParsed: List<PendingTrialStroke> = emptyList()
+
+    private fun readProfile(deviceId: String): UserProfile {
         val artistName = prefs.getString(KEY_ARTIST_NAME, DEFAULT_LOCAL_ARTIST_NAME)
             ?.takeIf { it.isNotBlank() }
             ?: DEFAULT_LOCAL_ARTIST_NAME
 
-        val profile = UserProfile(
+        return UserProfile(
             id = deviceId,
             userId = deviceId,
             artistName = artistName,
@@ -88,8 +92,44 @@ class LocalDeviceWallStore(context: Context) {
             ).coerceIn(0.2, 6.0),
             guidelinesAccepted = prefs.getBoolean(KEY_GUIDELINES_ACCEPTED, false)
         )
+    }
 
-        val strokes = deserializeStrokes(prefs.getString(KEY_STROKES_JSON, null))
+    private fun loadCachedStrokes(): List<PendingTrialStroke> {
+        val raw = prefs.getString(KEY_STROKES_JSON, null)
+        if (raw.isNullOrBlank()) {
+            cachedStrokesRaw = null
+            cachedStrokesParsed = emptyList()
+            return emptyList()
+        }
+        val prevRaw = cachedStrokesRaw
+        if (prevRaw != null && prevRaw == raw) {
+            return cachedStrokesParsed
+        }
+        val parsed = deserializeStrokes(raw)
+        cachedStrokesRaw = raw
+        cachedStrokesParsed = parsed
+        return parsed
+    }
+
+    /**
+     * Fast, zero-JSON state load for initial Frame-1 composition; strokes hydrate asynchronously.
+     */
+    fun loadProfileStateOnly(): LocalDeviceState {
+        val deviceId = ensureDeviceId()
+        val profile = readProfile(deviceId)
+        val publishedIds = prefs.getStringSet(KEY_PUBLISHED_IDS, emptySet())?.toSet() ?: emptySet()
+        return LocalDeviceState(
+            deviceId = deviceId,
+            profile = profile,
+            strokes = emptyList(),
+            publishedStrokeIds = publishedIds
+        )
+    }
+
+    fun loadState(): LocalDeviceState {
+        val deviceId = ensureDeviceId()
+        val profile = readProfile(deviceId)
+        val strokes = loadCachedStrokes()
         val publishedIds = prefs.getStringSet(KEY_PUBLISHED_IDS, emptySet())?.toSet() ?: emptySet()
 
         return LocalDeviceState(
@@ -241,6 +281,8 @@ class LocalDeviceWallStore(context: Context) {
 
     fun clearAllLocalData(): LocalDeviceState {
         val freshDeviceId = generateDeviceId()
+        cachedStrokesRaw = null
+        cachedStrokesParsed = emptyList()
         prefs.edit()
             .clear()
             .putString(KEY_DEVICE_ID, freshDeviceId)
@@ -396,6 +438,9 @@ class LocalDeviceWallStore(context: Context) {
 
     private fun persistState(state: LocalDeviceState) {
         val p = state.profile
+        val strokesJson = serializeStrokes(state.strokes)
+        cachedStrokesRaw = strokesJson
+        cachedStrokesParsed = state.strokes
         prefs.edit()
             .putString(KEY_DEVICE_ID, state.deviceId)
             .putString(KEY_ARTIST_NAME, p.artistName)
@@ -412,7 +457,7 @@ class LocalDeviceWallStore(context: Context) {
             .putLong(KEY_VIEWPORT_Y, java.lang.Double.doubleToRawLongBits(p.lastViewportY))
             .putLong(KEY_VIEWPORT_ZOOM, java.lang.Double.doubleToRawLongBits(p.lastViewportZoom))
             .putBoolean(KEY_GUIDELINES_ACCEPTED, p.guidelinesAccepted)
-            .putString(KEY_STROKES_JSON, serializeStrokes(state.strokes))
+            .putString(KEY_STROKES_JSON, strokesJson)
             .putStringSet(KEY_PUBLISHED_IDS, state.publishedStrokeIds)
             .apply()
     }

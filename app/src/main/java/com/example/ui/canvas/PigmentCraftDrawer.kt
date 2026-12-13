@@ -672,81 +672,88 @@ fun PigmentCraftDrawer(
                 )
             }
 
-            // Row 5: Blend Mode Selector Chips
-            Row(
+            // Row 5: Blending Label + Blend Mode Selector Chips + Reset
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = stringResource(R.string.pigments_blend_label),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = LimestonePaperLight.copy(alpha = 0.78f)
                 )
                 Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    StrokeBlendMode.entries.forEach { mode ->
-                        val active = selectedBlendMode == mode
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StrokeBlendMode.entries.forEach { mode ->
+                            val active = selectedBlendMode == mode
+                            Surface(
+                                color = if (active) TerracottaPrimary else CharcoalPanelElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (active) OchreGold else Color.White.copy(alpha = 0.14f)
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(role = Role.RadioButton) { onSelectBlendMode(mode) }
+                                    .minimumInteractiveComponentSize()
+                                    .semantics { selected = active }
+                                    .testTag("blend_mode_${mode.id}")
+                            ) {
+                                Text(
+                                    text = mode.displayName,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (active) Color.White else LimestonePaperLight.copy(alpha = 0.9f),
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (onResetMediumDefaults != null) {
                         Surface(
-                            color = if (active) TerracottaPrimary else CharcoalPanelElevated,
+                            color = if (isCurrentMediumCustomized) CharcoalPanelElevated else CharcoalPanelElevated.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(
                                 width = 1.dp,
-                                color = if (active) OchreGold else Color.White.copy(alpha = 0.14f)
+                                color = if (isCurrentMediumCustomized) OchreGold.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.1f)
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable(role = Role.RadioButton) { onSelectBlendMode(mode) }
+                                .clickable(enabled = isCurrentMediumCustomized, onClick = onResetMediumDefaults)
                                 .minimumInteractiveComponentSize()
-                                .semantics { selected = active }
-                                .testTag("blend_mode_${mode.id}")
+                                .testTag("reset_medium_defaults_button")
                         ) {
-                            Text(
-                                text = mode.displayName,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                color = if (active) Color.White else LimestonePaperLight.copy(alpha = 0.9f),
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                            )
-                        }
-                    }
-                }
-                if (onResetMediumDefaults != null) {
-                    Surface(
-                        color = if (isCurrentMediumCustomized) CharcoalPanelElevated else CharcoalPanelElevated.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (isCurrentMediumCustomized) OchreGold.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.1f)
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = isCurrentMediumCustomized, onClick = onResetMediumDefaults)
-                            .minimumInteractiveComponentSize()
-                            .testTag("reset_medium_defaults_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = PubWallIcons.RestartAlt,
-                                contentDescription = stringResource(R.string.medium_reset_defaults_desc),
-                                tint = if (isCurrentMediumCustomized) OchreGold else LimestonePaperLight.copy(alpha = 0.35f),
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.medium_reset_defaults),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isCurrentMediumCustomized) LimestonePaperLight else LimestonePaperLight.copy(alpha = 0.38f)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = PubWallIcons.RestartAlt,
+                                    contentDescription = stringResource(R.string.medium_reset_defaults_desc),
+                                    tint = if (isCurrentMediumCustomized) OchreGold else LimestonePaperLight.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.medium_reset_defaults),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isCurrentMediumCustomized) LimestonePaperLight else LimestonePaperLight.copy(alpha = 0.38f),
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }

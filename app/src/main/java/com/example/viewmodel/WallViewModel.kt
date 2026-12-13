@@ -42,12 +42,14 @@ import com.example.data.WallStrokeMerger
 import com.example.ui.components.isServerQuotaExceededError
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -213,7 +215,8 @@ class WallViewModel(
 ) : ViewModel() {
 
     private val mediumSettingsCache: MutableMap<String, com.example.data.MediumBrushSettings> =
-        (localStore?.loadAllMediumSettings() ?: emptyMap()).toMutableMap()
+        mutableMapOf()
+    private val locallyModifiedTools = mutableSetOf<String>()
 
     private fun settingsForTool(tool: DrawingTool): com.example.data.MediumBrushSettings {
         return mediumSettingsCache[tool.id]?.clampedFor(tool)
@@ -221,6 +224,7 @@ class WallViewModel(
     }
 
     private fun persistToolSettings(tool: DrawingTool, settings: com.example.data.MediumBrushSettings) {
+        locallyModifiedTools.add(tool.id)
         val clamped = settings.clampedFor(tool)
         if (clamped.isDefaultFor(tool)) {
             mediumSettingsCache.remove(tool.id)
@@ -381,6 +385,7 @@ class WallViewModel(
     private val savedStudioCameras = HashMap<String, CameraState>()
 
     init {
+        hydrateMediumSettingsAsync()
         initializeArtistSession(initialDisplayName)
         observeArtistProfile()
         observeStaffRoleAndConsole()
@@ -392,6 +397,30 @@ class WallViewModel(
         observeFrontierSpawnReadiness()
         observeVisibleSectorChunks()
         startQuotaClockTicker()
+    }
+
+    private fun hydrateMediumSettingsAsync() {
+        val store = localStore ?: return
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { store.loadAllMediumSettings() }
+            if (loaded.isEmpty()) return@launch
+            for ((toolId, settings) in loaded) {
+                if (toolId !in locallyModifiedTools) {
+                    mediumSettingsCache[toolId] = settings
+                }
+            }
+            val currentTool = _uiState.value.selectedTool
+            if (currentTool.id !in locallyModifiedTools) {
+                val remembered = settingsForTool(currentTool)
+                _uiState.update {
+                    it.copy(
+                        strokeWidth = remembered.width,
+                        strokeOpacity = remembered.opacity,
+                        selectedBlendMode = remembered.blendMode
+                    )
+                }
+            }
+        }
     }
 
     private fun schedulePersistStrokeCache() {
@@ -440,6 +469,8 @@ class WallViewModel(
 
     private fun startCacheSeedAndDeltaWallSync() {
         viewModelScope.launch {
+            // Yield past the first window frame before hydrating thousands of cached strokes
+            delay(80L)
             // 1. Instant 0-read hydration from on-device cache
             strokeCacheStore?.loadCache()?.let { cached ->
                 if (cached.strokes.isNotEmpty()) {

@@ -230,7 +230,7 @@
     <string name="pigments_master_locked_hint">Unlock all 6 tools</string>
     <string name="pigments_master_unlocked_badge">UNLOCKED</string>
     <string name="pigments_opacity_label">OPACITY %1$d%%</string>
-    <string name="pigments_blend_label">BLEND</string>
+    <string name="pigments_blend_label">BLENDING</string>
     <string name="studio_master_pigments_title">Master Pigments</string>
     <string name="studio_master_pigments_subtitle">8 rare mineral colors unlocked once all 6 drawing mediums are mastered.</string>
     <string name="studio_master_pigments_locked">Master all 6 mediums (85 strokes or 7 active days) to unlock Lapis Lazuli, Vermilion, Malachite, Gold Leaf, and more.</string>
