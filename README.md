@@ -1,9 +1,6 @@
-# Leave your mark on an infinite public wall—sketch, explore, and unlock tools.
+# Draw together.
 
 ![PubWall Feature Graphic](https://raw.githubusercontent.com/davidsteltz/PubWall/93b4b577bd713776eb7af8323c98c092887d8c52/store-assets/feature_graphic_1024x500.png)
-
-PubWall is an infinite limestone canvas built for slow, thoughtful sketching. Etch directly on your device with no sign-in required, or optionally sign in with Google to draw live alongside artists around the world.
-
-- Tactile Mediums: Start with Stone Scratch and 2B Graphite, then build daily streaks to unlock Vine Charcoal, Felt Marker, Sumi Brush, and Atelier Gouache.
-- Mindful Pace: A limited strokes-per-hour rhythm keeps the wall collaborative and unhurried.
-- Infinite Exploration: Pan, zoom, switch to read-only Wall Gazer mode, or toggle the Minimap and Wall Atlas to jump across sectors.
+- **Tactile Mediums:** Start with Stone Scratch and 2B Graphite, unlock Vine Charcoal, Felt Marker, Sumi Brush, Atelier Gouache, and more!
+- **Mindful Pace:** A limited strokes-per-hour rhythm keeps the wall collaborative and unhurried.
+- **Endless Exploration:** Pan, zoom, switch to read-only Wall Gazer mode, or toggle the Minimap and Wall Atlas to jump across sectors.
