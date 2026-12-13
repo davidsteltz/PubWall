@@ -7510,7 +7510,7 @@ function renderPostcardToCanvas(targetCanvas, opts = getPostcardOptions()) {
     const sy = sectorCoord(state.camera.centerY);
     const dateLabel = new Date().toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
     const placardTitle = activeStudio ? activeStudio.name : "PubWall";
-    const placardSub = activeStudio ? "PRIVATE STUDIO  ·  PUBWALL.ART" : "INFINITE SHARED WALL  ·  PUBWALL.ART";
+    const placardSub = activeStudio ? "PRIVATE STUDIO  ·  PUBWALL.ART" : "DRAW TOGETHER.  ·  PUBWALL.ART";
     const coordsLabel = `Sector (${sx}, ${sy})  ·  X ${Math.round(state.camera.centerX)}, Y ${Math.round(state.camera.centerY)}`;
     const artistList = Array.from(visibleArtistNames);
     const artistSummary = !opts.showArtists
@@ -7541,7 +7541,8 @@ function renderPostcardToCanvas(targetCanvas, opts = getPostcardOptions()) {
         const textW = octx.measureText(pillText).width;
         const pillPadX = 22 * unit;
         const pillH = 48 * unit;
-        const pillW = Math.min(cardW - 64 * unit, textW + pillPadX * 2);
+        const maxPillW = opts.showBrand ? (cardW - 64 * unit) : (cardW - 240 * unit);
+        const pillW = Math.min(maxPillW, textW + pillPadX * 2);
         const pillX = 32 * unit;
         const pillY = cardH - 32 * unit - pillH;
         octx.save();
@@ -7597,6 +7598,23 @@ function renderPostcardToCanvas(targetCanvas, opts = getPostcardOptions()) {
         }
       }
     }
+  }
+
+  // Subtle corner watermark whenever the main brand placard/pill is hidden (including Art Only & Full-Bleed)
+  if (!opts.showBrand) {
+    const tone = activeSurfaceTone();
+    const isDarkSurface = tone === "slate" || tone === "blueprint";
+    octx.save();
+    octx.font = `700 ${Math.round(21 * unit)}px Georgia, serif`;
+    octx.textAlign = "right";
+    octx.textBaseline = "alphabetic";
+    octx.fillStyle = isDarkSurface ? "rgba(251, 248, 242, 0.42)" : "rgba(35, 29, 25, 0.36)";
+    octx.shadowColor = isDarkSurface ? "rgba(18, 15, 13, 0.55)" : "rgba(251, 248, 242, 0.65)";
+    octx.shadowBlur = 5 * unit;
+    octx.shadowOffsetX = 0;
+    octx.shadowOffsetY = 1 * unit;
+    octx.fillText("pubwall.art", pad + artW - 22 * unit, pad + artH - 18 * unit);
+    octx.restore();
   }
   return true;
 }

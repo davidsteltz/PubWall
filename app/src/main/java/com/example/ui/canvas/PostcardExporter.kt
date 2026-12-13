@@ -539,7 +539,7 @@ object PostcardExporter {
             val sy = WallSectorMath.sectorCoord(camera.centerY)
             val dateLabel = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date())
             val placardTitle = if (studioTitle.isNullOrBlank()) "PubWall" else studioTitle.take(36)
-            val placardSub = if (studioTitle.isNullOrBlank()) "INFINITE SHARED WALL  ·  PUBWALL.ART" else "PRIVATE STUDIO  ·  PUBWALL.ART"
+            val placardSub = if (studioTitle.isNullOrBlank()) "DRAW TOGETHER.  ·  PUBWALL.ART" else "PRIVATE STUDIO  ·  PUBWALL.ART"
             val coordsLabel = "Sector ($sx, $sy)  ·  X ${camera.centerX.toInt()}, Y ${camera.centerY.toInt()}"
             val artistSummary = when {
                 !options.showArtists -> ""
@@ -564,7 +564,8 @@ object PostcardExporter {
                     }
                     val pillPadX = 22f * unit
                     val pillH = 48f * unit
-                    val pillW = min(cardW - 64f * unit, pillTextPaint.measureText(pillText) + pillPadX * 2f)
+                    val maxPillW = if (options.showBrand) cardW - 64f * unit else cardW - 240f * unit
+                    val pillW = min(maxPillW, pillTextPaint.measureText(pillText) + pillPadX * 2f)
                     val pillRect = RectF(
                         32f * unit,
                         cardH - 32f * unit - pillH,
@@ -581,7 +582,10 @@ object PostcardExporter {
                     }
                     canvas.drawRoundRect(pillRect, 24f * unit, 24f * unit, pillBg)
                     canvas.drawRoundRect(pillRect, 24f * unit, 24f * unit, pillStroke)
+                    canvas.save()
+                    canvas.clipRect(pillRect.left + pillPadX, pillRect.top, pillRect.right - pillPadX, pillRect.bottom)
                     canvas.drawText(pillText, pillRect.left + pillPadX, pillRect.top + 31f * unit, pillTextPaint)
+                    canvas.restore()
                 }
             } else {
                 val isDark = frame == PostcardFrameStyle.GALLERY_DARK
@@ -644,6 +648,26 @@ object PostcardExporter {
                     }
                 }
             }
+        }
+
+        // Subtle corner watermark whenever the main brand placard/pill is hidden (including Art Only & Full-Bleed)
+        if (!options.showBrand) {
+            val isDarkSurface = surfaceTone == StudioSurfaceTone.SLATE || surfaceTone == StudioSurfaceTone.BLUEPRINT
+            val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isDarkSurface) Color.argb(108, 251, 248, 242) else Color.argb(92, 35, 29, 25)
+                textSize = 21f * unit
+                typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                textAlign = Paint.Align.RIGHT
+                setShadowLayer(
+                    5f * unit,
+                    0f,
+                    1f * unit,
+                    if (isDarkSurface) Color.argb(140, 18, 15, 13) else Color.argb(166, 251, 248, 242)
+                )
+            }
+            val wmX = artLeft + artW - 22f * unit
+            val wmY = artTop + artH - 18f * unit
+            canvas.drawText("pubwall.art", wmX, wmY, wmPaint)
         }
 
         return bitmap
