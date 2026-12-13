@@ -675,13 +675,21 @@ class WallViewModel(
 
     private fun observeVisibleSectorChunks() {
         viewModelScope.launch {
+            val allowPublicSectorLoadingFlow = combine(
+                isGlobalWallCappedFlow,
+                ambientStrollActiveFlow,
+                activeSpaceFlow,
+                appInForegroundFlow
+            ) { isCapped, isStrolling, space, inForeground ->
+                isCapped && !isStrolling && space is ActiveWallSpace.PublicWall && inForeground
+            }.distinctUntilChanged()
+
             combine(
                 _cameraState,
                 viewportSizeFlow,
-                isGlobalWallCappedFlow,
-                ambientStrollActiveFlow
-            ) { cam, size, isCapped, isStrolling ->
-                if (!isCapped || isStrolling) {
+                allowPublicSectorLoadingFlow
+            ) { cam, size, allowed ->
+                if (!allowed) {
                     emptyList()
                 } else {
                     WallSectorMath.visibleSectorIds(
@@ -1151,15 +1159,18 @@ class WallViewModel(
 
     private fun startQuotaClockTicker() {
         viewModelScope.launch {
-            while (isActive) {
-                val now = System.currentTimeMillis()
-                _uiState.update {
-                    it.copy(
-                        currentHourBucket = QuotaClock.currentHourBucket(now),
-                        secondsUntilQuotaReset = QuotaClock.secondsUntilNextHour(now)
-                    )
+            appInForegroundFlow.collectLatest { inForeground ->
+                if (!inForeground) return@collectLatest
+                while (isActive) {
+                    val now = System.currentTimeMillis()
+                    _uiState.update {
+                        it.copy(
+                            currentHourBucket = QuotaClock.currentHourBucket(now),
+                            secondsUntilQuotaReset = QuotaClock.secondsUntilNextHour(now)
+                        )
+                    }
+                    delay(1000L)
                 }
-                delay(1000L)
             }
         }
     }

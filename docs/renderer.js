@@ -880,7 +880,11 @@ function getSprayStampVariants(toolId, colorArgb, richDetail, cfg) {
     off.width = SPRAY_STAMP_SIZE;
     off.height = SPRAY_STAMP_SIZE;
     const octx = off.getContext("2d");
-    if (!octx) continue;
+    if (!octx) {
+      off.width = 0;
+      off.height = 0;
+      continue;
+    }
 
     // Soft feathered radial mist body
     const grad = octx.createRadialGradient(half, half, 0, half, half, outerPx);
@@ -920,7 +924,18 @@ function getSprayStampVariants(toolId, colorArgb, richDetail, cfg) {
 
   if (sprayStampCache.size >= MAX_SPRAY_STAMP_ENTRIES) {
     const oldestKey = sprayStampCache.keys().next().value;
-    if (oldestKey !== undefined) sprayStampCache.delete(oldestKey);
+    if (oldestKey !== undefined) {
+      const evicted = sprayStampCache.get(oldestKey);
+      sprayStampCache.delete(oldestKey);
+      if (Array.isArray(evicted)) {
+        for (const c of evicted) {
+          if (c) {
+            c.width = 0;
+            c.height = 0;
+          }
+        }
+      }
+    }
   }
   sprayStampCache.set(key, variants);
   return variants;
@@ -1449,7 +1464,18 @@ export class WallTileCache {
     this.tiles = new Map();
   }
 
+  _releaseEntryCanvas(entry) {
+    if (entry && entry.canvas) {
+      entry.canvas.width = 0;
+      entry.canvas.height = 0;
+      entry.canvas = null;
+    }
+  }
+
   clear() {
+    for (const entry of this.tiles.values()) {
+      this._releaseEntryCanvas(entry);
+    }
     this.tiles.clear();
   }
 
@@ -1542,7 +1568,11 @@ export class WallTileCache {
           this.tiles.set(key, entry);
           if (this.tiles.size > this.maxTiles) {
             const oldestKey = this.tiles.keys().next().value;
-            if (oldestKey !== undefined) this.tiles.delete(oldestKey);
+            if (oldestKey !== undefined) {
+              const evicted = this.tiles.get(oldestKey);
+              this.tiles.delete(oldestKey);
+              this._releaseEntryCanvas(evicted);
+            }
           }
           if (!entry.empty && !entry.direct) bakedThisFrame += 1;
         } else {
@@ -1576,10 +1606,12 @@ export class WallTileCache {
   _bakeSectorEntry(sx, sy, tilePx, tileZoom, richGrain, sig, existingEntry, spatialIndex, preQueriedStrokes = null) {
     const sectorStrokes = preQueriedStrokes || spatialIndex.querySector(sx, sy);
     if (sectorStrokes.length === 0) {
+      this._releaseEntryCanvas(existingEntry);
       return { sig, empty: true, direct: false, canvas: null };
     }
     const hasSpecialBlend = sectorStrokes.some((s) => s.blendMode && s.blendMode !== "normal");
     if (hasSpecialBlend) {
+      this._releaseEntryCanvas(existingEntry);
       return { sig, empty: false, direct: true, canvas: null };
     }
     const tileCanvas = existingEntry?.canvas || document.createElement("canvas");
@@ -1637,7 +1669,11 @@ export class WallTileCache {
         this.tiles.set(key, entry);
         if (this.tiles.size > this.maxTiles) {
           const oldestKey = this.tiles.keys().next().value;
-          if (oldestKey !== undefined) this.tiles.delete(oldestKey);
+          if (oldestKey !== undefined) {
+            const evicted = this.tiles.get(oldestKey);
+            this.tiles.delete(oldestKey);
+            this._releaseEntryCanvas(evicted);
+          }
         }
         if (!entry.empty && !entry.direct) {
           baked += 1;

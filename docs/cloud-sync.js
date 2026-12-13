@@ -7,7 +7,7 @@ import {
   maskRawGoogleNameIfUnchanged,
   sanitizeCustomArtistName,
   studioSurfaceToneById
-} from "./renderer.js?v=49";
+} from "./renderer.js?v=50";
 
 const FB_VERSION = "11.1.0";
 export const PUBLIC_CONTACT_EMAIL = "projects@steltzdesign.com";
@@ -354,7 +354,7 @@ export class CloudWallBridge {
       let cursor = initialCursorDoc;
       const maxBackfillPages = 12; // Up to 3,000 catch-up strokes max
       for (let page = 0; page < maxBackfillPages; page++) {
-        if (!cursor || gen !== this.wallSubGeneration) return;
+        if (!cursor || gen !== this.wallSubGeneration || !this.unsubWall) return;
         try {
           const nextQuery = this.sdk.query(
             this.sdk.collection(this.db, "wall_strokes"),
@@ -418,6 +418,7 @@ export class CloudWallBridge {
         },
         (err) => {
           if (gen !== this.wallSubGeneration) return;
+          this.unsubWall = null;
           if (this.wallOnError) this.wallOnError(err);
         }
       );
@@ -633,7 +634,10 @@ export class CloudWallBridge {
         });
         if (this.admiresOnData) this.admiresOnData(list);
       },
-      (err) => { if (this.admiresOnError) this.admiresOnError(err); }
+      (err) => {
+        this.unsubAdmires = null;
+        if (this.admiresOnError) this.admiresOnError(err);
+      }
     );
   }
 
@@ -1119,6 +1123,7 @@ export class CloudWallBridge {
         },
         (err) => {
           if (gen !== this.studioSubGeneration) return;
+          this.unsubStudioStrokes = null;
           if (onError) onError(err);
         }
       );

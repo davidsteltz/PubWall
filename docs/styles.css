@@ -269,6 +269,45 @@ html, body {
   font-size: 13px;
 }
 
+.banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.banner-action.banner-action-pill {
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(201, 142, 52, 0.55);
+  background: rgba(201, 142, 52, 0.16);
+  color: var(--ochre-soft);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.banner-action.banner-action-pill:hover {
+  background: rgba(201, 142, 52, 0.28);
+  border-color: rgba(201, 142, 52, 0.85);
+  color: var(--limestone-paper);
+}
+
+.banner-action.banner-action-pill:focus-visible {
+  outline: 2px solid var(--ochre);
+  outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+  .banner {
+    max-width: calc(100vw - 24px);
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+}
+
 .local-only-bar {
   pointer-events: auto;
   width: 100%;

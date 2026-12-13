@@ -374,8 +374,9 @@ fun GuestWallScreen(
         interactionMode = InteractionMode.DRAW
     }
 
-    // Live 1-second hourly quota clock ticker
-    LaunchedEffect(Unit) {
+    // Live 1-second hourly quota clock ticker (paused while backgrounded)
+    LaunchedEffect(isAppInForeground) {
+        if (!isAppInForeground) return@LaunchedEffect
         while (true) {
             val now = System.currentTimeMillis()
             currentHourBucket = QuotaClock.currentHourBucket(now)

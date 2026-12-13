@@ -643,6 +643,8 @@ private suspend fun fetchArchiveManifest(manifestUrl: String): ArchiveLoadState 
                 }
             }
             ArchiveLoadState.Ready(list)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             ArchiveLoadState.Error(e.localizedMessage ?: "Network error")
         } finally {

@@ -244,6 +244,8 @@ class WallStrokeCacheStore(context: Context) {
                 strokeCount = latest?.optInt("strokeCount", 0) ?: 0,
                 latestCreatedAtMs = latest?.optLong("latestCreatedAtMs", 0L) ?: 0L
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         } finally {

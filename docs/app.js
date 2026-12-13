@@ -1,6 +1,6 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=43";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=44";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
-import { StudioSoundEngine } from "./studio-audio.js?v=41";
+import { StudioSoundEngine } from "./studio-audio.js?v=42";
 import { PresenceNibOverlay } from "./presence.js?v=2";
 import {
   ALL_PIGMENTS,
@@ -54,7 +54,7 @@ import {
   studioSurfaceToneById,
   toolById,
   toolProgress
-} from "./renderer.js?v=49";
+} from "./renderer.js?v=50";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -85,6 +85,7 @@ const MAX_LOCAL_STROKES = 400;
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 6.0;
 const WORLD_LIMIT = 950000;
+const MAX_FRONTIER_SECTORS = 3;
 
 // --- Cookie & Local Storage Store ---
 function readCookie(name) {
@@ -1127,8 +1128,10 @@ function computeWatermarkMs(strokes, floorMs = 0) {
 }
 
 let wallCacheIdbPromise = null;
+let wallCacheDb = null;
 function openWallCacheDb() {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  if (wallCacheDb) return Promise.resolve(wallCacheDb);
   if (wallCacheIdbPromise) return wallCacheIdbPromise;
   wallCacheIdbPromise = new Promise((resolve) => {
     try {
@@ -1139,9 +1142,30 @@ function openWallCacheDb() {
           db.createObjectStore(WALL_CACHE_IDB_STORE);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        wallCacheDb = db;
+        db.onversionchange = () => {
+          try { db.close(); } catch {}
+          if (wallCacheDb === db) wallCacheDb = null;
+          wallCacheIdbPromise = null;
+        };
+        db.onclose = () => {
+          if (wallCacheDb === db) wallCacheDb = null;
+          wallCacheIdbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        wallCacheIdbPromise = null;
+        resolve(null);
+      };
+      req.onblocked = () => {
+        wallCacheIdbPromise = null;
+        resolve(null);
+      };
     } catch {
+      wallCacheIdbPromise = null;
       resolve(null);
     }
   });
@@ -1157,7 +1181,10 @@ async function readWallCacheFromIdb() {
       const req = tx.objectStore(WALL_CACHE_IDB_STORE).get(WALL_CACHE_IDB_KEY);
       req.onsuccess = () => resolve(req.result || null);
       req.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
     } catch {
+      wallCacheDb = null;
+      wallCacheIdbPromise = null;
       resolve(null);
     }
   });
@@ -1172,7 +1199,10 @@ async function writeWallCacheToIdb(payload) {
       tx.objectStore(WALL_CACHE_IDB_STORE).put(payload, WALL_CACHE_IDB_KEY);
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
     } catch {
+      wallCacheDb = null;
+      wallCacheIdbPromise = null;
       resolve(false);
     }
   });
@@ -1567,14 +1597,114 @@ function isAdminUser() {
   return state.staffRole === "admin";
 }
 
-function showNotice(msg) {
-  state.notice = msg;
+let noticeSeq = 0;
+
+function showNotice(msg, options = {}) {
+  const durationMs = Math.max(1200, Number(options.durationMs) || (options.actionLabel ? 5600 : 4200));
+  noticeSeq += 1;
+  state.notice = {
+    id: noticeSeq,
+    text: String(msg || ""),
+    actionLabel: options.actionLabel ? String(options.actionLabel) : "",
+    onAction: typeof options.onAction === "function" ? options.onAction : null,
+    tone: options.tone || ""
+  };
   if (state.noticeTimer) clearTimeout(state.noticeTimer);
   state.noticeTimer = setTimeout(() => {
     state.notice = null;
     renderHUD();
-  }, 4200);
+  }, durationMs);
+  if (typeof hudFade !== "undefined" && hudFade && typeof hudFade.wakeNow === "function") {
+    hudFade.wakeNow();
+  }
   renderHUD();
+}
+
+function getPopulatedSectorMap(strokes = activeStrokes()) {
+  const sectors = new Map();
+  for (const s of strokes) {
+    if (!s) continue;
+    const hasBounds = Number.isFinite(Number(s.minX)) && Number.isFinite(Number(s.maxX)) &&
+      Number.isFinite(Number(s.minY)) && Number.isFinite(Number(s.maxY));
+    const cx = hasBounds
+      ? (Number(s.minX) + Number(s.maxX)) * 0.5
+      : (Array.isArray(s.pointsX) && s.pointsX.length ? Number(s.pointsX[0]) || 0 : 0);
+    const cy = hasBounds
+      ? (Number(s.minY) + Number(s.maxY)) * 0.5
+      : (Array.isArray(s.pointsY) && s.pointsY.length ? Number(s.pointsY[0]) || 0 : 0);
+    const parsed = parseSector(s.chunkId);
+    const ax = parsed ? parsed[0] : sectorCoord(cx);
+    const ay = parsed ? parsed[1] : sectorCoord(cy);
+    const key = `${ax}_${ay}`;
+    let rec = sectors.get(key);
+    if (!rec) {
+      rec = { ax, ay, sumX: 0, sumY: 0, count: 0 };
+      sectors.set(key, rec);
+    }
+    rec.sumX += cx;
+    rec.sumY += cy;
+    rec.count += 1;
+  }
+  return sectors;
+}
+
+function checkStrokeFrontier(worldX, worldY) {
+  const sx = sectorCoord(worldX);
+  const sy = sectorCoord(worldY);
+  const populated = getPopulatedSectorMap();
+
+  if (populated.size === 0) {
+    const dist = Math.max(Math.abs(sx - 0), Math.abs(sy - 0));
+    if (dist <= MAX_FRONTIER_SECTORS) {
+      return { allowed: true, sx, sy, nearest: null };
+    }
+    return {
+      allowed: false,
+      sx,
+      sy,
+      nearest: { ax: 0, ay: 0, centerX: 0, centerY: 0 }
+    };
+  }
+
+  let best = null;
+  let bestCheb = Infinity;
+  let bestDistSq = Infinity;
+
+  for (const rec of populated.values()) {
+    const cheb = Math.max(Math.abs(sx - rec.ax), Math.abs(sy - rec.ay));
+    if (cheb <= MAX_FRONTIER_SECTORS) {
+      return { allowed: true, sx, sy, nearest: null };
+    }
+    const targetX = rec.sumX / rec.count;
+    const targetY = rec.sumY / rec.count;
+    const dx = targetX - worldX;
+    const dy = targetY - worldY;
+    const distSq = dx * dx + dy * dy;
+    if (cheb < bestCheb || (cheb === bestCheb && distSq < bestDistSq)) {
+      bestCheb = cheb;
+      bestDistSq = distSq;
+      best = {
+        ax: rec.ax,
+        ay: rec.ay,
+        centerX: targetX,
+        centerY: targetY
+      };
+    }
+  }
+
+  return { allowed: false, sx, sy, nearest: best };
+}
+
+function showFrontierBlockedToast(nearest) {
+  const target = nearest || { ax: 0, ay: 0, centerX: 0, centerY: 0 };
+  showNotice(`Uncharted stone \u2014 draw within ${MAX_FRONTIER_SECTORS} sectors of existing art`, {
+    actionLabel: "Nearest Art",
+    durationMs: 5600,
+    onAction: () => {
+      const targetZoom = state.camera.zoom < 0.75 ? 1 : state.camera.zoom;
+      glideCameraTo(target.centerX, target.centerY, targetZoom, 520);
+    }
+  });
 }
 
 // --- DOM References ---
@@ -3858,6 +3988,17 @@ function hitTestActiveGuideHandle(clientX, clientY) {
   return null;
 }
 
+function releaseCanvasPointerCaptureSafe(pointerId) {
+  if (pointerId == null) return;
+  try {
+    if (canvas.hasPointerCapture?.(pointerId)) {
+      canvas.releasePointerCapture(pointerId);
+    }
+  } catch {
+    // Ignore already-released or unsupported pointer captures
+  }
+}
+
 function resetAllCanvasPointers() {
   stopSprayHoldDwell();
   studioAudio.endStroke();
@@ -3872,6 +4013,11 @@ function resetAllCanvasPointers() {
     state.draftPoints = [];
     hudFade.endStroke(true);
   }
+  for (const id of activePointers.keys()) {
+    releaseCanvasPointerCaptureSafe(id);
+  }
+  releaseCanvasPointerCaptureSafe(activeStrokePointerId);
+  releaseCanvasPointerCaptureSafe(activePenPointerId);
   activePointers.clear();
   multiTouchActive = false;
   prevPinchDist = 0;
@@ -3958,13 +4104,17 @@ if (window.PointerEvent) {
 
     // Palm rejection: if a stylus/pen is actively drawing, ignore incidental palm touches
     if (pType === "touch" && activePenPointerId !== null && drawingActive) {
+      releaseCanvasPointerCaptureSafe(e.pointerId);
       return;
     }
 
     // If a pen lands while accidental touch contacts are resting on the screen, give the pen priority
     if (pType === "pen") {
       for (const [id, info] of activePointers.entries()) {
-        if (info.type === "touch") activePointers.delete(id);
+        if (info.type === "touch") {
+          releaseCanvasPointerCaptureSafe(id);
+          activePointers.delete(id);
+        }
       }
       activePenPointerId = e.pointerId;
       multiTouchActive = false;
@@ -3972,6 +4122,9 @@ if (window.PointerEvent) {
 
     // Clean up any stale mouse pointer before tracking a fresh primary pointer
     if (pType === "mouse") {
+      for (const id of activePointers.keys()) {
+        releaseCanvasPointerCaptureSafe(id);
+      }
       activePointers.clear();
     }
 
@@ -4025,14 +4178,25 @@ if (window.PointerEvent) {
       if (state.user && state.cloudProfile && !state.cloudProfile.guidelinesAccepted) {
         activePointers.delete(e.pointerId);
         if (activePenPointerId === e.pointerId) activePenPointerId = null;
+        releaseCanvasPointerCaptureSafe(e.pointerId);
         openModal("guidelines");
         return;
       }
       if (!isInPrivateStudio() && strokesRemaining() <= 0) {
         activePointers.delete(e.pointerId);
         if (activePenPointerId === e.pointerId) activePenPointerId = null;
+        releaseCanvasPointerCaptureSafe(e.pointerId);
         const maxHr = maxStrokesPerHour();
         showNotice(`Hourly limit reached (${maxHr}/${maxHr}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
+        return;
+      }
+      const rawStart = screenToWorld(e.clientX, e.clientY);
+      const frontier = checkStrokeFrontier(rawStart.x, rawStart.y);
+      if (!frontier.allowed) {
+        activePointers.delete(e.pointerId);
+        if (activePenPointerId === e.pointerId) activePenPointerId = null;
+        releaseCanvasPointerCaptureSafe(e.pointerId);
+        showFrontierBlockedToast(frontier.nearest);
         return;
       }
       state.inspectedArtist = null;
@@ -4041,7 +4205,6 @@ if (window.PointerEvent) {
       drawingActive = true;
       activeStrokePointerId = e.pointerId;
       state.draftSeed = Math.floor(1 + Math.random() * 99999999);
-      const rawStart = screenToWorld(e.clientX, e.clientY);
       activeGuideSnap = !state.wallGazer && state.activeGuide
         ? beginDraftingGuideSnap(state.activeGuide, rawStart, state.camera)
         : null;
@@ -4193,11 +4356,9 @@ if (window.PointerEvent) {
   });
 
   function handlePointerUp(e) {
+    releaseCanvasPointerCaptureSafe(e.pointerId);
     if (!activePointers.has(e.pointerId)) return;
     activePointers.delete(e.pointerId);
-    if (canvas.hasPointerCapture?.(e.pointerId)) {
-      try { canvas.releasePointerCapture(e.pointerId); } catch {}
-    }
 
     const wasStrokePointer = e.pointerId === activeStrokePointerId;
     if (e.pointerId === activePenPointerId) {
@@ -4331,12 +4492,18 @@ if (window.PointerEvent) {
           showNotice(`Hourly limit reached (${maxHr}/${maxHr}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
           return;
         }
+        const touchWorld = screenToWorld(t.clientX, t.clientY);
+        const frontier = checkStrokeFrontier(touchWorld.x, touchWorld.y);
+        if (!frontier.allowed) {
+          showFrontierBlockedToast(frontier.nearest);
+          return;
+        }
         state.inspectedArtist = null;
         state.inspectedStroke = null;
         state.selectedArea = null;
         drawingActive = true;
         state.draftSeed = Math.floor(1 + Math.random() * 99999999);
-        state.draftPoints = [screenToWorld(t.clientX, t.clientY)];
+        state.draftPoints = [touchWorld];
         hudFade.beginStroke(t.clientX, t.clientY);
         studioAudio.beginStroke(state.selectedTool?.id, t.clientX, t.clientY, viewW, state.strokeWidth);
         renderCanvas();
@@ -5397,20 +5564,47 @@ function renderHUD() {
   }
 
   // Contextual status banner
-  const bannerText = state.notice || (
-    state.wallGazer
-      ? (state.user
-          ? "Wall Gazer active · Tap any drawing to inspect its artist"
-          : "Live Wall Gazer (read-only) · Tap any drawing to inspect · Sign in to draw")
-      : exhausted
-        ? `Hourly limit reached (${maxHr}/${maxHr}). Explore freely while strokes recharge in ${formatCountdown(secondsUntilNextHour())}.`
-        : null
-  );
-  if (bannerText) {
-    elBanner.textContent = bannerText;
+  const activeNotice = state.notice
+    ? (typeof state.notice === "string" ? { id: state.notice, text: state.notice, actionLabel: "", onAction: null, tone: "" } : state.notice)
+    : null;
+  const fallbackBannerText = state.wallGazer
+    ? (state.user
+        ? "Wall Gazer active · Tap any drawing to inspect its artist"
+        : "Live Wall Gazer (read-only) · Tap any drawing to inspect · Sign in to draw")
+    : exhausted
+      ? `Hourly limit reached (${maxHr}/${maxHr}). Explore freely while strokes recharge in ${formatCountdown(secondsUntilNextHour())}.`
+      : null;
+  const bannerConfig = activeNotice && activeNotice.text
+    ? activeNotice
+    : (fallbackBannerText ? { id: fallbackBannerText, text: fallbackBannerText, actionLabel: "", onAction: null, tone: exhausted ? "gold" : "" } : null);
+  if (bannerConfig) {
+    const renderKey = `${bannerConfig.id}::${bannerConfig.text}::${bannerConfig.actionLabel || ""}`;
+    if (elBanner.dataset.renderKey !== renderKey) {
+      elBanner.dataset.renderKey = renderKey;
+      if (bannerConfig.actionLabel && typeof bannerConfig.onAction === "function") {
+        elBanner.innerHTML = `<span class="banner-text">${escapeHtml(bannerConfig.text)}</span><button type="button" class="banner-action banner-action-pill" id="btn-banner-action">${escapeHtml(bannerConfig.actionLabel)}</button>`;
+        const actionBtn = document.getElementById("btn-banner-action");
+        if (actionBtn) {
+          actionBtn.onclick = () => {
+            const fn = bannerConfig.onAction;
+            if (state.noticeTimer) {
+              clearTimeout(state.noticeTimer);
+              state.noticeTimer = null;
+            }
+            state.notice = null;
+            elBanner.dataset.renderKey = "";
+            renderHUD();
+            fn();
+          };
+        }
+      } else {
+        elBanner.textContent = bannerConfig.text;
+      }
+    }
     elBanner.classList.remove("hidden");
-    elBanner.classList.toggle("gold", exhausted);
+    elBanner.classList.toggle("gold", Boolean(exhausted || bannerConfig.tone === "gold"));
   } else {
+    elBanner.dataset.renderKey = "";
     elBanner.classList.add("hidden");
   }
 
@@ -6620,14 +6814,29 @@ function exportCurrentWall4K() {
   if (state.activeModal === "archive") renderModal();
 
   setTimeout(() => {
+    let offscreen = null;
+    const releaseOffscreen = () => {
+      if (offscreen) {
+        offscreen.width = 0;
+        offscreen.height = 0;
+        offscreen = null;
+      }
+    };
     try {
       const width = 3840;
       const height = 2160;
       const strokes = activeStrokes();
-      const offscreen = document.createElement("canvas");
+      offscreen = document.createElement("canvas");
       offscreen.width = width;
       offscreen.height = height;
       const octx = offscreen.getContext("2d");
+      if (!octx) {
+        releaseOffscreen();
+        state.exporting4k = false;
+        if (state.activeModal === "archive") renderModal();
+        showNotice("Unable to initialize 4K export canvas on this browser.");
+        return;
+      }
       const camera = computeArchiveCamera4K(strokes, width, height);
 
       drawInfiniteWallSurface(octx, width, height, camera, true, "none", false, activeSurfaceTone());
@@ -6663,6 +6872,7 @@ function exportCurrentWall4K() {
       const filename = `pubwall-4k-${fileStamp}.png`;
 
       const finish = () => {
+        releaseOffscreen();
         state.exporting4k = false;
         if (state.activeModal === "archive") renderModal();
         showNotice("Saved 4K (3840×2160) wall snapshot!");
@@ -6670,6 +6880,7 @@ function exportCurrentWall4K() {
 
       if (typeof offscreen.toBlob === "function") {
         offscreen.toBlob((blob) => {
+          releaseOffscreen();
           if (blob) {
             const url = URL.createObjectURL(blob);
             const a = document.createElement("a");
@@ -6685,6 +6896,7 @@ function exportCurrentWall4K() {
       } else {
         const a = document.createElement("a");
         a.href = offscreen.toDataURL("image/png");
+        releaseOffscreen();
         a.download = filename;
         document.body.appendChild(a);
         a.click();
@@ -6692,6 +6904,7 @@ function exportCurrentWall4K() {
         finish();
       }
     } catch (err) {
+      releaseOffscreen();
       state.exporting4k = false;
       if (state.activeModal === "archive") renderModal();
       showNotice(err?.message || "Unable to export 4K snapshot on this browser.");
@@ -6700,6 +6913,14 @@ function exportCurrentWall4K() {
 }
 
 function exportViewportPostcard() {
+  let off = null;
+  const releaseOff = () => {
+    if (off) {
+      off.width = 0;
+      off.height = 0;
+      off = null;
+    }
+  };
   try {
     const cardW = 1600;
     const cardH = 1200;
@@ -6710,10 +6931,15 @@ function exportViewportPostcard() {
     const artW = cardW - pad * 2;
     const artH = cardH - pad - footerH;
 
-    const off = document.createElement("canvas");
+    off = document.createElement("canvas");
     off.width = cardW;
     off.height = cardH;
     const octx = off.getContext("2d");
+    if (!octx) {
+      releaseOff();
+      showNotice("Unable to initialize postcard canvas on this browser.");
+      return;
+    }
 
     // Archival double-bevel museum mat
     const matGrad = octx.createLinearGradient(0, 0, cardW, cardH);
@@ -6802,6 +7028,7 @@ function exportViewportPostcard() {
     const filename = `${safeSlug}-postcard-S${sx}_${sy}.png`;
     if (typeof off.toBlob === "function") {
       off.toBlob(async (blob) => {
+        releaseOff();
         if (!blob) return;
         const file = typeof File !== "undefined" ? new File([blob], filename, { type: "image/png" }) : null;
         if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -6833,6 +7060,7 @@ function exportViewportPostcard() {
     } else {
       const a = document.createElement("a");
       a.href = off.toDataURL("image/png");
+      releaseOff();
       a.download = filename;
       document.body.appendChild(a);
       a.click();
@@ -6840,6 +7068,7 @@ function exportViewportPostcard() {
       showNotice("Saved PubWall Postcard PNG!");
     }
   } catch (err) {
+    releaseOff();
     showNotice(err?.message || "Unable to export postcard right now.");
   }
 }
@@ -6944,6 +7173,9 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
   let startTime = 0;
   let startedOnHandle = false;
 
+  let dismissTimer = null;
+  let activePointerCleanup = null;
+
   const isInteractiveControl = (target) => {
     if (!(target instanceof Element)) return false;
     return Boolean(target.closest("input, textarea, select, canvas, [data-edit-corner], [data-delete-corner], .corner-actions, .corner-label-edit"));
@@ -6955,6 +7187,19 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
     sheetEl.style.transform = "";
     sheetEl.style.opacity = "";
     backdropEl.style.opacity = "";
+  };
+
+  sheetEl._cleanupSwipeDrag = () => {
+    if (dismissTimer) {
+      clearTimeout(dismissTimer);
+      dismissTimer = null;
+    }
+    if (activePointerCleanup) {
+      activePointerCleanup();
+      activePointerCleanup = null;
+    }
+    tracking = false;
+    dragging = false;
   };
 
   const finishDrag = () => {
@@ -6973,7 +7218,9 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
       sheetEl.style.transform = "translateY(100%)";
       sheetEl.style.opacity = "0";
       backdropEl.style.opacity = "0";
-      setTimeout(() => {
+      if (dismissTimer) clearTimeout(dismissTimer);
+      dismissTimer = setTimeout(() => {
+        dismissTimer = null;
         if (state.activeModal && state.activeModal !== "guidelines") {
           closeModal();
         }
@@ -7056,6 +7303,10 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
   sheetEl.addEventListener("pointerdown", (e) => {
     if (e.pointerType === "touch" || e.button !== 0 || dismissing || state.activeModal === "guidelines") return;
     if (!(e.target instanceof Element) || !e.target.closest(".sheet-handle")) return;
+    if (activePointerCleanup) {
+      activePointerCleanup();
+      activePointerCleanup = null;
+    }
     tracking = true;
     dragging = true;
     startedOnHandle = true;
@@ -7072,15 +7323,22 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
       sheetEl.style.transform = `translateY(${clampedY}px)`;
       backdropEl.style.opacity = String(Math.max(0.25, 1 - clampedY / 380));
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("blur", onUp);
+      activePointerCleanup = null;
+    };
+    const onUp = () => {
+      cleanup();
       finishDrag();
     };
+    activePointerCleanup = cleanup;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
+    window.addEventListener("blur", onUp);
   });
 }
 
@@ -7169,6 +7427,9 @@ function closeModal() {
     clearTimeout(modalScrollCooldownTimer);
     modalScrollCooldownTimer = null;
   }
+  modalRoot.querySelectorAll(".modal-sheet").forEach((el) => {
+    if (typeof el._cleanupSwipeDrag === "function") el._cleanupSwipeDrag();
+  });
   modalRoot.innerHTML = "";
   if (elSpaceSwitcherBtn) elSpaceSwitcherBtn.setAttribute("aria-expanded", "false");
   if (elAtlasBtn) elAtlasBtn.setAttribute("aria-expanded", "false");
@@ -9908,6 +10169,7 @@ function syncAdmiresSubscription() {
 }
 
 function resetSignedOutUserState() {
+  const wasPrivateStudio = isInPrivateStudio();
   if (state.cloudPrefSyncTimer) {
     clearTimeout(state.cloudPrefSyncTimer);
     state.cloudPrefSyncTimer = null;
@@ -9935,6 +10197,10 @@ function resetSignedOutUserState() {
   state.confirmDeleteStudioId = null;
   state.inspectedArtist = null;
   state.inspectedStroke = null;
+  if (wasPrivateStudio) {
+    clearPresenceOverlay();
+    clearCanvasSelection();
+  }
   clampPublicSelectionIfNeeded();
   if (state.savedPublicCamera) {
     state.camera = { ...state.savedPublicCamera };
@@ -9946,11 +10212,47 @@ function resetSignedOutUserState() {
   renderHUD();
 }
 
+function resumeForegroundResources() {
+  if (state.bgSleepTimer) {
+    clearTimeout(state.bgSleepTimer);
+    state.bgSleepTimer = null;
+  }
+  if (state.listenersSleeping) {
+    state.listenersSleeping = false;
+    if (isInPrivateStudio()) {
+      attachActiveStudioListeners(state.activeSpace);
+    } else {
+      syncWallSubscription();
+      syncAdmiresSubscription();
+    }
+  }
+  const perf = perfSettings();
+  if (perf.animationsEnabled && perf.liveWallStream) {
+    if (perf.floatingNibsEnabled !== false && presenceOverlay.hasActiveNibs()) {
+      ensurePresenceLoop();
+    }
+    if (state.freshPulses.length > 0) {
+      ensureFreshPulseLoop();
+    }
+  }
+}
+
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     if (state.galleryStroll) {
       stopGalleryStroll(false);
     }
+    cancelCameraGlide();
+    cancelIdleTilePrewarm();
+    if (state.presenceRaf != null) {
+      cancelAnimationFrame(state.presenceRaf);
+      state.presenceRaf = null;
+    }
+    if (state.freshPulseRaf != null) {
+      cancelAnimationFrame(state.freshPulseRaf);
+      state.freshPulseRaf = null;
+    }
+    studioAudio.suspend();
     flushPendingCloudPrefs();
     saveStrokeCacheNow();
     if (!state.bgSleepTimer && cloud.configured && cloud.initialized) {
@@ -9964,23 +10266,39 @@ document.addEventListener("visibilitychange", () => {
       }, BG_TAB_LISTENER_SLEEP_MS);
     }
   } else {
-    if (state.bgSleepTimer) {
-      clearTimeout(state.bgSleepTimer);
-      state.bgSleepTimer = null;
-    }
-    if (state.listenersSleeping) {
-      state.listenersSleeping = false;
-      if (isInPrivateStudio()) {
-        attachActiveStudioListeners(state.activeSpace);
-      } else {
-        syncWallSubscription();
-      }
-    }
+    resumeForegroundResources();
   }
 });
 window.addEventListener("pagehide", () => {
+  resetAllCanvasPointers();
+  cancelCameraGlide();
+  cancelIdleTilePrewarm();
+  if (state.presenceRaf != null) {
+    cancelAnimationFrame(state.presenceRaf);
+    state.presenceRaf = null;
+  }
+  if (state.freshPulseRaf != null) {
+    cancelAnimationFrame(state.freshPulseRaf);
+    state.freshPulseRaf = null;
+  }
+  if (state.bgSleepTimer) {
+    clearTimeout(state.bgSleepTimer);
+    state.bgSleepTimer = null;
+  }
+  studioAudio.suspend();
   flushPendingCloudPrefs();
   saveStrokeCacheNow();
+  if (cloud.configured && cloud.initialized) {
+    state.listenersSleeping = true;
+    cloud.detachWallListener();
+    cloud.detachAdmiresListener();
+    cloud.detachStudioListeners();
+  }
+});
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted && !document.hidden) {
+    resumeForegroundResources();
+  }
 });
 
 async function initOptionalFirebase() {
@@ -10505,7 +10823,9 @@ window.addEventListener("blur", () => {
   }
 });
 setInterval(() => {
-  renderHUD();
+  if (!document.hidden) {
+    renderHUD();
+  }
 }, 1000);
 
 function formatWebVersionLabel() {

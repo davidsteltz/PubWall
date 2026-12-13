@@ -144,6 +144,13 @@ export class StudioSoundEngine {
     this._syncMasterGain();
   }
 
+  suspend() {
+    this.endStroke();
+    if (this.ctx && this.ctx.state === "running") {
+      this.ctx.suspend().catch(() => {});
+    }
+  }
+
   setVolume(vol) {
     const v = Number(vol);
     this.volume = Number.isFinite(v) ? Math.max(0.05, Math.min(1, v)) : 0.65;
@@ -363,7 +370,7 @@ export class StudioSoundEngine {
   }
 
   _playGritTick(pan, intensity = 0.5) {
-    if (!this.enabled || !this.ctx || !this.masterGain) return;
+    if (!this.enabled || !this.ctx || !this.masterGain || this.ctx.state === "closed") return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -393,7 +400,7 @@ export class StudioSoundEngine {
   playCanRattle() {
     if (!this.enabled) return;
     const ctx = this._ensureContext();
-    if (!ctx || !this.masterGain) return;
+    if (!ctx || !this.masterGain || ctx.state === "closed") return;
     const baseNow = ctx.currentTime;
     const offsets = [0, 0.072, 0.145];
     const pans = [-0.18, 0.16, -0.06];
@@ -435,7 +442,7 @@ export class StudioSoundEngine {
   playStencilTap() {
     if (!this.enabled) return;
     const ctx = this._ensureContext();
-    if (!ctx || !this.masterGain) return;
+    if (!ctx || !this.masterGain || ctx.state === "closed") return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
@@ -457,7 +464,7 @@ export class StudioSoundEngine {
   playStudioTick() {
     if (!this.enabled) return;
     const ctx = this._ensureContext();
-    if (!ctx || !this.masterGain) return;
+    if (!ctx || !this.masterGain || ctx.state === "closed") return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const g = ctx.createGain();

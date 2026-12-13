@@ -235,7 +235,7 @@ class StudioSoundEngine {
     }
 
     fun playCanRattle() {
-        if (!enabled || released) return
+        if (!enabled || released || masterVolume <= 0.001f) return
         ensureThreadStarted()
         val offsetsMs = intArrayOf(0, 68, 138)
         val freqs = floatArrayOf(1880f, 2140f, 1760f)
@@ -262,7 +262,7 @@ class StudioSoundEngine {
     }
 
     fun playStencilTap() {
-        if (!enabled || released) return
+        if (!enabled || released || masterVolume <= 0.001f) return
         ensureThreadStarted()
         synchronized(foleyLock) {
             if (activeFoley.size > 10) activeFoley.clear()
@@ -283,7 +283,7 @@ class StudioSoundEngine {
     }
 
     fun playStudioTick() {
-        if (!enabled || released) return
+        if (!enabled || released || masterVolume <= 0.001f) return
         ensureThreadStarted()
         synchronized(foleyLock) {
             if (activeFoley.size > 10) activeFoley.clear()
@@ -608,6 +608,20 @@ class StudioSoundEngine {
                             pcmBuffer[s * 2 + 1] = (outR * 32000f).toInt().coerceIn(-32767, 32767).toShort()
                         }
                     } else {
+                        if (blockFoley.isNotEmpty()) {
+                            val stepSamples = subEnd - frame
+                            for (k in blockFoley.indices) {
+                                val fb = blockFoley[k]
+                                val remainingDelay = fb.delaySamples
+                                if (remainingDelay >= stepSamples) {
+                                    fb.delaySamples = remainingDelay - stepSamples
+                                } else {
+                                    fb.delaySamples = 0
+                                    val activeStep = stepSamples - remainingDelay
+                                    fb.ageSamples = minOf(fb.durationSamples, fb.ageSamples + activeStep)
+                                }
+                            }
+                        }
                         for (s in frame until subEnd) {
                             pcmBuffer[s * 2] = 0
                             pcmBuffer[s * 2 + 1] = 0
