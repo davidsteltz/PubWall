@@ -1,4 +1,4 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=44";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT } from "./cloud-sync.js?v=45";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=25";
 import { StudioSoundEngine } from "./studio-audio.js?v=42";
 import { PresenceNibOverlay } from "./presence.js?v=2";
@@ -279,7 +279,7 @@ function loadAllRecentMarks() {
 }
 
 function currentMarksSpaceKey() {
-  return state.activeSpace === "private" && state.activeStudioId ? `studio:${state.activeStudioId}` : "public";
+  return isInPrivateStudio() ? `studio:${state.activeSpace}` : "public";
 }
 
 const MAX_RECENT_MARKS = 5;
@@ -880,6 +880,7 @@ function enterPublicWall(announce = true) {
     state.studioWatermarkMs = 0;
     state.knownStudioIds = null;
     state.redoStack = [];
+    wallTileCache.clear();
     clearPresenceOverlay();
     clearCanvasSelection();
     state.draftPoints = [];
@@ -908,6 +909,7 @@ function enterPrivateStudio(studioId, announce = true) {
   state.activeSpace = studioId;
   state.knownStudioIds = null;
   state.redoStack = [];
+  wallTileCache.clear();
   clearPresenceOverlay();
   clearCanvasSelection();
   state.draftPoints = [];
@@ -10570,6 +10572,7 @@ function resetSignedOutUserState() {
   state.newlyUnlockedTool = null;
   state.newlyUnlockedMasterPigments = false;
   if (wasPrivateStudio) {
+    wallTileCache.clear();
     clearPresenceOverlay();
     clearCanvasSelection();
   }

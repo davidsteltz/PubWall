@@ -171,13 +171,17 @@ export class CloudWallBridge {
     if (this.unsubStudioBookmarks) { this.unsubStudioBookmarks(); this.unsubStudioBookmarks = null; }
   }
 
+  detachStudioListeners() {
+    this.detachStudioStrokesListener();
+    this.detachStudioBookmarksListener();
+  }
+
   detachUserListeners() {
     if (this.unsubProfile) { this.unsubProfile(); this.unsubProfile = null; }
     if (this.unsubBookmarks) { this.unsubBookmarks(); this.unsubBookmarks = null; }
     if (this.unsubStaffRole) { this.unsubStaffRole(); this.unsubStaffRole = null; }
     if (this.unsubMyStudios) { this.unsubMyStudios(); this.unsubMyStudios = null; }
-    this.detachStudioStrokesListener();
-    this.detachStudioBookmarksListener();
+    this.detachStudioListeners();
     this.detachStaffListeners();
   }
 
