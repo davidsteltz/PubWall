@@ -1,5 +1,9 @@
 package com.example.ui.canvas
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -44,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,16 +60,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -74,6 +84,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AtelierPalette
@@ -137,7 +148,8 @@ fun PigmentCraftDrawer(
     stylusDetected: Boolean = false,
     surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE,
     isCurrentMediumCustomized: Boolean = false,
-    onResetMediumDefaults: (() -> Unit)? = null
+    onResetMediumDefaults: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null
 ) {
     val draftingKitUnlocked = allToolsUnlocked || DrawingTool.isDraftingKitUnlocked(totalStrokes)
     val streetKitUnlocked = allToolsUnlocked || DrawingTool.isStreetKitUnlocked(totalStrokes)
@@ -161,6 +173,66 @@ fun PigmentCraftDrawer(
     }
     val blueprintSlate = Color(0xFF2D4B73)
     val blueprintTint = Color(0xFF9AC2EE)
+    val drawerScrollState = rememberScrollState()
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 68.dp.toPx() }
+    val fastDragMinPx = with(density) { 28.dp.toPx() }
+    val fastVelocityPx = with(density) { 420.dp.toPx() }
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var isDraggingDismiss by remember { mutableStateOf(false) }
+    val visualOffsetY by animateFloatAsState(
+        targetValue = dragOffsetY,
+        animationSpec = if (isDraggingDismiss) snap() else spring(stiffness = Spring.StiffnessMediumLow),
+        label = "pigment_drawer_swipe_y"
+    )
+    LaunchedEffect(drawerScrollState.isScrollInProgress) {
+        if (!drawerScrollState.isScrollInProgress && dragOffsetY > 0f) {
+            val shouldDismiss = dragOffsetY >= dismissThresholdPx
+            isDraggingDismiss = false
+            dragOffsetY = 0f
+            if (shouldDismiss) latestOnDismiss?.invoke()
+        }
+    }
+    val swipeDismissConnection = remember(drawerScrollState, dismissThresholdPx, fastDragMinPx, fastVelocityPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (latestOnDismiss != null && source == NestedScrollSource.UserInput && dragOffsetY > 0f && available.y < 0f) {
+                    val next = (dragOffsetY + available.y).coerceAtLeast(0f)
+                    val consumedY = next - dragOffsetY
+                    dragOffsetY = next
+                    if (next <= 0f) isDraggingDismiss = false
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (latestOnDismiss != null && source == NestedScrollSource.UserInput && available.y > 0f && drawerScrollState.value == 0) {
+                    isDraggingDismiss = true
+                    dragOffsetY = (dragOffsetY + available.y).coerceAtLeast(0f)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (latestOnDismiss != null && dragOffsetY > 0f) {
+                    val shouldDismiss = dragOffsetY >= dismissThresholdPx ||
+                        (dragOffsetY >= fastDragMinPx && available.y >= fastVelocityPx)
+                    isDraggingDismiss = false
+                    dragOffsetY = 0f
+                    if (shouldDismiss) latestOnDismiss?.invoke()
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
 
     Surface(
         color = CharcoalPanel.copy(alpha = 0.97f),
@@ -171,14 +243,20 @@ fun PigmentCraftDrawer(
             .fillMaxWidth()
             .widthIn(max = if (isWideScreen) 580.dp else 460.dp)
             .heightIn(max = if (isWideScreen) 560.dp else 500.dp)
+            .graphicsLayer {
+                translationY = visualOffsetY
+                alpha = (1f - (visualOffsetY / 520f).coerceIn(0f, 0.22f))
+            }
+            .nestedScroll(swipeDismissConnection)
             .testTag("pigment_craft_drawer")
     ) {
-        Column(
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Box {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(drawerScrollState)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             if (onSelectTool != null) {
                 if (draftingKitUnlocked || streetKitUnlocked) {
                     Row(
@@ -802,6 +880,23 @@ fun PigmentCraftDrawer(
                 selectedBlendMode = selectedBlendMode,
                 surfaceTone = surfaceTone
             )
+            }
+            if (drawerScrollState.canScrollForward) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(22.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color(0xFF120F0D).copy(alpha = 0.52f)
+                                )
+                            )
+                        )
+                )
+            }
         }
     }
 }

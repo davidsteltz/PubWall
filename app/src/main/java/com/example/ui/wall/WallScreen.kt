@@ -2212,7 +2212,8 @@ fun WallScreen(
                         viewModel.resetCurrentMediumToDefaults()
                         soundEngine.playStudioTick()
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
+                    },
+                    onDismiss = { showPigmentDrawer = false }
                 )
             }
 

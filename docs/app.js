@@ -6208,6 +6208,9 @@ function renderHUD() {
   elPigmentDrawer.dataset.open = pigmentDrawerOpen ? "1" : "0";
   elPigmentDrawer.classList.toggle("hidden", !pigmentDrawerOpen);
   if (!pigmentDrawerOpen && wasPigmentDrawerOpen) {
+    if (typeof elPigmentDrawer._cleanupSwipeDrag === "function") {
+      elPigmentDrawer._cleanupSwipeDrag();
+    }
     lastSwatchPadSurfaceKey = "";
     clearSwatchPad({ releaseBacking: true });
   } else if (pigmentDrawerOpen) {
@@ -6220,6 +6223,7 @@ function renderHUD() {
       lastSwatchPadSurfaceKey = nextSwatchSurfaceKey;
       scheduleSwatchPadRender();
     }
+    requestAnimationFrame(updatePigmentDrawerScrollFade);
   }
   elPigmentToggle.classList.toggle("open", state.showPigments);
   elPigmentToggle.setAttribute("aria-expanded", state.showPigments ? "true" : "false");
@@ -11102,11 +11106,235 @@ function updateSwatchRowFade(rowEl) {
   rowEl.classList.toggle("can-scroll-right", canRight);
 }
 
+function updatePigmentDrawerScrollFade() {
+  if (!elPigmentDrawer || elPigmentDrawer.classList.contains("hidden")) {
+    if (elPigmentDrawer) elPigmentDrawer.classList.remove("can-scroll-down");
+    return;
+  }
+  const remaining = elPigmentDrawer.scrollHeight - elPigmentDrawer.clientHeight - elPigmentDrawer.scrollTop;
+  elPigmentDrawer.classList.toggle("can-scroll-down", remaining > 4);
+}
+
 function updateAllSwatchRowFades() {
   updateSwatchRowFade(elSwatchRow);
   updateSwatchRowFade(elMasterSwatchRow);
+  updatePigmentDrawerScrollFade();
 }
 
+function attachPigmentDrawerSwipeDismiss(drawerEl) {
+  if (!drawerEl || drawerEl.dataset.swipeBound === "1") return;
+  drawerEl.dataset.swipeBound = "1";
+
+  let tracking = false;
+  let dragging = false;
+  let dismissing = false;
+  let startX = 0;
+  let startY = 0;
+  let lastY = 0;
+  let startTime = 0;
+  let dismissTimer = null;
+  let activePointerCleanup = null;
+
+  const isInteractiveTarget = (target) => {
+    if (!(target instanceof Element)) return false;
+    return Boolean(
+      target.closest(
+        "button, input, textarea, select, a, .swatch-pad-frame, #swatch-pad-canvas, [role='button'], [role='radio'], [role='tab']"
+      )
+    );
+  };
+
+  const applyDragVisuals = (clampedY) => {
+    const p = Math.min(1, clampedY / 260);
+    const opacity = 1 - p * 0.22;
+    const bgAlpha = 0.83 - p * 0.16;
+    const blurPx = 14 + p * 6;
+    drawerEl.style.transform = `translateY(${clampedY}px)`;
+    drawerEl.style.opacity = opacity.toFixed(3);
+    drawerEl.style.backgroundColor = `rgba(36, 32, 29, ${bgAlpha.toFixed(3)})`;
+    drawerEl.style.backdropFilter = `blur(${blurPx.toFixed(1)}px)`;
+    drawerEl.style.webkitBackdropFilter = `blur(${blurPx.toFixed(1)}px)`;
+  };
+
+  const resetVisuals = () => {
+    drawerEl.classList.remove("dragging");
+    drawerEl.style.transform = "";
+    drawerEl.style.opacity = "";
+    drawerEl.style.backgroundColor = "";
+    drawerEl.style.backdropFilter = "";
+    drawerEl.style.webkitBackdropFilter = "";
+  };
+
+  drawerEl._cleanupSwipeDrag = () => {
+    if (dismissTimer) {
+      clearTimeout(dismissTimer);
+      dismissTimer = null;
+    }
+    if (activePointerCleanup) {
+      activePointerCleanup();
+      activePointerCleanup = null;
+    }
+    tracking = false;
+    dragging = false;
+    dismissing = false;
+    resetVisuals();
+  };
+
+  const finishDrag = () => {
+    if (!tracking) return;
+    tracking = false;
+    if (!dragging) return;
+    dragging = false;
+    const dy = Math.max(0, lastY - startY);
+    const dt = Math.max(1, performance.now() - startTime);
+    const velocity = dy / dt;
+    drawerEl.classList.remove("dragging");
+
+    if (dy >= 68 || (dy >= 32 && velocity >= 0.42)) {
+      dismissing = true;
+      drawerEl.style.transform = "translateY(100%)";
+      drawerEl.style.opacity = "0";
+      drawerEl.style.backdropFilter = "blur(6px)";
+      drawerEl.style.webkitBackdropFilter = "blur(6px)";
+      if (dismissTimer) clearTimeout(dismissTimer);
+      dismissTimer = setTimeout(() => {
+        dismissTimer = null;
+        dismissing = false;
+        resetVisuals();
+        if (state.showPigments) {
+          state.showPigments = false;
+          updateHud();
+        }
+      }, 160);
+    } else {
+      resetVisuals();
+    }
+  };
+
+  drawerEl.addEventListener("touchstart", (e) => {
+    if (dismissing || !state.showPigments) return;
+    if (e.touches.length !== 1) {
+      tracking = false;
+      if (dragging) {
+        dragging = false;
+        resetVisuals();
+      }
+      return;
+    }
+    if (isInteractiveTarget(e.target)) return;
+    if (drawerEl.scrollTop > 2) return;
+    const t = e.touches[0];
+    tracking = true;
+    dragging = false;
+    startX = t.clientX;
+    startY = t.clientY;
+    lastY = t.clientY;
+    startTime = performance.now();
+  }, { passive: true });
+
+  drawerEl.addEventListener("touchmove", (e) => {
+    if (!tracking || dismissing || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - startX;
+    const dy = t.clientY - startY;
+    lastY = t.clientY;
+
+    if (!dragging) {
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+        tracking = false;
+        return;
+      }
+      if (dy < -6) {
+        tracking = false;
+        return;
+      }
+      if (dy > 8 && drawerEl.scrollTop <= 1) {
+        dragging = true;
+        drawerEl.classList.add("dragging");
+      } else {
+        return;
+      }
+    }
+
+    if (e.cancelable) e.preventDefault();
+    applyDragVisuals(Math.max(0, dy));
+  }, { passive: false });
+
+  drawerEl.addEventListener("touchend", finishDrag, { passive: true });
+  drawerEl.addEventListener("touchcancel", () => {
+    tracking = false;
+    dragging = false;
+    if (!dismissing) resetVisuals();
+  }, { passive: true });
+
+  // Also support dragging down from empty space with mouse / pen
+  drawerEl.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "touch" || e.button !== 0 || dismissing || !state.showPigments) return;
+    if (isInteractiveTarget(e.target)) return;
+    // Ignore clicks on the native vertical scrollbar track on the right edge
+    if (drawerEl.scrollHeight > drawerEl.clientHeight) {
+      const rect = drawerEl.getBoundingClientRect();
+      if (e.clientX >= rect.right - 14) return;
+    }
+    if (activePointerCleanup) {
+      activePointerCleanup();
+      activePointerCleanup = null;
+    }
+    tracking = true;
+    dragging = false;
+    startX = e.clientX;
+    startY = e.clientY;
+    lastY = e.clientY;
+    startTime = performance.now();
+
+    const onMove = (ev) => {
+      if (!tracking || dismissing) return;
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      lastY = ev.clientY;
+      if (!dragging) {
+        if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+          cleanup();
+          tracking = false;
+          return;
+        }
+        if (dy < -6) {
+          cleanup();
+          tracking = false;
+          return;
+        }
+        if (dy > 7) {
+          dragging = true;
+          drawerEl.classList.add("dragging");
+        } else {
+          return;
+        }
+      }
+      applyDragVisuals(Math.max(0, dy));
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("blur", onUp);
+      activePointerCleanup = null;
+    };
+    const onUp = () => {
+      cleanup();
+      finishDrag();
+    };
+    activePointerCleanup = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("blur", onUp);
+  });
+}
+
+if (elPigmentDrawer) {
+  elPigmentDrawer.addEventListener("scroll", updatePigmentDrawerScrollFade, { passive: true });
+  attachPigmentDrawerSwipeDismiss(elPigmentDrawer);
+}
 if (elSwatchRow) {
   elSwatchRow.addEventListener("scroll", () => updateSwatchRowFade(elSwatchRow), { passive: true });
 }

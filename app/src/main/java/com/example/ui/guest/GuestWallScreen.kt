@@ -2577,7 +2577,8 @@ fun GuestWallScreen(
                             strokeOpacity,
                             selectedBlendMode
                         ).isDefaultFor(selectedTool),
-                        onResetMediumDefaults = { resetCurrentMediumToDefaults() }
+                        onResetMediumDefaults = { resetCurrentMediumToDefaults() },
+                        onDismiss = { showPigmentDrawer = false }
                     )
                 }
 
