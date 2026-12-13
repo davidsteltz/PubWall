@@ -77,6 +77,7 @@ const WALL_SEED_CHECK_COOLDOWN_MS = 5 * 60 * 1000;
 const WALL_SEED_REFRESH_MS = 4 * 60 * 60 * 1000;
 const ADMIRES_REFRESH_MS = 5 * 60 * 1000;
 const NAV_TIP_KEY = "pubwall_nav_tip_dismissed_v1";
+const SIGNIN_NUDGE_DISMISSED_KEY = "pubwall_signin_nudge_dismissed_v1";
 const MINIMAP_POS_KEY = "pubwall_minimap_pos_v1";
 const GRID_STYLE_KEY = "pubwall_grid_style_v1";
 const COOKIE_NAME = "pubwall_device_id";
@@ -575,7 +576,9 @@ const state = {
   serverQuotaExceeded: false,
   serverQuotaDismissed: false,
   sessionLocalStrokes: 0,
-  localBannerSnoozed: false,
+  signInNudgeDismissed: (() => {
+    try { return localStorage.getItem(SIGNIN_NUDGE_DISMISSED_KEY) === "1"; } catch { return false; }
+  })(),
   adminReports: [],
   adminArtists: [],
   staffMembers: [],
@@ -1765,9 +1768,9 @@ if (elRedoBtn) {
 const elGazerBtn = document.getElementById("btn-gazer");
 const elSignInBtn = document.getElementById("btn-signin");
 const elLocalOnlyBar = document.getElementById("local-only-bar");
+const elLocalOnlyBadge = document.getElementById("local-only-badge");
 const elLocalOnlyText = document.getElementById("local-only-text");
 const elLocalBarSignInBtn = document.getElementById("btn-local-bar-signin");
-const elLocalBarDismissBtn = document.getElementById("btn-local-bar-dismiss");
 const elServerQuotaBar = document.getElementById("server-quota-bar");
 const elDismissServerQuotaBtn = document.getElementById("btn-dismiss-server-quota");
 const elBanner = document.getElementById("status-banner");
@@ -3496,19 +3499,19 @@ async function finishDraftStroke() {
     recordRecentMark(markCenterX, markCenterY, state.camera.zoom, payload.toolId);
 
     state.sessionLocalStrokes += 1;
-    const shouldNudgeSignIn =
-      state.sessionLocalStrokes === 3 ||
-      (state.sessionLocalStrokes > 3 && (state.sessionLocalStrokes - 3) % 5 === 0);
-    if (state.sessionLocalStrokes === 1 || shouldNudgeSignIn) {
-      state.localBannerSnoozed = false;
-    }
+    const shouldShowNudgePopup =
+      state.sessionLocalStrokes === 3 &&
+      !state.signInNudgeDismissed &&
+      !state.wallGazer &&
+      !state.activeModal;
 
     const unlockedNow = DRAWING_TOOLS.find(
       (t) => !prevUnlocked.has(t.id) && isToolUnlocked(t, localStore.profile.totalStrokes, localStore.profile.activeDays)
     );
     if (unlockedNow) state.newlyUnlockedTool = unlockedNow;
 
-    if (shouldNudgeSignIn && !state.wallGazer && !state.activeModal) {
+    if (shouldShowNudgePopup) {
+      dismissLocalSignInNudge();
       openModal("local_signin_nudge");
     }
   }
@@ -5306,12 +5309,18 @@ function renderHUD() {
     elServerQuotaBar.classList.toggle("hidden", !state.serverQuotaExceeded || state.serverQuotaDismissed);
   }
 
-  // Persistent Local-Only Warning Bar while signed out with local drawings
+  // Persistent Sign-In Bar along the top while signed out
   if (elLocalOnlyBar && elLocalOnlyText) {
-    const showLocalBar = !state.user && !state.wallGazer && unsyncedLocalCount > 0 && !state.localBannerSnoozed;
+    const showLocalBar = !state.user && !state.wallGazer;
     elLocalOnlyBar.classList.toggle("hidden", !showLocalBar);
     if (showLocalBar) {
-      elLocalOnlyText.textContent = `${unsyncedLocalCount} stroke${unsyncedLocalCount === 1 ? "" : "s"} saved only on this device — sign in to add ${unsyncedLocalCount === 1 ? "it" : "them"} to the live wall.`;
+      elLocalOnlyBar.classList.toggle("is-idle", unsyncedLocalCount === 0);
+      if (elLocalOnlyBadge) {
+        elLocalOnlyBadge.textContent = unsyncedLocalCount > 0 ? "Local Only" : "Local Mode";
+      }
+      elLocalOnlyText.textContent = unsyncedLocalCount > 0
+        ? `${unsyncedLocalCount} stroke${unsyncedLocalCount === 1 ? "" : "s"} saved only on this device — sign in to add ${unsyncedLocalCount === 1 ? "it" : "them"} to the live wall.`
+        : "Drawing locally on this device — sign in to publish to the live wall.";
     }
   }
 
@@ -7066,6 +7075,9 @@ function closeModal() {
     try { activeRenameInput.blur(); } catch {}
   }
   stopTimelapse();
+  if (state.activeModal === "local_signin_nudge") {
+    dismissLocalSignInNudge();
+  }
   const wasAdmin = state.activeModal === "admin";
   state.activeModal = null;
   lastRenderedModalType = null;
@@ -9034,6 +9046,9 @@ function renderModal(options = {}) {
       state.inspectedArtist = null;
       state.inspectedStroke = null;
       state.newlyUnlockedTool = null;
+      state.sessionLocalStrokes = 0;
+      state.signInNudgeDismissed = false;
+      try { localStorage.removeItem(SIGNIN_NUDGE_DISMISSED_KEY); } catch { /* ignore */ }
       closeModal();
       renderCanvas();
       renderHUD();
@@ -9054,13 +9069,17 @@ function renderModal(options = {}) {
     const signInNowBtn = document.getElementById("btn-local-nudge-signin");
     if (signInNowBtn) {
       signInNowBtn.onclick = () => {
+        dismissLocalSignInNudge();
         closeModal();
         triggerGoogleSignIn();
       };
     }
     const laterBtn = document.getElementById("btn-local-nudge-later");
     if (laterBtn) {
-      laterBtn.onclick = closeModal;
+      laterBtn.onclick = () => {
+        dismissLocalSignInNudge();
+        closeModal();
+      };
     }
   } else if (state.activeModal === "private_studios") {
     const managedStudio = state.managingStudioId
@@ -9693,7 +9712,6 @@ async function initOptionalFirebase() {
         closeModal();
       }
       state.sessionLocalStrokes = 0;
-      state.localBannerSnoozed = false;
       try {
         await cloud.ensureProfile(user);
       } catch (err) {
@@ -9842,11 +9860,9 @@ if (elRedoBtn) elRedoBtn.onclick = redoLastStroke;
 if (elResetMediumBtn) elResetMediumBtn.onclick = resetCurrentMediumDefaults;
 elSignInBtn.onclick = triggerGoogleSignIn;
 if (elLocalBarSignInBtn) elLocalBarSignInBtn.onclick = triggerGoogleSignIn;
-if (elLocalBarDismissBtn) {
-  elLocalBarDismissBtn.onclick = () => {
-    state.localBannerSnoozed = true;
-    renderHUD();
-  };
+function dismissLocalSignInNudge() {
+  state.signInNudgeDismissed = true;
+  try { localStorage.setItem(SIGNIN_NUDGE_DISMISSED_KEY, "1"); } catch { /* ignore */ }
 }
 function dismissNavTip() {
   state.showNavTip = false;

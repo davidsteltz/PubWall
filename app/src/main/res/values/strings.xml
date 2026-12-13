@@ -90,6 +90,8 @@
     <string name="clear_device_data_title">Clear Local Device Data?</string>
     <string name="clear_device_data_message">This erases your local device cookie ID, saved on-device strokes, hourly quota counter, and local tool progression. This does not affect any signed-in cloud account.</string>
     <string name="clear_device_data_confirm">Clear Local Data</string>
+    <string name="local_mode_badge">LOCAL MODE</string>
+    <string name="local_mode_banner_text">Drawing locally on this device — sign in to publish to the live wall.</string>
     <string name="local_only_badge">LOCAL ONLY</string>
     <string name="local_only_banner_text">%1$d stroke(s) saved only on this device — sign in to publish to the live wall.</string>
     <string name="local_only_banner_dismiss_desc">Temporarily hide local-only reminder</string>

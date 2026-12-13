@@ -256,6 +256,14 @@ class LocalDeviceWallStore(context: Context) {
         prefs.edit().putBoolean(KEY_NAV_TIP_DISMISSED, true).apply()
     }
 
+    fun isSignInNudgeDismissed(): Boolean {
+        return prefs.getBoolean(KEY_SIGNIN_NUDGE_DISMISSED, false)
+    }
+
+    fun dismissSignInNudge() {
+        prefs.edit().putBoolean(KEY_SIGNIN_NUDGE_DISMISSED, true).apply()
+    }
+
     fun loadGridStyleId(): String {
         return prefs.getString(KEY_GRID_STYLE, "square") ?: "square"
     }
@@ -440,6 +448,7 @@ class LocalDeviceWallStore(context: Context) {
         private const val KEY_STROKES_JSON = "local_strokes_json"
         private const val KEY_PUBLISHED_IDS = "published_stroke_ids"
         private const val KEY_NAV_TIP_DISMISSED = "nav_tip_dismissed"
+        private const val KEY_SIGNIN_NUDGE_DISMISSED = "signin_nudge_dismissed"
         private const val KEY_PERF_LIVE_WALL = "perf_live_wall_stream"
         private const val KEY_PERF_LIVE_ADMIRES = "perf_live_admires_stream"
         private const val KEY_PERF_ANIMATIONS = "perf_animations_enabled"

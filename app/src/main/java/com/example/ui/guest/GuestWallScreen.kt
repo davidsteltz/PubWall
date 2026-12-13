@@ -332,8 +332,10 @@ fun GuestWallScreen(
     var activeGuide by remember { mutableStateOf<com.example.data.DraftingGuide?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var sessionLocalStrokes by remember { mutableIntStateOf(0) }
+    var signInNudgeDismissed by remember(localStore) {
+        mutableStateOf(localStore.isSignInNudgeDismissed())
+    }
     var showLocalNudgeDialog by remember { mutableStateOf(false) }
-    var localBannerSnoozed by remember { mutableStateOf(false) }
 
     val isGazer = guestMode == GuestWallMode.WALL_GAZER
 
@@ -1270,12 +1272,9 @@ fun GuestWallScreen(
                         toolId = selectedTool.id
                     )
                     sessionLocalStrokes += 1
-                    val shouldNudge = sessionLocalStrokes == 3 ||
-                        (sessionLocalStrokes > 3 && (sessionLocalStrokes - 3) % 5 == 0)
-                    if (sessionLocalStrokes == 1 || shouldNudge) {
-                        localBannerSnoozed = false
-                    }
-                    if (shouldNudge && !isSigningIn) {
+                    if (sessionLocalStrokes == 3 && !signInNudgeDismissed && !isSigningIn) {
+                        signInNudgeDismissed = true
+                        localStore.dismissSignInNudge()
                         showLocalNudgeDialog = true
                     }
                     if (unlocked != null) {
@@ -1501,40 +1500,49 @@ fun GuestWallScreen(
                 }
             }
 
-            // Persistent Local-Only Warning Banner while signed out with local drawings
+            // Persistent Sign-In Bar along the top while signed out
             val localDraftCount = localState.strokes.size
             AnimatedVisibility(
-                visible = !isGazer && localDraftCount > 0 && !localBannerSnoozed,
+                visible = !isGazer,
                 enter = slideInVertically { -it / 2 } + fadeIn(),
                 exit = slideOutVertically { -it / 2 } + fadeOut()
             ) {
                 Surface(
-                    color = EspressoInk.copy(alpha = 0.96f),
+                    color = EspressoInk.copy(alpha = 0.94f),
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.5.dp, TerracottaPrimary),
-                    shadowElevation = 8.dp,
+                    border = BorderStroke(
+                        width = if (localDraftCount > 0) 1.5.dp else 1.dp,
+                        color = if (localDraftCount > 0) TerracottaPrimary else OchreGold.copy(alpha = 0.55f)
+                    ),
+                    shadowElevation = 6.dp,
                     modifier = Modifier
                         .widthIn(max = 560.dp)
                         .testTag("guest_local_only_banner")
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                        modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Surface(
-                            color = TerracottaPrimary,
+                            color = if (localDraftCount > 0) TerracottaPrimary else OchreGold.copy(alpha = 0.22f),
                             shape = RoundedCornerShape(50)
                         ) {
                             Text(
-                                text = stringResource(R.string.local_only_badge),
+                                text = stringResource(
+                                    if (localDraftCount > 0) R.string.local_only_badge else R.string.local_mode_badge
+                                ),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = LimestonePaperLight,
+                                color = if (localDraftCount > 0) LimestonePaperLight else OchreGold,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
                         Text(
-                            text = stringResource(R.string.local_only_banner_text, localDraftCount),
+                            text = if (localDraftCount > 0) {
+                                stringResource(R.string.local_only_banner_text, localDraftCount)
+                            } else {
+                                stringResource(R.string.local_mode_banner_text)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = LimestonePaperLight,
                             modifier = Modifier.weight(1f, fill = false)
@@ -1555,19 +1563,6 @@ fun GuestWallScreen(
                             Text(
                                 text = stringResource(R.string.action_sign_in_short),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                            )
-                        }
-                        IconButton(
-                            onClick = { localBannerSnoozed = true },
-                            modifier = Modifier
-                                .size(32.dp)
-                                .testTag("guest_local_banner_dismiss")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = stringResource(R.string.local_only_banner_dismiss_desc),
-                                tint = LimestonePaperLight.copy(alpha = 0.72f),
-                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -2727,6 +2722,8 @@ fun GuestWallScreen(
                 selectedArea = null
                 localState = localStore.clearAllLocalData()
                 redoStack.clear()
+                sessionLocalStrokes = 0
+                signInNudgeDismissed = false
                 savedCorners = localStore.loadLocalBookmarks()
                 selectedTool = DrawingTool.GRAPHITE_PENCIL
                 selectedColorArgb = AtelierPalette.defaultColorArgb
@@ -2744,10 +2741,14 @@ fun GuestWallScreen(
             localStrokeCount = localState.strokes.size,
             isSigningIn = isSigningIn,
             onSignIn = {
+                signInNudgeDismissed = true
+                localStore.dismissSignInNudge()
                 showLocalNudgeDialog = false
                 triggerGoogleSignIn()
             },
             onKeepDrawingLocally = {
+                signInNudgeDismissed = true
+                localStore.dismissSignInNudge()
                 showLocalNudgeDialog = false
             }
         )
