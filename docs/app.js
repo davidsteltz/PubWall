@@ -1,4 +1,4 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=48";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=49";
 import { exportStrokesAsSvg } from "./svg-export.js?v=1";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=26";
 import { StudioSoundEngine } from "./studio-audio.js?v=43";
@@ -8065,6 +8065,10 @@ function closeModal() {
   state.deleteReauthPassword = "";
   state.deleteError = "";
   state.deleteBusy = false;
+  state.studioLinkPwOpen = false;
+  state.studioLinkBusy = false;
+  state.studioLinkError = "";
+  state.studioLinkSuccess = "";
   lastRenderedModalType = null;
   lastRenderedModalHtml = "";
   modalPointerActive = false;

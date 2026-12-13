@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.WallRepository
@@ -178,6 +179,7 @@ fun SelectedAreaInspectorCard(
                 }
             }
 
+            val hasExportAndDelete = onExportSvg != null && deletableStrokes.isNotEmpty()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -202,7 +204,8 @@ fun SelectedAreaInspectorCard(
                     Text(
                         text = stringResource(R.string.selected_area_zoom_action),
                         color = EspressoInk,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -226,12 +229,13 @@ fun SelectedAreaInspectorCard(
                         Text(
                             text = stringResource(R.string.selection_export_svg),
                             color = EspressoInk,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                if (deletableStrokes.isNotEmpty()) {
+                if (deletableStrokes.isNotEmpty() && !hasExportAndDelete) {
                     Button(
                         onClick = { onRequestDelete(deletableStrokes) },
                         shape = RoundedCornerShape(12.dp),
@@ -256,9 +260,41 @@ fun SelectedAreaInspectorCard(
                             } else {
                                 stringResource(R.string.selected_area_delete_mine, deletableStrokes.size)
                             },
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+            }
+
+            if (hasExportAndDelete) {
+                Button(
+                    onClick = { onRequestDelete(deletableStrokes) },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TerracottaPrimary,
+                        contentColor = LimestonePaperLight
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("selected_area_delete_button")
+                ) {
+                    Icon(
+                        imageVector = PubWallIcons.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (canModerate) {
+                            stringResource(R.string.selected_area_delete_all, deletableStrokes.size)
+                        } else {
+                            stringResource(R.string.selected_area_delete_mine, deletableStrokes.size)
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

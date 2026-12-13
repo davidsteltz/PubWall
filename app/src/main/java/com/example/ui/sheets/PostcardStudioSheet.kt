@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,7 +42,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,8 +58,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.StudioSurfaceTone
 import com.example.data.WallStroke
@@ -90,7 +92,8 @@ fun PostcardStudioSheet(
     var options by remember { mutableStateOf(PostcardOptions()) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(options, strokes, camera, viewportSizePx, surfaceTone, studioTitle) {
+    val strokesKey = strokes.size to strokes.lastOrNull()?.id
+    LaunchedEffect(options, strokesKey, camera, viewportSizePx, surfaceTone, studioTitle) {
         val rendered = withContext(Dispatchers.Default) {
             runCatching {
                 PostcardExporter.renderPreviewBitmap(
@@ -103,20 +106,8 @@ fun PostcardStudioSheet(
                 )
             }.getOrNull()
         }
-        val prev = previewBitmap
-        previewBitmap = rendered
-        if (prev != null && prev != rendered && !prev.isRecycled) {
-            prev.recycle()
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            val bm = previewBitmap
-            previewBitmap = null
-            if (bm != null && !bm.isRecycled) {
-                bm.recycle()
-            }
+        if (rendered != null) {
+            previewBitmap = rendered
         }
     }
 
@@ -256,10 +247,14 @@ fun PostcardStudioSheet(
                             )
                             Text(
                                 text = frame.label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 13.sp
+                                ),
                                 color = EspressoInk,
                                 textAlign = TextAlign.Center,
-                                maxLines = 1
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -273,7 +268,9 @@ fun PostcardStudioSheet(
                 color = EspressoInk.copy(alpha = 0.62f)
             )
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilterChip(

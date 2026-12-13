@@ -2900,7 +2900,11 @@ class WallViewModel(
         }
     }
 
-    fun joinStudioByInviteCode(rawCode: String, onJoined: (PrivateStudio) -> Unit = {}) {
+    fun joinStudioByInviteCode(
+        rawCode: String,
+        onError: () -> Unit = {},
+        onJoined: (PrivateStudio) -> Unit = {}
+    ) {
         val studioRepo = privateStudioRepository ?: return
         if (_uiState.value.isStudioActionBusy) return
         _uiState.update { it.copy(isStudioActionBusy = true) }
@@ -2920,6 +2924,7 @@ class WallViewModel(
                 onJoined(joined)
             }.onFailure { err ->
                 showNotice(err.localizedMessage ?: "Could not join studio with that code.")
+                onError()
             }
         }
     }

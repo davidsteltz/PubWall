@@ -307,11 +307,17 @@ fun WallScreen(
         if (!code.isNullOrBlank() && uiState.profile.guidelinesAccepted) {
             prefillInviteCode = code
             onConsumeStudioInviteCode()
-            viewModel.joinStudioByInviteCode(code) { joined ->
-                prefillInviteCode = ""
-                showPrivateStudiosSheet = false
-                viewModel.showNotice("Stepped into Private Studio \"${joined.name}\"!")
-            }
+            viewModel.joinStudioByInviteCode(
+                rawCode = code,
+                onError = {
+                    showPrivateStudiosSheet = true
+                },
+                onJoined = { joined ->
+                    prefillInviteCode = ""
+                    showPrivateStudiosSheet = false
+                    viewModel.showNotice("Stepped into Private Studio \"${joined.name}\"!")
+                }
+            )
         }
     }
     var showAtlasSheet by remember { mutableStateOf(false) }

@@ -185,8 +185,13 @@ export class CloudWallBridge {
       onAuthStateChange(user);
     });
 
-    // Complete any pending signInWithRedirect flow (e.g. mobile Safari or popup-blocked browsers)
-    authMod.getRedirectResult(this.auth).catch((err) => {
+    // Complete any pending signInWithRedirect / linkWithRedirect flow (e.g. mobile Safari or popup-blocked browsers)
+    authMod.getRedirectResult(this.auth).then(async (result) => {
+      if (result?.user) {
+        try { await result.user.reload(); } catch {}
+        onAuthStateChange(result.user);
+      }
+    }).catch((err) => {
       if (typeof onRedirectError === "function") {
         onRedirectError(err);
       }
