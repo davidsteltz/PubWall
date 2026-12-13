@@ -67,6 +67,7 @@ fun KeyboardShortcutsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val holdSpaceLabel = stringResource(R.string.shortcuts_key_hold_space)
     val undoKeyLabel = stringResource(R.string.shortcuts_key_undo)
+    val redoKeyLabel = stringResource(R.string.shortcuts_key_redo)
 
     val modeShortcuts = listOf(
         ShortcutItem(listOf("D"), R.string.shortcuts_draw_mode),
@@ -80,6 +81,7 @@ fun KeyboardShortcutsSheet(
     val canvasShortcuts = listOf(
         ShortcutItem(listOf("B"), R.string.shortcuts_pigment_drawer),
         ShortcutItem(listOf(undoKeyLabel), R.string.shortcuts_undo_stroke),
+        ShortcutItem(listOf(redoKeyLabel), R.string.shortcuts_redo_stroke),
         ShortcutItem(listOf("Esc"), R.string.shortcuts_close_dismiss),
         ShortcutItem(listOf("?"), R.string.shortcuts_toggle_guide)
     )

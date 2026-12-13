@@ -105,7 +105,9 @@ fun PigmentCraftDrawer(
     onSelectDraftingGuide: ((DraftingGuideType?) -> Unit)? = null,
     allToolsUnlocked: Boolean = false,
     stylusDetected: Boolean = false,
-    surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE
+    surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE,
+    isCurrentMediumCustomized: Boolean = false,
+    onResetMediumDefaults: (() -> Unit)? = null
 ) {
     val draftingKitUnlocked = allToolsUnlocked || DrawingTool.isDraftingKitUnlocked(totalStrokes)
     val streetKitUnlocked = allToolsUnlocked || DrawingTool.isStreetKitUnlocked(totalStrokes)
@@ -711,6 +713,39 @@ fun PigmentCraftDrawer(
                                 ),
                                 color = if (active) Color.White else LimestonePaperLight.copy(alpha = 0.9f),
                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+                if (onResetMediumDefaults != null) {
+                    Surface(
+                        color = if (isCurrentMediumCustomized) CharcoalPanelElevated else CharcoalPanelElevated.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isCurrentMediumCustomized) OchreGold.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.1f)
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = isCurrentMediumCustomized, onClick = onResetMediumDefaults)
+                            .minimumInteractiveComponentSize()
+                            .testTag("reset_medium_defaults_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = PubWallIcons.RestartAlt,
+                                contentDescription = stringResource(R.string.medium_reset_defaults_desc),
+                                tint = if (isCurrentMediumCustomized) OchreGold else LimestonePaperLight.copy(alpha = 0.35f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.medium_reset_defaults),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isCurrentMediumCustomized) LimestonePaperLight else LimestonePaperLight.copy(alpha = 0.38f)
                             )
                         }
                     }

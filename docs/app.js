@@ -341,6 +341,86 @@ function formatRelativeMarkTime(tsMs) {
   return new Date(tsMs).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+const MEDIUM_SETTINGS_KEY = "pubwall_medium_settings_v1";
+const MAX_REDO_STACK = 30;
+
+function loadAllMediumSettings() {
+  try {
+    const raw = localStorage.getItem(MEDIUM_SETTINGS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+let mediumSettingsMap = loadAllMediumSettings();
+
+function clampMediumSettings(tool, raw) {
+  const minW = Number(tool?.minWidth) || 1;
+  const maxW = Number(tool?.maxWidth) || 32;
+  const defW = Number(tool?.defaultWidth) || 4;
+  const defO = Number(tool?.defaultOpacity) || 0.85;
+  const width = Number.isFinite(Number(raw?.width))
+    ? Math.max(minW, Math.min(maxW, Number(raw.width)))
+    : defW;
+  const opacity = Number.isFinite(Number(raw?.opacity))
+    ? Math.max(0.15, Math.min(1, Number(raw.opacity)))
+    : defO;
+  const blend = BLEND_MODES.some((m) => m.id === raw?.blend) ? raw.blend : "normal";
+  return { width, opacity, blend };
+}
+
+function getMediumSettings(tool) {
+  if (!tool) return { width: 4, opacity: 0.85, blend: "normal" };
+  return clampMediumSettings(tool, mediumSettingsMap[tool.id]);
+}
+
+function isMediumCustomized(tool, width, opacity, blend) {
+  if (!tool) return false;
+  return (
+    Math.abs(Number(width) - Number(tool.defaultWidth)) > 0.05 ||
+    Math.abs(Number(opacity) - Number(tool.defaultOpacity)) > 0.005 ||
+    (blend || "normal") !== "normal"
+  );
+}
+
+function persistMediumSettingsMap() {
+  try {
+    if (Object.keys(mediumSettingsMap).length === 0) {
+      localStorage.removeItem(MEDIUM_SETTINGS_KEY);
+    } else {
+      localStorage.setItem(MEDIUM_SETTINGS_KEY, JSON.stringify(mediumSettingsMap));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function saveMediumSettings(tool, width, opacity, blend) {
+  if (!tool) return;
+  const clamped = clampMediumSettings(tool, { width, opacity, blend });
+  if (!isMediumCustomized(tool, clamped.width, clamped.opacity, clamped.blend)) {
+    if (tool.id in mediumSettingsMap) {
+      delete mediumSettingsMap[tool.id];
+      persistMediumSettingsMap();
+    }
+    return;
+  }
+  mediumSettingsMap[tool.id] = {
+    width: Number(clamped.width.toFixed(2)),
+    opacity: Number(clamped.opacity.toFixed(3)),
+    blend: clamped.blend
+  };
+  persistMediumSettingsMap();
+}
+
+function clearAllMediumSettings() {
+  mediumSettingsMap = {};
+  persistMediumSettingsMap();
+}
+
 function escapeHtml(str) {
   return String(str || "")
     .replace(/&/g, "&amp;")
@@ -352,6 +432,8 @@ function escapeHtml(str) {
 // --- Application State ---
 const localStore = loadLocalStore();
 const cloud = new CloudWallBridge();
+const initialSelectedTool = toolById(localStore.profile.selectedTool);
+const initialMediumSettings = getMediumSettings(initialSelectedTool);
 
 // Parse optional shareable spot link query params (?x=420&y=-180&z=1.2)
 const urlSpot = (() => {
@@ -419,16 +501,17 @@ const state = {
   showPinComposer: false,
   mode: "draw", // "draw" | "pan" | "zoom"
   wallGazer: false,
-  selectedTool: toolById(localStore.profile.selectedTool),
+  selectedTool: initialSelectedTool,
   selectedColor: localStore.profile.selectedColor,
-  strokeWidth: toolById(localStore.profile.selectedTool).defaultWidth,
-  strokeOpacity: toolById(localStore.profile.selectedTool).defaultOpacity,
-  selectedBlendMode: "normal",
+  strokeWidth: initialMediumSettings.width,
+  strokeOpacity: initialMediumSettings.opacity,
+  selectedBlendMode: initialMediumSettings.blend,
+  redoStack: [],
   activeStencil: null,
   activeGuide: null,
-  activeKitTab: toolById(localStore.profile.selectedTool).isSecretKit
+  activeKitTab: initialSelectedTool.isSecretKit
     ? "street"
-    : toolById(localStore.profile.selectedTool).isDraftingKit
+    : initialSelectedTool.isDraftingKit
       ? "drafting"
       : "atelier",
   camera: urlSpot ? { ...urlSpot } : {
@@ -749,6 +832,13 @@ function attachActiveStudioListeners(studioId) {
   );
 }
 
+function applyMediumSettings(tool) {
+  const remembered = getMediumSettings(tool);
+  state.strokeWidth = remembered.width;
+  state.strokeOpacity = remembered.opacity;
+  state.selectedBlendMode = remembered.blend;
+}
+
 function clampPublicSelectionIfNeeded() {
   const p = activeProfile();
   if (!isToolUnlocked(state.selectedTool, p.totalStrokes, p.activeDays)) {
@@ -756,8 +846,7 @@ function clampPublicSelectionIfNeeded() {
     if (!isToolUnlocked(state.selectedTool, p.totalStrokes, p.activeDays)) {
       state.selectedTool = toolById("graphite_pencil");
     }
-    state.strokeWidth = state.selectedTool.defaultWidth;
-    state.strokeOpacity = state.selectedTool.defaultOpacity;
+    applyMediumSettings(state.selectedTool);
   }
   if (!isStreetKitUnlocked(p.totalStrokes)) {
     if (state.activeKitTab === "street") state.activeKitTab = "atelier";
@@ -781,6 +870,7 @@ function enterPublicWall(announce = true) {
     state.studioBookmarks = [];
     state.studioWatermarkMs = 0;
     state.knownStudioIds = null;
+    state.redoStack = [];
     clearPresenceOverlay();
     clearCanvasSelection();
     state.draftPoints = [];
@@ -808,6 +898,7 @@ function enterPrivateStudio(studioId, announce = true) {
   }
   state.activeSpace = studioId;
   state.knownStudioIds = null;
+  state.redoStack = [];
   clearPresenceOverlay();
   clearCanvasSelection();
   state.draftPoints = [];
@@ -910,8 +1001,7 @@ function applyPerformanceSettings(next) {
 
 if (!isToolUnlocked(state.selectedTool, localStore.profile.totalStrokes, localStore.profile.activeDays)) {
   state.selectedTool = toolById("graphite_pencil");
-  state.strokeWidth = state.selectedTool.defaultWidth;
-  state.strokeOpacity = state.selectedTool.defaultOpacity;
+  applyMediumSettings(state.selectedTool);
 }
 if (isMasterPigment(state.selectedColor) && !isMasterPaletteUnlocked(localStore.profile.totalStrokes, localStore.profile.activeDays)) {
   state.selectedColor = ATELIER_PIGMENTS[0].argb;
@@ -1664,9 +1754,13 @@ const elStudioBtn = document.getElementById("btn-studio");
 const elQuotaBtn = document.getElementById("btn-quota");
 const elQuotaLabel = document.getElementById("quota-label");
 const elUndoBtn = document.getElementById("btn-undo");
+const elRedoBtn = document.getElementById("btn-redo");
 const IS_MAC_PLATFORM = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
 if (elUndoBtn) {
   elUndoBtn.title = IS_MAC_PLATFORM ? "Undo last stroke (⌘Z)" : "Undo last stroke (Ctrl+Z)";
+}
+if (elRedoBtn) {
+  elRedoBtn.title = IS_MAC_PLATFORM ? "Redo undone stroke (⌘⇧Z)" : "Redo undone stroke (Ctrl+Y)";
 }
 const elGazerBtn = document.getElementById("btn-gazer");
 const elSignInBtn = document.getElementById("btn-signin");
@@ -1708,6 +1802,7 @@ const elNibPreviewCanvas = document.getElementById("nib-preview-canvas");
 const elNibPreviewTool = document.getElementById("nib-preview-tool");
 const elNibPressurePill = document.getElementById("nib-pressure-pill");
 const elBlendRow = document.getElementById("blend-row");
+const elResetMediumBtn = document.getElementById("btn-reset-medium");
 const elDock = document.getElementById("atelier-dock");
 const elGazerBar = document.getElementById("gazer-bar");
 const elGazerStrollBtn = document.getElementById("btn-gazer-stroll");
@@ -3272,6 +3367,7 @@ async function finishDraftStroke() {
 
   const prepared = simplifyPoints(raw);
   if (prepared.length < 2) return;
+  if (state.redoStack.length > 0) state.redoStack = [];
 
   const xs = prepared.map((p) => Number(p.x.toFixed(2)));
   const ys = prepared.map((p) => Number(p.y.toFixed(2)));
@@ -3422,8 +3518,15 @@ async function finishDraftStroke() {
 }
 
 let undoInFlight = false;
+let redoInFlight = false;
+
+function pushRedoSnapshot(stroke) {
+  if (!stroke || !Array.isArray(stroke.pointsX) || stroke.pointsX.length < 2) return;
+  state.redoStack = [...state.redoStack, { ...stroke }].slice(-MAX_REDO_STACK);
+}
+
 async function undoLastStroke() {
-  if (undoInFlight) return;
+  if (undoInFlight || redoInFlight) return;
   undoInFlight = true;
   try {
     const activeStudio = activePrivateStudio();
@@ -3438,6 +3541,7 @@ async function undoLastStroke() {
         await cloud.deletePrivateStroke(activeStudio.id, myLatest.id);
         state.studioStrokes = state.studioStrokes.filter((s) => s.id !== myLatest.id);
         saveStudioCache(activeStudio.id, state.studioStrokes, state.studioWatermarkMs);
+        pushRedoSnapshot(myLatest);
         showNotice("Undid last studio stroke.");
       } catch (err) {
         showNotice(err?.message || "Could not undo studio stroke.");
@@ -3462,6 +3566,7 @@ async function undoLastStroke() {
         state.cloudStrokes = state.cloudStrokes.filter((s) => s.id !== myLatest.id);
         rebuildMergedCloudStrokes();
         scheduleSaveStrokeCache();
+        pushRedoSnapshot(myLatest);
         showNotice("Undid last stroke and refunded quota.");
       } catch (err) {
         showNotice(err?.message || "Could not undo stroke.");
@@ -3475,12 +3580,135 @@ async function undoLastStroke() {
       }
       localStore.publishedIds = localStore.publishedIds.filter((id) => id !== removed.id);
       saveLocalStore(localStore);
+      pushRedoSnapshot(removed);
       showNotice("Undid last stroke and refunded quota.");
     }
     renderCanvas();
     renderHUD();
   } finally {
     undoInFlight = false;
+    renderHUD();
+  }
+}
+
+async function redoLastStroke() {
+  if (redoInFlight || undoInFlight || !state.redoStack.length) return;
+  const activeStudio = activePrivateStudio();
+  if (activeStudio && isCurrentSpaceReadOnly()) {
+    showNotice("This studio is currently read-only.");
+    return;
+  }
+  const strokeToRestore = state.redoStack[state.redoStack.length - 1];
+  state.redoStack = state.redoStack.slice(0, -1);
+  redoInFlight = true;
+  renderHUD();
+
+  const xs = Array.isArray(strokeToRestore.pointsX) ? strokeToRestore.pointsX : [];
+  const ys = Array.isArray(strokeToRestore.pointsY) ? strokeToRestore.pointsY : [];
+  const ps = Array.isArray(strokeToRestore.pointsP) && strokeToRestore.pointsP.length === xs.length
+    ? strokeToRestore.pointsP
+    : null;
+  if (xs.length < 2 || ys.length < 2) {
+    redoInFlight = false;
+    renderHUD();
+    return;
+  }
+  const minX = Number.isFinite(Number(strokeToRestore.minX)) ? Number(strokeToRestore.minX) : Math.min(...xs);
+  const maxX = Number.isFinite(Number(strokeToRestore.maxX)) ? Number(strokeToRestore.maxX) : Math.max(...xs);
+  const minY = Number.isFinite(Number(strokeToRestore.minY)) ? Number(strokeToRestore.minY) : Math.min(...ys);
+  const maxY = Number.isFinite(Number(strokeToRestore.maxY)) ? Number(strokeToRestore.maxY) : Math.max(...ys);
+  const toolMeta = toolById(strokeToRestore.toolId);
+  const payload = {
+    toolId: toolMeta.id,
+    colorArgb: Number.isFinite(Number(strokeToRestore.colorArgb)) ? Number(strokeToRestore.colorArgb) : state.selectedColor,
+    strokeWidth: Number.isFinite(Number(strokeToRestore.strokeWidth)) ? Number(strokeToRestore.strokeWidth) : toolMeta.defaultWidth,
+    opacity: Math.max(0.15, Math.min(1, Number(strokeToRestore.opacity) || toolMeta.defaultOpacity)),
+    blendMode: BLEND_MODES.some((m) => m.id === strokeToRestore.blendMode) ? strokeToRestore.blendMode : "normal",
+    ...(strokeToRestore.stencil ? { stencil: sanitizeStencil(strokeToRestore.stencil) } : {}),
+    seed: Number.isFinite(Number(strokeToRestore.seed)) ? Number(strokeToRestore.seed) : 1,
+    pointsX: xs,
+    pointsY: ys,
+    ...(ps ? { pointsP: ps } : {}),
+    minX,
+    minY,
+    maxX,
+    maxY
+  };
+
+  try {
+    const profile = activeProfile();
+    const bucket = currentHourBucket();
+    const todayUtc = utcDateString();
+    const yesterdayUtc = yesterdayUtcDateString();
+
+    if (activeStudio && state.user) {
+      const authorName = sanitizeCustomArtistName(profile.artistName, "Wall Artist");
+      const created = await cloud.commitPrivateStroke(activeStudio.id, state.user.uid, authorName, payload);
+      if (!state.studioStrokes.some((s) => s.id === created.id)) {
+        state.studioStrokes = [...state.studioStrokes, created];
+        state.studioWatermarkMs = computeWatermarkMs(state.studioStrokes, state.studioWatermarkMs);
+        saveStudioCache(activeStudio.id, state.studioStrokes, state.studioWatermarkMs);
+      }
+      showNotice("Redid studio stroke.");
+    } else if (state.user && state.cloudProfile) {
+      const used = effectiveStrokesThisHour();
+      const maxHr = maxStrokesPerHour(state.cloudProfile);
+      if (used >= maxHr) {
+        pushRedoSnapshot(strokeToRestore);
+        showNotice(`Hourly limit reached (${maxHr}/${maxHr}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
+        return;
+      }
+      const createdId = await cloud.commitStroke(state.user.uid, state.cloudProfile, payload, bucket, todayUtc, yesterdayUtc);
+      if (!perfSettings().liveWallStream) {
+        state.cloudStrokes = [
+          ...state.cloudStrokes,
+          {
+            id: createdId,
+            userId: state.user.uid,
+            authorName: sanitizeCustomArtistName(state.cloudProfile.artistName, "Wall Artist"),
+            visibility: "public",
+            chunkId: chunkIdFor(xs[0], ys[0]),
+            ...payload
+          }
+        ];
+        rebuildMergedCloudStrokes();
+      }
+      showNotice("Redid stroke.");
+    } else {
+      const used = effectiveStrokesThisHour();
+      const maxHr = maxStrokesPerHour();
+      if (used >= maxHr) {
+        pushRedoSnapshot(strokeToRestore);
+        showNotice(`Hourly limit reached (${maxHr}/${maxHr}). Resets in ${formatCountdown(secondsUntilNextHour())}.`);
+        return;
+      }
+      localStore.profile.totalStrokes += 1;
+      localStore.profile.hourBucket = bucket;
+      localStore.profile.strokesThisHour = used + 1;
+      const restored = {
+        id: `loc_${Date.now()}_${Math.floor(1000 + Math.random() * 8999)}`,
+        userId: localStore.deviceId,
+        authorName: sanitizeCustomArtistName(localStore.profile.artistName, "Local Artist"),
+        visibility: "public",
+        chunkId: chunkIdFor(xs[0], ys[0]),
+        ...payload
+      };
+      localStore.strokes.push(restored);
+      if (localStore.strokes.length > MAX_LOCAL_STROKES) {
+        localStore.strokes = localStore.strokes.slice(-MAX_LOCAL_STROKES);
+      }
+      saveLocalStore(localStore);
+      showNotice("Redid stroke.");
+    }
+  } catch (err) {
+    pushRedoSnapshot(strokeToRestore);
+    if (!handlePotentialServerQuotaError(err)) {
+      showNotice(err?.message || "Could not redo stroke.");
+    }
+  } finally {
+    redoInFlight = false;
+    renderCanvas();
+    renderHUD();
   }
 }
 
@@ -4959,7 +5187,6 @@ function renderHUD() {
 
   const maxHr = maxStrokesPerHour(profile);
   const exhausted = !inPrivate && rem <= 0;
-  elQuotaBtn.classList.toggle("hidden", state.wallGazer);
   elQuotaBtn.classList.toggle("quota-empty", exhausted);
   const quotaText = inPrivate
     ? (readOnlySpace ? "Read-Only" : "∞ Ink")
@@ -4975,7 +5202,11 @@ function renderHUD() {
   const myId = state.user ? state.user.uid : localStore.deviceId;
   const hasMyStroke = activeStrokes().some((s) => s.userId === myId);
   elUndoBtn.classList.toggle("hidden", state.wallGazer);
-  elUndoBtn.disabled = !hasMyStroke || readOnlySpace;
+  elUndoBtn.disabled = !hasMyStroke || readOnlySpace || undoInFlight || redoInFlight;
+  if (elRedoBtn) {
+    elRedoBtn.classList.toggle("hidden", state.wallGazer);
+    elRedoBtn.disabled = state.redoStack.length === 0 || readOnlySpace || undoInFlight || redoInFlight;
+  }
 
   elGazerBtn.classList.toggle("gazer-active", state.wallGazer);
   elGazerBtn.setAttribute("aria-pressed", state.wallGazer ? "true" : "false");
@@ -5407,7 +5638,7 @@ function renderHUD() {
     });
   }
 
-  // Blend mode chips
+  // Blend mode chips & per-medium Reset button
   if (elBlendRow) {
     elBlendRow.innerHTML = BLEND_MODES.map(
       (m) => `<button class="blend-chip ${state.selectedBlendMode === m.id ? "selected" : ""}" data-blend="${m.id}" role="radio" aria-checked="${state.selectedBlendMode === m.id ? "true" : "false"}">${m.displayName}</button>`
@@ -5416,6 +5647,7 @@ function renderHUD() {
       btn.onclick = () => selectBlendMode(btn.dataset.blend);
     });
   }
+  updateResetMediumButton();
 
   // Tool chips, 300-Stroke Drafting Kit & 1,000-Stroke Street Kit (all unlocked inside Private Studios!)
   const draftingUnlocked = studioAllUnlocked || isDraftingKitUnlocked(profile.totalStrokes);
@@ -5708,6 +5940,44 @@ function selectStencilShape(shapeId) {
   renderHUD();
 }
 
+function updateResetMediumButton() {
+  if (!elResetMediumBtn) return;
+  const customized = isMediumCustomized(
+    state.selectedTool,
+    state.strokeWidth,
+    state.strokeOpacity,
+    state.selectedBlendMode
+  );
+  elResetMediumBtn.disabled = !customized;
+  elResetMediumBtn.title = customized
+    ? `Reset ${state.selectedTool.displayName} to defaults`
+    : `${state.selectedTool.displayName} is already at defaults`;
+}
+
+function saveCurrentMediumSettings() {
+  saveMediumSettings(
+    state.selectedTool,
+    state.strokeWidth,
+    state.strokeOpacity,
+    state.selectedBlendMode
+  );
+  updateResetMediumButton();
+}
+
+function resetCurrentMediumDefaults() {
+  const tool = state.selectedTool;
+  if (!tool) return;
+  if (tool.id in mediumSettingsMap) {
+    delete mediumSettingsMap[tool.id];
+    persistMediumSettingsMap();
+  }
+  state.strokeWidth = tool.defaultWidth;
+  state.strokeOpacity = tool.defaultOpacity;
+  state.selectedBlendMode = "normal";
+  showNotice(`Reset ${tool.displayName} to defaults.`);
+  renderHUD();
+}
+
 function selectTool(tool) {
   const p = activeProfile();
   const unlocked = allToolsUnlockedInCurrentSpace() || isToolUnlocked(tool, p.totalStrokes, p.activeDays);
@@ -5729,8 +5999,8 @@ function selectTool(tool) {
   } else if (changed) {
     studioAudio.playStudioTick();
   }
-  state.strokeWidth = tool.defaultWidth;
-  state.strokeOpacity = tool.defaultOpacity;
+  // Restore remembered tip size, opacity, and blend mode for this medium while keeping pigment color persistent
+  applyMediumSettings(tool);
   if (!isCurrentSpaceReadOnly()) state.mode = "draw";
   if (!isInPrivateStudio()) {
     if (state.user && state.cloudProfile) {
@@ -5767,6 +6037,7 @@ function selectColor(argb) {
 function selectBlendMode(modeId) {
   const valid = BLEND_MODES.some((m) => m.id === modeId) ? modeId : "normal";
   state.selectedBlendMode = valid;
+  saveCurrentMediumSettings();
   if (!isCurrentSpaceReadOnly()) state.mode = "draw";
   renderHUD();
 }
@@ -6515,6 +6786,154 @@ window.addEventListener("pointercancel", () => {
   schedulePointerFlush();
 });
 
+function attachSheetSwipeDismiss(backdropEl, sheetEl) {
+  if (!backdropEl || !sheetEl || sheetEl.dataset.swipeBound === "1") return;
+  sheetEl.dataset.swipeBound = "1";
+
+  let tracking = false;
+  let dragging = false;
+  let dismissing = false;
+  let startX = 0;
+  let startY = 0;
+  let lastY = 0;
+  let startTime = 0;
+  let startedOnHandle = false;
+
+  const isInteractiveControl = (target) => {
+    if (!(target instanceof Element)) return false;
+    return Boolean(target.closest("input, textarea, select, canvas"));
+  };
+
+  const resetVisuals = () => {
+    sheetEl.classList.remove("dragging");
+    backdropEl.classList.remove("dragging");
+    sheetEl.style.transform = "";
+    sheetEl.style.opacity = "";
+    backdropEl.style.opacity = "";
+  };
+
+  const finishDrag = () => {
+    if (!tracking) return;
+    tracking = false;
+    if (!dragging) return;
+    dragging = false;
+    const dy = Math.max(0, lastY - startY);
+    const dt = Math.max(1, performance.now() - startTime);
+    const velocity = dy / dt;
+    sheetEl.classList.remove("dragging");
+    backdropEl.classList.remove("dragging");
+
+    if (dy >= 88 || (dy >= 38 && velocity >= 0.48)) {
+      dismissing = true;
+      sheetEl.style.transform = "translateY(100%)";
+      sheetEl.style.opacity = "0";
+      backdropEl.style.opacity = "0";
+      setTimeout(() => {
+        if (state.activeModal && state.activeModal !== "guidelines") {
+          closeModal();
+        }
+      }, 170);
+    } else {
+      resetVisuals();
+    }
+  };
+
+  sheetEl.addEventListener("touchstart", (e) => {
+    if (dismissing || state.activeModal === "guidelines") return;
+    if (e.touches.length !== 1) {
+      tracking = false;
+      if (dragging) {
+        dragging = false;
+        resetVisuals();
+      }
+      return;
+    }
+    const target = e.target;
+    if (isInteractiveControl(target)) return;
+    const onHandle = Boolean(
+      target instanceof Element && target.closest(".sheet-handle, .sheet-header, .studio-emblem-wrap")
+    );
+    if (!onHandle && sheetEl.scrollTop > 2) return;
+    const t = e.touches[0];
+    tracking = true;
+    dragging = false;
+    startedOnHandle = onHandle;
+    startX = t.clientX;
+    startY = t.clientY;
+    lastY = t.clientY;
+    startTime = performance.now();
+  }, { passive: true });
+
+  sheetEl.addEventListener("touchmove", (e) => {
+    if (!tracking || dismissing || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - startX;
+    const dy = t.clientY - startY;
+    lastY = t.clientY;
+
+    if (!dragging) {
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+        tracking = false;
+        return;
+      }
+      if (dy < -6) {
+        tracking = false;
+        return;
+      }
+      if (dy > 8 && (startedOnHandle || sheetEl.scrollTop <= 1)) {
+        dragging = true;
+        sheetEl.classList.add("dragging");
+        backdropEl.classList.add("dragging");
+      } else {
+        return;
+      }
+    }
+
+    if (e.cancelable) e.preventDefault();
+    const clampedY = Math.max(0, dy);
+    sheetEl.style.transform = `translateY(${clampedY}px)`;
+    backdropEl.style.opacity = String(Math.max(0.25, 1 - clampedY / 380));
+  }, { passive: false });
+
+  sheetEl.addEventListener("touchend", finishDrag, { passive: true });
+  sheetEl.addEventListener("touchcancel", () => {
+    tracking = false;
+    dragging = false;
+    if (!dismissing) resetVisuals();
+  }, { passive: true });
+
+  // Also support dragging the top pill handle with mouse / pen on hybrid devices
+  sheetEl.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "touch" || e.button !== 0 || dismissing || state.activeModal === "guidelines") return;
+    if (!(e.target instanceof Element) || !e.target.closest(".sheet-handle")) return;
+    tracking = true;
+    dragging = true;
+    startedOnHandle = true;
+    startX = e.clientX;
+    startY = e.clientY;
+    lastY = e.clientY;
+    startTime = performance.now();
+    sheetEl.classList.add("dragging");
+    backdropEl.classList.add("dragging");
+    const onMove = (ev) => {
+      if (!tracking) return;
+      lastY = ev.clientY;
+      const clampedY = Math.max(0, ev.clientY - startY);
+      sheetEl.style.transform = `translateY(${clampedY}px)`;
+      backdropEl.style.opacity = String(Math.max(0.25, 1 - clampedY / 380));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      finishDrag();
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  });
+}
+
 function syncAdminConsoleListeners(isOpen) {
   if (!cloud.configured || !cloud.initialized) return;
   if (!isOpen || !state.user || (state.staffRole !== "admin" && state.staffRole !== "moderator")) {
@@ -6560,6 +6979,9 @@ function openModal(name) {
   if (elAtlasBtn) {
     elAtlasBtn.setAttribute("aria-expanded", name === "atlas" ? "true" : "false");
   }
+  if (elQuotaBtn) {
+    elQuotaBtn.setAttribute("aria-expanded", name === "studio" ? "true" : "false");
+  }
   renderModal();
   if (name === "studio") {
     ensureAdmiresLoaded();
@@ -6589,6 +7011,7 @@ function closeModal() {
   modalRoot.innerHTML = "";
   if (elSpaceSwitcherBtn) elSpaceSwitcherBtn.setAttribute("aria-expanded", "false");
   if (elAtlasBtn) elAtlasBtn.setAttribute("aria-expanded", "false");
+  if (elQuotaBtn) elQuotaBtn.setAttribute("aria-expanded", "false");
   if (wasAdmin) {
     syncAdminConsoleListeners(false);
   }
@@ -7146,6 +7569,10 @@ function renderModal(options = {}) {
           <div class="shortcut-row">
             <span>Undo last stroke</span>
             <span class="shortcut-keys"><kbd class="kbd-cap">${modKey}</kbd><span class="shortcut-or">+</span><kbd class="kbd-cap">Z</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Redo undone stroke</span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">${modKey}</kbd><span class="shortcut-or">+</span><kbd class="kbd-cap">${IS_MAC_PLATFORM ? "⇧Z" : "Y"}</kbd></span>
           </div>
           <div class="shortcut-row">
             <span>Close drawer or clear selection</span>
@@ -7875,6 +8302,9 @@ function renderModal(options = {}) {
   }
 
   const backdrop = document.getElementById("modal-backdrop");
+  if (modalSheetEl && backdrop && !isSameModal) {
+    attachSheetSwipeDismiss(backdrop, modalSheetEl);
+  }
   backdrop.onclick = (e) => {
     if (e.target === backdrop && state.activeModal !== "guidelines") closeModal();
   };
@@ -8412,6 +8842,8 @@ function renderModal(options = {}) {
         lastViewportZoom: 1
       };
       saveLocalStore(localStore);
+      clearAllMediumSettings();
+      state.redoStack = [];
       state.selectedTool = toolById("graphite_pencil");
       state.selectedColor = ATELIER_PIGMENTS[0].argb;
       state.strokeWidth = state.selectedTool.defaultWidth;
@@ -9005,6 +9437,7 @@ function resetSignedOutUserState() {
   state.studioStrokes = [];
   state.studioBookmarks = [];
   state.studioWatermarkMs = 0;
+  state.redoStack = [];
   state.managingStudioId = null;
   state.confirmDeleteStudioId = null;
   state.inspectedArtist = null;
@@ -9100,9 +9533,7 @@ async function initOptionalFirebase() {
               isMasterPigment(hydratedColor) && !isMasterPaletteUnlocked(Number(profile.totalStrokes || 0), Number(profile.activeDays || 0))
                 ? ATELIER_PIGMENTS[0].argb
                 : hydratedColor;
-            state.strokeWidth = state.selectedTool.defaultWidth;
-            state.strokeOpacity = state.selectedTool.defaultOpacity;
-            state.selectedBlendMode = "normal";
+            applyMediumSettings(state.selectedTool);
             const isFreshProfile =
               Number(profile.totalStrokes || 0) === 0 &&
               Math.abs(Number(profile.lastViewportX || 0)) < 1 &&
@@ -9226,6 +9657,8 @@ elQuotaBtn.onclick = () => openModal("studio");
 elAtlasBtn.onclick = () => { state.showPinComposer = false; openModal("atlas"); };
 if (elRefreshWallBtn) elRefreshWallBtn.onclick = manualRefreshWall;
 elUndoBtn.onclick = undoLastStroke;
+if (elRedoBtn) elRedoBtn.onclick = redoLastStroke;
+if (elResetMediumBtn) elResetMediumBtn.onclick = resetCurrentMediumDefaults;
 elSignInBtn.onclick = triggerGoogleSignIn;
 if (elLocalBarSignInBtn) elLocalBarSignInBtn.onclick = triggerGoogleSignIn;
 if (elLocalBarDismissBtn) {
@@ -9351,6 +9784,7 @@ elPigmentToggle.onclick = () => {
 elTipSlider.oninput = (e) => {
   state.strokeWidth = Number(e.target.value);
   elTipLabel.textContent = `TIP ${Math.round(state.strokeWidth)}pt`;
+  saveCurrentMediumSettings();
   updateNibPreview();
 };
 if (elOpacitySlider && elOpacityLabel) {
@@ -9368,6 +9802,7 @@ if (elOpacitySlider && elOpacityLabel) {
         oldSvg.outerHTML = toolSwatchSvg(btn.dataset.tool, state.selectedColor, state.strokeOpacity);
       }
     });
+    saveCurrentMediumSettings();
     updateNibPreview();
   };
 }
@@ -9485,9 +9920,17 @@ window.addEventListener("keydown", (e) => {
 
   if (state.activeModal) return;
 
-  // Cmd+Z (Mac) or Ctrl+Z (Windows/Linux) -> Undo last stroke
-  const undoKey = e.key.toLowerCase() === "z" || e.code === "KeyZ";
-  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && undoKey) {
+  // Cmd+Z / Ctrl+Z -> Undo last stroke; Cmd+Shift+Z / Ctrl+Shift+Z / Cmd+Y / Ctrl+Y -> Redo
+  const isZKey = e.key.toLowerCase() === "z" || e.code === "KeyZ";
+  const isYKey = e.key.toLowerCase() === "y" || e.code === "KeyY";
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && ((e.shiftKey && isZKey) || (!e.shiftKey && isYKey))) {
+    e.preventDefault();
+    if (!e.repeat && !state.wallGazer) {
+      redoLastStroke();
+    }
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && isZKey) {
     e.preventDefault();
     if (!e.repeat && !state.wallGazer) {
       undoLastStroke();

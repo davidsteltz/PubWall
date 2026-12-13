@@ -19,6 +19,31 @@ data class LocalDeviceState(
         get() = strokes.filter { it.localId !in publishedStrokeIds }
 }
 
+data class MediumBrushSettings(
+    val width: Float,
+    val opacity: Float,
+    val blendMode: StrokeBlendMode = StrokeBlendMode.NORMAL
+) {
+    fun clampedFor(tool: DrawingTool): MediumBrushSettings = MediumBrushSettings(
+        width = width.coerceIn(tool.minWidth, tool.maxWidth),
+        opacity = opacity.coerceIn(0.15f, 1.0f),
+        blendMode = blendMode
+    )
+
+    fun isDefaultFor(tool: DrawingTool): Boolean =
+        kotlin.math.abs(width - tool.defaultWidth) < 0.05f &&
+            kotlin.math.abs(opacity - tool.defaultOpacity) < 0.01f &&
+            blendMode == StrokeBlendMode.NORMAL
+
+    companion object {
+        fun defaultFor(tool: DrawingTool): MediumBrushSettings = MediumBrushSettings(
+            width = tool.defaultWidth,
+            opacity = tool.defaultOpacity,
+            blendMode = StrokeBlendMode.NORMAL
+        )
+    }
+}
+
 /**
  * Persistent on-device ("device cookie") storage backed by Android SharedPreferences.
  * Tracks an anonymous per-device cookie ID, saved strokes, the fair 30-strokes/hour quota,
@@ -127,8 +152,14 @@ class LocalDeviceWallStore(context: Context) {
     }
 
     fun undoLastStroke(nowMillis: Long = System.currentTimeMillis()): LocalDeviceState {
+        return undoLastStrokeWithRemoved(nowMillis).first
+    }
+
+    fun undoLastStrokeWithRemoved(
+        nowMillis: Long = System.currentTimeMillis()
+    ): Pair<LocalDeviceState, PendingTrialStroke?> {
         val current = loadState()
-        if (current.strokes.isEmpty()) return current
+        if (current.strokes.isEmpty()) return current to null
 
         val removed = current.strokes.last()
         val remainingStrokes = current.strokes.dropLast(1)
@@ -149,7 +180,7 @@ class LocalDeviceWallStore(context: Context) {
             publishedStrokeIds = updatedPublished
         )
         persistState(updatedState)
-        return updatedState
+        return updatedState to removed
     }
 
     fun removeStrokesByIds(ids: Set<String>): LocalDeviceState {
@@ -421,6 +452,7 @@ class LocalDeviceWallStore(context: Context) {
         private const val KEY_LOCAL_BOOKMARKS_JSON = "local_bookmarks_json"
         private const val KEY_RECENT_MARKS_JSON = "recent_marks_json_v1"
         private const val KEY_GRID_STYLE = "wall_grid_style"
+        private const val KEY_MEDIUM_SETTINGS_JSON = "medium_settings_json_v1"
 
         private const val DEFAULT_LOCAL_ARTIST_NAME = "Local Artist"
         private const val MAX_STORED_LOCAL_STROKES = 400
@@ -620,5 +652,59 @@ class LocalDeviceWallStore(context: Context) {
             // Ignore SharedPreferences write errors
         }
         return trimmed
+    }
+
+    fun loadAllMediumSettings(): Map<String, MediumBrushSettings> {
+        val raw = prefs.getString(KEY_MEDIUM_SETTINGS_JSON, null) ?: return emptyMap()
+        return try {
+            val root = JSONObject(raw)
+            val result = mutableMapOf<String, MediumBrushSettings>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val toolId = keys.next()
+                val tool = DrawingTool.entries.firstOrNull { it.id == toolId } ?: continue
+                val obj = root.optJSONObject(toolId) ?: continue
+                val width = obj.optDouble("width", tool.defaultWidth.toDouble()).toFloat()
+                val opacity = obj.optDouble("opacity", tool.defaultOpacity.toDouble()).toFloat()
+                val blend = StrokeBlendMode.fromId(obj.optString("blend", StrokeBlendMode.NORMAL.id))
+                result[toolId] = MediumBrushSettings(width, opacity, blend).clampedFor(tool)
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun loadMediumSettings(tool: DrawingTool): MediumBrushSettings {
+        return loadAllMediumSettings()[tool.id] ?: MediumBrushSettings.defaultFor(tool)
+    }
+
+    fun saveMediumSettings(tool: DrawingTool, settings: MediumBrushSettings) {
+        val clamped = settings.clampedFor(tool)
+        try {
+            val raw = prefs.getString(KEY_MEDIUM_SETTINGS_JSON, null)
+            val root = if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+            if (clamped.isDefaultFor(tool)) {
+                root.remove(tool.id)
+            } else {
+                root.put(
+                    tool.id,
+                    JSONObject().apply {
+                        put("width", clamped.width.toDouble())
+                        put("opacity", clamped.opacity.toDouble())
+                        put("blend", clamped.blendMode.id)
+                    }
+                )
+            }
+            prefs.edit().putString(KEY_MEDIUM_SETTINGS_JSON, root.toString()).apply()
+        } catch (_: Exception) {
+            // Ignore SharedPreferences write errors
+        }
+    }
+
+    fun resetMediumSettings(tool: DrawingTool): MediumBrushSettings {
+        val defaults = MediumBrushSettings.defaultFor(tool)
+        saveMediumSettings(tool, defaults)
+        return defaults
     }
 }

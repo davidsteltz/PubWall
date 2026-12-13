@@ -175,6 +175,51 @@ html, body {
   border-color: var(--danger);
 }
 
+.pill-btn.studio-top-pill {
+  background: rgba(36, 32, 29, 0.94);
+  color: var(--limestone-paper);
+  border-color: var(--charcoal-elevated);
+  padding: 0 12px;
+  gap: 5px;
+}
+
+.pill-btn.studio-top-pill.quota-empty {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.pill-btn.studio-top-pill.quota-empty .dock-easel-icon {
+  color: currentColor;
+}
+
+@media (max-width: 680px) {
+  .hud-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 0 2px;
+  }
+  .hud-row::-webkit-scrollbar { display: none; }
+  .hud-spacer {
+    display: none;
+  }
+  .hud-center, .hud-right-slot {
+    justify-self: auto;
+    flex-shrink: 0;
+  }
+  .hud-row .pill-btn {
+    height: 38px;
+    padding: 0 10px;
+    font-size: 12.5px;
+    gap: 5px;
+  }
+}
+
 .circle-btn.gazer-active {
   background: var(--sage);
   color: var(--limestone-paper);
@@ -1055,6 +1100,36 @@ html, body {
   color: #FFFFFF;
 }
 
+.blend-reset-btn {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(251, 248, 242, 0.45);
+  border-radius: var(--radius-pill);
+  padding: 6px 10px;
+  min-height: 32px;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: default;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+.blend-reset-btn:not(:disabled) {
+  border-color: rgba(201, 142, 52, 0.72);
+  background: rgba(201, 142, 52, 0.18);
+  color: #F4C97A;
+  cursor: pointer;
+}
+
+.blend-reset-btn:not(:disabled):active {
+  transform: scale(0.95);
+}
+
 .master-pigments-card {
   border: 1px solid rgba(201, 142, 52, 0.35);
   background: linear-gradient(135deg, rgba(201, 142, 52, 0.09), rgba(184, 74, 50, 0.05));
@@ -1283,17 +1358,34 @@ html, body {
   display: block;
 }
 
-@media (max-width: 460px) {
+@media (max-width: 560px) {
+  .atelier-dock {
+    padding: 6px 8px;
+    gap: 4px;
+    max-width: calc(100vw - 16px);
+  }
+  .atelier-dock .mode-group {
+    gap: 4px;
+  }
+  .atelier-dock .mode-chip {
+    padding: 8px 10px;
+    font-size: 12.5px;
+  }
+  .atelier-dock .mode-chip:not(.selected) {
+    padding: 8px 9px;
+  }
+  .atelier-dock .mode-chip:not(.selected) span {
+    display: none;
+  }
+  .atelier-dock .dock-divider {
+    margin: 0 1px;
+  }
   .active-tool-label {
     display: none;
   }
-  .mode-chip {
-    padding: 8px 9px;
-    font-size: 12.5px;
-  }
-  .dock-quota-btn {
-    padding: 8px 9px;
-    font-size: 12px;
+  .pigment-toggle {
+    padding: 6px 8px;
+    gap: 5px;
   }
 }
 
@@ -1611,6 +1703,11 @@ html, body {
   display: flex;
   align-items: flex-end;
   justify-content: center;
+  transition: opacity 0.18s ease;
+}
+
+.modal-backdrop.dragging {
+  transition: none;
 }
 
 @media (min-width: 720px) {
@@ -1629,12 +1726,21 @@ html, body {
   border: 1px solid var(--limestone-border);
   box-shadow: var(--shadow-lg);
   overflow-y: auto;
-  padding: 16px 20px calc(24px + env(safe-area-inset-bottom, 0px));
+  overscroll-behavior-y: contain;
+  padding: 14px 20px calc(24px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 14px;
   user-select: text;
   -webkit-user-select: text;
+  will-change: transform;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+.sheet.dragging {
+  transition: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .sheet > * {
@@ -1649,11 +1755,20 @@ html, body {
 }
 
 .sheet-handle {
-  width: 38px;
-  height: 4px;
+  position: relative;
+  width: 44px;
+  height: 5px;
   border-radius: 99px;
-  background: var(--limestone-border);
+  background: rgba(114, 102, 92, 0.42);
   margin: 0 auto 4px;
+  touch-action: none;
+  cursor: grab;
+}
+
+.sheet-handle::before {
+  content: "";
+  position: absolute;
+  inset: -14px -48px;
 }
 
 .studio-emblem-wrap {

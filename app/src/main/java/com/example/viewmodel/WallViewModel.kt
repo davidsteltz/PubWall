@@ -103,10 +103,12 @@ data class WallUiState(
     val activeDraftPoints: List<StrokePoint> = emptyList(),
     val activeDraftSeed: Long = 0L,
     val undoStackIds: List<String> = emptyList(),
+    val redoStack: List<WallStroke> = emptyList(),
     val currentHourBucket: Long = QuotaClock.currentHourBucket(),
     val secondsUntilQuotaReset: Int = QuotaClock.secondsUntilNextHour(),
     val isSyncingStroke: Boolean = false,
     val isUndoing: Boolean = false,
+    val isRedoing: Boolean = false,
     val isSubmittingReport: Boolean = false,
     val isDeletingAccount: Boolean = false,
     val isRefreshingWall: Boolean = false,
@@ -182,7 +184,18 @@ data class WallUiState(
         get() = if (isInPrivateStudio) false else strokesRemainingThisHour <= 0
 
     val canUndo: Boolean
-        get() = !wallGazerMode && !isCurrentSpaceReadOnly && undoStackIds.isNotEmpty() && !isUndoing
+        get() = !wallGazerMode && !isCurrentSpaceReadOnly && undoStackIds.isNotEmpty() && !isUndoing && !isRedoing
+
+    val canRedo: Boolean
+        get() = !wallGazerMode && !isCurrentSpaceReadOnly && !isQuotaExhausted &&
+            redoStack.isNotEmpty() && !isUndoing && !isRedoing && !isSyncingStroke
+
+    val isCurrentMediumCustomized: Boolean
+        get() = !com.example.data.MediumBrushSettings(
+            width = strokeWidth,
+            opacity = strokeOpacity,
+            blendMode = selectedBlendMode
+        ).isDefaultFor(selectedTool)
 
     val currentSector: Pair<Int, Int>
         get() = WallSectorMath.sectorCoord(camera.centerX) to WallSectorMath.sectorCoord(camera.centerY)
@@ -195,8 +208,27 @@ class WallViewModel(
     initialDisplayName: String,
     initialPerformanceSettings: PerformanceSettings = PerformanceSettings.Full,
     private val strokeCacheStore: WallStrokeCacheStore? = null,
-    private val privateStudioRepository: PrivateStudioRepository? = null
+    private val privateStudioRepository: PrivateStudioRepository? = null,
+    private val localStore: com.example.data.LocalDeviceWallStore? = null
 ) : ViewModel() {
+
+    private val mediumSettingsCache: MutableMap<String, com.example.data.MediumBrushSettings> =
+        (localStore?.loadAllMediumSettings() ?: emptyMap()).toMutableMap()
+
+    private fun settingsForTool(tool: DrawingTool): com.example.data.MediumBrushSettings {
+        return mediumSettingsCache[tool.id]?.clampedFor(tool)
+            ?: com.example.data.MediumBrushSettings.defaultFor(tool)
+    }
+
+    private fun persistToolSettings(tool: DrawingTool, settings: com.example.data.MediumBrushSettings) {
+        val clamped = settings.clampedFor(tool)
+        if (clamped.isDefaultFor(tool)) {
+            mediumSettingsCache.remove(tool.id)
+        } else {
+            mediumSettingsCache[tool.id] = clamped
+        }
+        localStore?.saveMediumSettings(tool, clamped)
+    }
 
     private data class WallSyncMeta(
         val loaded: Boolean = false,
@@ -204,7 +236,15 @@ class WallViewModel(
     )
 
     private val _uiState = MutableStateFlow(
-        WallUiState(performanceSettings = initialPerformanceSettings)
+        run {
+            val initialMedium = settingsForTool(DrawingTool.GRAPHITE_PENCIL)
+            WallUiState(
+                strokeWidth = initialMedium.width,
+                strokeOpacity = initialMedium.opacity,
+                selectedBlendMode = initialMedium.blendMode,
+                performanceSettings = initialPerformanceSettings
+            )
+        }
     )
     val uiState: StateFlow<WallUiState> = _uiState.asStateFlow()
 
@@ -757,12 +797,14 @@ class WallViewModel(
                             lastSyncedViewportZoom = hydratedCamera.zoom
                             lastSyncedTool = safeTool
                             lastSyncedColorArgb = profile.selectedColor
+                            val remembered = settingsForTool(safeTool)
                             state.copy(
                                 profile = profile,
                                 profileLoaded = true,
                                 selectedTool = safeTool,
-                                strokeWidth = safeTool.defaultWidth,
-                                strokeOpacity = safeTool.defaultOpacity,
+                                strokeWidth = remembered.width,
+                                strokeOpacity = remembered.opacity,
+                                selectedBlendMode = remembered.blendMode,
                                 selectedColorArgb = profile.selectedColor
                             )
                         } else {
@@ -1214,11 +1256,13 @@ class WallViewModel(
             showNotice("Unlock ${tool.displayName} with ${tool.unlockRequirementText()}.")
             return
         }
+        val remembered = settingsForTool(tool)
         _uiState.update {
             it.copy(
                 selectedTool = tool,
-                strokeWidth = tool.defaultWidth,
-                strokeOpacity = tool.defaultOpacity,
+                strokeWidth = remembered.width,
+                strokeOpacity = remembered.opacity,
+                selectedBlendMode = remembered.blendMode,
                 interactionMode = if (it.isCurrentSpaceReadOnly) it.interactionMode else InteractionMode.DRAW
             )
         }
@@ -1245,25 +1289,70 @@ class WallViewModel(
     }
 
     fun setStrokeWidth(width: Float) {
-        val tool = _uiState.value.selectedTool
+        val current = _uiState.value
+        val tool = current.selectedTool
+        val clampedWidth = width.coerceIn(tool.minWidth, tool.maxWidth)
+        persistToolSettings(
+            tool,
+            com.example.data.MediumBrushSettings(
+                width = clampedWidth,
+                opacity = current.strokeOpacity,
+                blendMode = current.selectedBlendMode
+            )
+        )
         _uiState.update {
-            it.copy(strokeWidth = width.coerceIn(tool.minWidth, tool.maxWidth))
+            it.copy(strokeWidth = clampedWidth)
         }
     }
 
     fun setStrokeOpacity(opacity: Float) {
+        val current = _uiState.value
+        val tool = current.selectedTool
+        val clampedOpacity = opacity.coerceIn(0.15f, 1.0f)
+        persistToolSettings(
+            tool,
+            com.example.data.MediumBrushSettings(
+                width = current.strokeWidth,
+                opacity = clampedOpacity,
+                blendMode = current.selectedBlendMode
+            )
+        )
         _uiState.update {
-            it.copy(strokeOpacity = opacity.coerceIn(0.15f, 1.0f))
+            it.copy(strokeOpacity = clampedOpacity)
         }
     }
 
     fun selectBlendMode(mode: StrokeBlendMode) {
+        val current = _uiState.value
+        val tool = current.selectedTool
+        persistToolSettings(
+            tool,
+            com.example.data.MediumBrushSettings(
+                width = current.strokeWidth,
+                opacity = current.strokeOpacity,
+                blendMode = mode
+            )
+        )
         _uiState.update {
             it.copy(
                 selectedBlendMode = mode,
                 interactionMode = if (it.isCurrentSpaceReadOnly) it.interactionMode else InteractionMode.DRAW
             )
         }
+    }
+
+    fun resetCurrentMediumToDefaults() {
+        val tool = _uiState.value.selectedTool
+        val defaults = com.example.data.MediumBrushSettings.defaultFor(tool)
+        persistToolSettings(tool, defaults)
+        _uiState.update {
+            it.copy(
+                strokeWidth = defaults.width,
+                strokeOpacity = defaults.opacity,
+                selectedBlendMode = defaults.blendMode
+            )
+        }
+        showNotice("Reset ${tool.shortName} to default settings.")
     }
 
     fun selectStencilShape(shape: com.example.data.StencilShape?) {
@@ -1502,9 +1591,9 @@ class WallViewModel(
         val draft = draftPointsState.toList()
         val seed = state.activeDraftSeed
 
-        // Clear local draft immediately on start of commit; snapshot listener renders it instantly via local cache
+        // Clear local draft immediately on start of commit; a new stroke also clears the redo stack
         draftPointsState.clear()
-        _uiState.update { it.copy(isSyncingStroke = true) }
+        _uiState.update { it.copy(isSyncingStroke = true, redoStack = emptyList()) }
 
         val studioSpace = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace
         if (studioSpace != null) {
@@ -1583,7 +1672,12 @@ class WallViewModel(
         val state = _uiState.value
         if (state.wallGazerMode || state.isCurrentSpaceReadOnly) return
         val targetStrokeId = state.undoStackIds.lastOrNull() ?: return
-        if (state.isUndoing) return
+        if (state.isUndoing || state.isRedoing) return
+
+        // Snapshot the stroke from the active space before deleting so Redo can restore it
+        val capturedStroke: WallStroke? = (wallFeedState.value as? WallFeedState.Ready)
+            ?.strokes
+            ?.firstOrNull { it.id == targetStrokeId }
 
         _uiState.update {
             it.copy(
@@ -1601,7 +1695,16 @@ class WallViewModel(
             }
             viewModelScope.launch {
                 val res = studioRepo.deletePrivateStroke(studioSpace.studioId, targetStrokeId)
-                _uiState.update { it.copy(isUndoing = false) }
+                _uiState.update { current ->
+                    current.copy(
+                        isUndoing = false,
+                        redoStack = if (res.isSuccess && capturedStroke != null) {
+                            (current.redoStack + capturedStroke).takeLast(MAX_REDO_STACK)
+                        } else {
+                            current.redoStack
+                        }
+                    )
+                }
                 res.onSuccess {
                     deletedStrokeIdsFlow.update { it + targetStrokeId }
                     studioStrokesFlow.update { list -> list.filterNot { it.id == targetStrokeId } }
@@ -1620,7 +1723,16 @@ class WallViewModel(
                 strokeId = targetStrokeId,
                 profile = state.profile
             )
-            _uiState.update { it.copy(isUndoing = false) }
+            _uiState.update { current ->
+                current.copy(
+                    isUndoing = false,
+                    redoStack = if (result.isSuccess && capturedStroke != null) {
+                        (current.redoStack + capturedStroke).takeLast(MAX_REDO_STACK)
+                    } else {
+                        current.redoStack
+                    }
+                )
+            }
             result.onSuccess {
                 deletedStrokeIdsFlow.update { it + targetStrokeId }
                 sectorCacheFlow.update { cache ->
@@ -1631,6 +1743,122 @@ class WallViewModel(
                 showNotice("Last stroke undone (+1 hourly quota restored).")
             }.onFailure { err ->
                 showNotice(err.localizedMessage ?: "Unable to undo stroke.")
+            }
+        }
+    }
+
+    fun redoLastStroke() {
+        val state = _uiState.value
+        if (state.wallGazerMode || state.isCurrentSpaceReadOnly) return
+        if (state.isUndoing || state.isRedoing || state.isSyncingStroke) return
+        val strokeToRestore = state.redoStack.lastOrNull() ?: return
+
+        val studioSpace = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace
+        if (studioSpace == null && state.isQuotaExhausted) {
+            showNotice("Hourly stroke quota reached. Wait for quota to recharge before redoing.")
+            return
+        }
+
+        val count = minOf(strokeToRestore.pointsX.size, strokeToRestore.pointsY.size)
+        if (count == 0) {
+            _uiState.update { it.copy(redoStack = it.redoStack.dropLast(1)) }
+            return
+        }
+        val restoredPoints = ArrayList<StrokePoint>(count)
+        val hasPressures = strokeToRestore.pointsP.size == count
+        for (i in 0 until count) {
+            restoredPoints.add(
+                StrokePoint(
+                    x = strokeToRestore.pointsX[i].toFloat(),
+                    y = strokeToRestore.pointsY[i].toFloat(),
+                    pressure = if (hasPressures) strokeToRestore.pointsP[i].toFloat() else -1f
+                )
+            )
+        }
+        val tool = strokeToRestore.tool
+        val blendMode = StrokeBlendMode.fromId(strokeToRestore.blendMode)
+        val stencil = strokeToRestore.stencil?.sanitized()
+
+        _uiState.update {
+            it.copy(
+                isRedoing = true,
+                redoStack = it.redoStack.dropLast(1)
+            )
+        }
+
+        if (studioSpace != null) {
+            val studioRepo = privateStudioRepository
+            if (studioRepo == null) {
+                _uiState.update { it.copy(isRedoing = false) }
+                return
+            }
+            viewModelScope.launch {
+                val res = studioRepo.commitPrivateStroke(
+                    studioId = studioSpace.studioId,
+                    userId = currentUserId,
+                    authorName = state.profile.artistName,
+                    tool = tool,
+                    colorArgb = strokeToRestore.colorArgb,
+                    strokeWidth = strokeToRestore.strokeWidth.toFloat(),
+                    opacity = strokeToRestore.opacity.toFloat(),
+                    blendMode = blendMode,
+                    stencil = stencil,
+                    points = restoredPoints,
+                    seed = strokeToRestore.seed
+                )
+                _uiState.update { current ->
+                    current.copy(
+                        isRedoing = false,
+                        redoStack = if (res.isFailure) {
+                            (current.redoStack + strokeToRestore).takeLast(MAX_REDO_STACK)
+                        } else {
+                            current.redoStack
+                        }
+                    )
+                }
+                res.onSuccess { committed ->
+                    ingestStudioDeltaBatch(
+                        studioId = studioSpace.studioId,
+                        batch = WallStrokeDeltaBatch(addedOrModified = listOf(committed))
+                    )
+                    showNotice("Redid studio stroke.")
+                }.onFailure { err ->
+                    reportCloudError(err, "Unable to redo studio stroke.")
+                }
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            val res = repository.commitStroke(
+                userId = currentUserId,
+                profile = state.profile,
+                tool = tool,
+                colorArgb = strokeToRestore.colorArgb,
+                strokeWidth = strokeToRestore.strokeWidth.toFloat(),
+                opacity = strokeToRestore.opacity.toFloat(),
+                rawPoints = restoredPoints,
+                seed = strokeToRestore.seed,
+                blendMode = blendMode,
+                stencil = stencil
+            )
+            _uiState.update { current ->
+                current.copy(
+                    isRedoing = false,
+                    redoStack = if (res.isFailure) {
+                        (current.redoStack + strokeToRestore).takeLast(MAX_REDO_STACK)
+                    } else {
+                        current.redoStack
+                    }
+                )
+            }
+            res.onSuccess {
+                if (!_uiState.value.performanceSettings.liveWallStream) {
+                    manualRefreshWall(silent = true)
+                }
+                showNotice("Redid stroke.")
+            }.onFailure { err ->
+                reportCloudError(err, "Unable to redo stroke.")
             }
         }
     }
@@ -2412,16 +2640,19 @@ class WallViewModel(
         val safeGuide = if (state.profile.isDraftingKitUnlocked) state.activeGuide else null
         draftPointsState.clear()
         _cameraState.value = restoreCam
+        val remembered = settingsForTool(safeTool)
         _uiState.update {
             it.copy(
                 activeSpace = ActiveWallSpace.PublicWall,
                 selectedTool = safeTool,
-                strokeWidth = safeTool.defaultWidth,
-                strokeOpacity = safeTool.defaultOpacity,
+                strokeWidth = remembered.width,
+                strokeOpacity = remembered.opacity,
+                selectedBlendMode = remembered.blendMode,
                 selectedColorArgb = safeColor,
                 activeStencil = safeStencil,
                 activeGuide = safeGuide,
-                studioBookmarks = emptyList()
+                studioBookmarks = emptyList(),
+                redoStack = emptyList()
             )
         }
         if (announce) {
@@ -2448,6 +2679,7 @@ class WallViewModel(
                 activeSpace = ActiveWallSpace.PrivateStudioSpace(studioId),
                 activeStencil = if (isReadOnly) null else it.activeStencil,
                 activeGuide = if (isReadOnly) null else it.activeGuide,
+                redoStack = emptyList(),
                 interactionMode = if (isReadOnly && it.interactionMode == InteractionMode.DRAW) {
                     InteractionMode.PAN
                 } else {
@@ -2696,6 +2928,7 @@ class WallViewModel(
         private const val STOP_TIMEOUT_MILLIS = 60_000L
         private const val PREF_SYNC_DEBOUNCE_MILLIS = 8_000L
         private const val ADMIRES_CACHE_TTL_MS = 300_000L
+        private const val MAX_REDO_STACK = 30
         const val MIN_ZOOM = 0.2f
         const val MAX_ZOOM = 6.0f
         private const val WORLD_LIMIT = 950_000f

@@ -91,6 +91,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -279,11 +280,15 @@ fun GuestWallScreen(
             DrawingTool.GRAPHITE_PENCIL
         }
     }
+    val initialMediumSettings = remember(initialTool, localStore) {
+        localStore.loadMediumSettings(initialTool)
+    }
     var selectedTool by remember { mutableStateOf(initialTool) }
     var selectedColorArgb by remember { mutableLongStateOf(localState.profile.selectedColor) }
-    var strokeWidth by remember { mutableFloatStateOf(initialTool.defaultWidth) }
-    var strokeOpacity by remember { mutableFloatStateOf(initialTool.defaultOpacity) }
-    var selectedBlendMode by remember { mutableStateOf(StrokeBlendMode.NORMAL) }
+    var strokeWidth by remember { mutableFloatStateOf(initialMediumSettings.width) }
+    var strokeOpacity by remember { mutableFloatStateOf(initialMediumSettings.opacity) }
+    var selectedBlendMode by remember { mutableStateOf(initialMediumSettings.blendMode) }
+    val redoStack = remember { mutableStateListOf<PendingTrialStroke>() }
     val cameraState = remember {
         MutableStateFlow(
             CameraState(
@@ -714,14 +719,28 @@ fun GuestWallScreen(
         )
     }
 
+    fun persistCurrentMediumSettings(
+        tool: DrawingTool = selectedTool,
+        width: Float = strokeWidth,
+        opacity: Float = strokeOpacity,
+        blend: StrokeBlendMode = selectedBlendMode
+    ) {
+        localStore.saveMediumSettings(
+            tool,
+            com.example.data.MediumBrushSettings(width, opacity, blend)
+        )
+    }
+
     fun selectAndPersistTool(tool: DrawingTool) {
         if (!tool.isUnlocked(profile.totalStrokes, profile.activeDays)) {
             notice = "Unlock ${tool.displayName} with ${tool.unlockRequirementText()}."
             return
         }
+        val remembered = localStore.loadMediumSettings(tool)
         selectedTool = tool
-        strokeWidth = tool.defaultWidth
-        strokeOpacity = tool.defaultOpacity
+        strokeWidth = remembered.width
+        strokeOpacity = remembered.opacity
+        selectedBlendMode = remembered.blendMode
         interactionMode = InteractionMode.DRAW
         localState = localStore.updatePreferences(selectedTool = tool)
         if (tool.isSprayTool) {
@@ -730,6 +749,40 @@ fun GuestWallScreen(
             soundEngine.playStudioTick()
         }
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    fun resetCurrentMediumToDefaults() {
+        val defaults = localStore.resetMediumSettings(selectedTool)
+        strokeWidth = defaults.width
+        strokeOpacity = defaults.opacity
+        selectedBlendMode = defaults.blendMode
+        notice = "Reset ${selectedTool.shortName} to default settings."
+        soundEngine.playStudioTick()
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    fun performLocalUndo() {
+        if (localState.strokes.isEmpty() || isGazer) return
+        val (updated, removed) = localStore.undoLastStrokeWithRemoved()
+        localState = updated
+        if (removed != null) {
+            redoStack.add(removed)
+            while (redoStack.size > 30) redoStack.removeAt(0)
+        }
+        notice = "Undid last stroke and refunded quota."
+    }
+
+    fun performLocalRedo() {
+        if (redoStack.isEmpty() || isGazer) return
+        if (isQuotaExhausted) {
+            notice = "Hourly stroke quota reached. Wait for quota to recharge before redoing."
+            return
+        }
+        val restored = redoStack.removeAt(redoStack.lastIndex)
+        val (updated, unlocked) = localStore.recordStroke(restored)
+        localState = updated
+        if (unlocked != null) newlyUnlockedTool = unlocked
+        notice = "Redid stroke."
     }
 
     fun selectAndPersistColor(argb: Long) {
@@ -1060,11 +1113,10 @@ fun GuestWallScreen(
                         true
                     } else false
                     Key.Z -> if (event.type == KeyEventType.KeyDown) {
-                        if ((event.isCtrlPressed || event.isMetaPressed) && !event.isShiftPressed && !event.isAltPressed) {
-                            if (localState.strokes.isNotEmpty() && !isGazer) {
-                                localState = localStore.undoLastStroke()
-                                notice = "Undid last stroke and refunded quota."
-                            }
+                        if ((event.isCtrlPressed || event.isMetaPressed) && event.isShiftPressed && !event.isAltPressed) {
+                            performLocalRedo()
+                        } else if ((event.isCtrlPressed || event.isMetaPressed) && !event.isShiftPressed && !event.isAltPressed) {
+                            performLocalUndo()
                         } else if (!event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
                             interactionMode = if (interactionMode == InteractionMode.ZOOM_REGION) {
                                 if (isGazer) InteractionMode.PAN else InteractionMode.DRAW
@@ -1072,6 +1124,10 @@ fun GuestWallScreen(
                                 InteractionMode.ZOOM_REGION
                             }
                         }
+                        true
+                    } else false
+                    Key.Y -> if (event.type == KeyEventType.KeyDown && (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed) {
+                        performLocalRedo()
                         true
                     } else false
                     Key.G -> if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
@@ -1198,6 +1254,7 @@ fun GuestWallScreen(
                     )
                     val (updated, unlocked) = localStore.recordStroke(created)
                     localState = updated
+                    redoStack.clear()
                     var sumX = 0f
                     var sumY = 0f
                     for (p in prepared) {
@@ -1285,75 +1342,106 @@ fun GuestWallScreen(
                 visible = serverQuotaExceeded && !serverQuotaDismissed,
                 onDismiss = { serverQuotaDismissed = true }
             )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 900.dp)
-            ) {
-                // Top-Center Navigation: Manual Refresh (when paused) + Atlas Coordinates Pill
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (!liveWallOn) {
-                        Surface(
-                            color = LimestonePaperLight.copy(alpha = 0.94f),
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f)),
-                            shadowElevation = 4.dp
-                        ) {
-                            IconButton(
-                                onClick = { manualRefreshPublicWall() },
-                                enabled = !isRefreshingWall,
-                                modifier = Modifier.testTag("guest_manual_refresh_wall_button")
-                            ) {
-                                if (isRefreshingWall) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        color = EspressoInk,
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = PubWallIcons.Sync,
-                                        contentDescription = stringResource(R.string.action_manual_refresh_wall),
-                                        tint = EspressoInk
-                                    )
-                                }
-                            }
-                        }
-                    }
-
+            val unsyncedLocalCount = localState.strokes.size
+            val topNavPills: @Composable () -> Unit = {
+                if (!liveWallOn) {
                     Surface(
                         color = LimestonePaperLight.copy(alpha = 0.94f),
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shadowElevation = 4.dp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { showAtlasSheet = true }
-                            .minimumInteractiveComponentSize()
-                            .testTag("guest_atlas_pill")
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f)),
+                        shadowElevation = 4.dp
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        IconButton(
+                            onClick = { manualRefreshPublicWall() },
+                            enabled = !isRefreshingWall,
+                            modifier = Modifier.testTag("guest_manual_refresh_wall_button")
                         ) {
-                            Icon(
-                                imageVector = PubWallIcons.Explore,
-                                contentDescription = stringResource(R.string.action_open_compass),
-                                tint = EspressoInk,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            GuestLiveSectorZoomText(cameraState = cameraState)
+                            if (isRefreshingWall) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = EspressoInk,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = PubWallIcons.Sync,
+                                    contentDescription = stringResource(R.string.action_manual_refresh_wall),
+                                    tint = EspressoInk
+                                )
+                            }
                         }
                     }
                 }
 
-                // Optional Sign In with Google CTA (Top-Right)
-                val unsyncedLocalCount = localState.strokes.size
+                Surface(
+                    color = LimestonePaperLight.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, LimestoneBorder),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable { showAtlasSheet = true }
+                        .minimumInteractiveComponentSize()
+                        .testTag("guest_atlas_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = PubWallIcons.Explore,
+                            contentDescription = stringResource(R.string.action_open_compass),
+                            tint = EspressoInk,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        GuestLiveSectorZoomText(cameraState = cameraState)
+                    }
+                }
+
+                // Artist Studio + Local Quota Pill (Atlas · Studio at top)
+                Surface(
+                    color = if (isQuotaExhausted) MaterialTheme.colorScheme.errorContainer else CharcoalPanel.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isQuotaExhausted) MaterialTheme.colorScheme.error else CharcoalPanelElevated
+                    ),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable {
+                            isStrolling = false
+                            showStudioSheet = true
+                        }
+                        .minimumInteractiveComponentSize()
+                        .testTag("local_quota_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = PubWallIcons.Easel,
+                            contentDescription = stringResource(R.string.action_open_studio),
+                            tint = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else OchreGold,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (isQuotaExhausted) {
+                                "0/$MAX_STROKES_PER_HOUR"
+                            } else {
+                                "$strokesRemaining/$MAX_STROKES_PER_HOUR"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else LimestonePaperLight,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            val signInCta: @Composable (Modifier) -> Unit = { ctaModifier ->
                 Button(
                     onClick = { triggerGoogleSignIn() },
                     enabled = !isSigningIn,
@@ -1363,9 +1451,7 @@ fun GuestWallScreen(
                         containerColor = if (unsyncedLocalCount > 0) TerracottaPrimary else EspressoInk,
                         contentColor = LimestonePaperLight
                     ),
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .testTag("guest_sign_in_button")
+                    modifier = ctaModifier.testTag("guest_sign_in_button")
                 ) {
                     if (isSigningIn) {
                         CircularProgressIndicator(
@@ -1380,9 +1466,38 @@ fun GuestWallScreen(
                             } else {
                                 stringResource(R.string.action_sign_in_short)
                             },
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1
                         )
                     }
+                }
+            }
+
+            if (isWideScreen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 900.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        topNavPills()
+                    }
+                    signInCta(Modifier.align(Alignment.CenterEnd))
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                ) {
+                    topNavPills()
+                    signInCta(Modifier)
                 }
             }
 
@@ -2068,30 +2183,6 @@ fun GuestWallScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                color = CharcoalPanelElevated,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        isStrolling = false
-                                        showStudioSheet = true
-                                    }
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("local_open_studio_button")
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = PubWallIcons.Easel,
-                                        contentDescription = stringResource(R.string.action_open_studio),
-                                        tint = LimestonePaperLight,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
                             GuestModeChip(
                                 label = stringResource(R.string.mode_pan),
                                 icon = PubWallIcons.PanTool,
@@ -2225,10 +2316,19 @@ fun GuestWallScreen(
                             notice = "Master Pigments unlock once all 6 mediums are mastered (85 strokes or 7 active days)."
                             showStudioSheet = true
                         },
-                        onStrokeWidthChange = { strokeWidth = it },
-                        onStrokeOpacityChange = { strokeOpacity = it.coerceIn(0.15f, 1.0f) },
+                        onStrokeWidthChange = {
+                            val clamped = it.coerceIn(selectedTool.minWidth, selectedTool.maxWidth)
+                            strokeWidth = clamped
+                            persistCurrentMediumSettings(width = clamped)
+                        },
+                        onStrokeOpacityChange = {
+                            val clamped = it.coerceIn(0.15f, 1.0f)
+                            strokeOpacity = clamped
+                            persistCurrentMediumSettings(opacity = clamped)
+                        },
                         onSelectBlendMode = {
                             selectedBlendMode = it
+                            persistCurrentMediumSettings(blend = it)
                             interactionMode = InteractionMode.DRAW
                         },
                         activeStencil = activeStencil,
@@ -2276,7 +2376,13 @@ fun GuestWallScreen(
                                 soundEngine.playStencilTap()
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
-                        }
+                        },
+                        isCurrentMediumCustomized = !com.example.data.MediumBrushSettings(
+                            strokeWidth,
+                            strokeOpacity,
+                            selectedBlendMode
+                        ).isDefaultFor(selectedTool),
+                        onResetMediumDefaults = { resetCurrentMediumToDefaults() }
                     )
                 }
 
@@ -2332,59 +2438,17 @@ fun GuestWallScreen(
                     Row(
                         modifier = Modifier
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Artist Studio + Local Quota Pill (Easel + 30/30)
-                        Surface(
-                            color = if (isQuotaExhausted) MaterialTheme.colorScheme.errorContainer else CharcoalPanelElevated,
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isQuotaExhausted) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.1f)
-                            ),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { showStudioSheet = true }
-                                .minimumInteractiveComponentSize()
-                                .testTag("local_quota_pill")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = PubWallIcons.Easel,
-                                    contentDescription = stringResource(R.string.action_open_studio),
-                                    tint = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else OchreGold,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = if (isQuotaExhausted) {
-                                        "0/$MAX_STROKES_PER_HOUR · ${QuotaClock.formatCountdown(secondsUntilQuotaReset)}"
-                                    } else {
-                                        "$strokesRemaining/$MAX_STROKES_PER_HOUR"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else LimestonePaperLight
-                                )
-                            }
-                        }
-
                         // Undo Button
                         Surface(
                             color = CharcoalPanelElevated,
                             shape = CircleShape,
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .clickable(enabled = localState.strokes.isNotEmpty()) {
-                                    if (localState.strokes.isNotEmpty()) {
-                                        localState = localStore.undoLastStroke()
-                                        notice = "Undid last stroke and refunded quota."
-                                    }
-                                }
+                                .clickable(enabled = localState.strokes.isNotEmpty()) { performLocalUndo() }
                                 .minimumInteractiveComponentSize()
                                 .testTag("guest_undo_button")
                         ) {
@@ -2401,6 +2465,30 @@ fun GuestWallScreen(
                             }
                         }
 
+                        // Redo Button
+                        val canRedoLocal = redoStack.isNotEmpty() && !isQuotaExhausted
+                        Surface(
+                            color = CharcoalPanelElevated,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(enabled = canRedoLocal) { performLocalRedo() }
+                                .minimumInteractiveComponentSize()
+                                .testTag("guest_redo_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = PubWallIcons.Redo,
+                                    contentDescription = stringResource(R.string.action_redo),
+                                    tint = if (canRedoLocal) LimestonePaperLight else LimestonePaperLight.copy(alpha = 0.28f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
                         Box(
                             modifier = Modifier
                                 .width(1.dp)
@@ -2408,11 +2496,12 @@ fun GuestWallScreen(
                                 .background(LimestonePaperLight.copy(alpha = 0.16f))
                         )
 
-                        // Interaction Modes: Draw / Pan / Select
+                        // Interaction Modes: Draw / Pan / Select (compact icon-only inactive on narrow phones)
                         GuestModeChip(
                             label = stringResource(R.string.mode_draw),
                             icon = PubWallIcons.Brush,
                             selected = interactionMode == InteractionMode.DRAW,
+                            compact = !isWideScreen,
                             testTag = "guest_mode_draw",
                             onClick = { interactionMode = InteractionMode.DRAW }
                         )
@@ -2420,6 +2509,7 @@ fun GuestWallScreen(
                             label = stringResource(R.string.mode_pan),
                             icon = PubWallIcons.PanTool,
                             selected = interactionMode == InteractionMode.PAN,
+                            compact = !isWideScreen,
                             testTag = "guest_mode_pan",
                             onClick = { interactionMode = InteractionMode.PAN }
                         )
@@ -2427,6 +2517,7 @@ fun GuestWallScreen(
                             label = stringResource(R.string.mode_select),
                             icon = PubWallIcons.SelectPointer,
                             selected = interactionMode == InteractionMode.SELECT,
+                            compact = !isWideScreen,
                             testTag = "guest_mode_select",
                             onClick = { interactionMode = InteractionMode.SELECT }
                         )
@@ -2635,10 +2726,13 @@ fun GuestWallScreen(
                 inspectedStroke = null
                 selectedArea = null
                 localState = localStore.clearAllLocalData()
+                redoStack.clear()
                 savedCorners = localStore.loadLocalBookmarks()
                 selectedTool = DrawingTool.GRAPHITE_PENCIL
                 selectedColorArgb = AtelierPalette.defaultColorArgb
                 strokeWidth = DrawingTool.GRAPHITE_PENCIL.defaultWidth
+                strokeOpacity = DrawingTool.GRAPHITE_PENCIL.defaultOpacity
+                selectedBlendMode = StrokeBlendMode.NORMAL
                 cameraState.value = CameraState(0f, 0f, 1f)
                 notice = "Cleared local device cookie & saved strokes."
             }
@@ -2753,8 +2847,10 @@ private fun GuestModeChip(
     icon: ImageVector,
     selected: Boolean,
     testTag: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    compact: Boolean = false
 ) {
+    val showLabel = !compact || selected
     Surface(
         color = if (selected) TerracottaPrimary else CharcoalPanelElevated,
         shape = RoundedCornerShape(50),
@@ -2762,19 +2858,26 @@ private fun GuestModeChip(
             .clip(RoundedCornerShape(50))
             .clickable(onClick = onClick)
             .minimumInteractiveComponentSize()
+            .semantics {
+                this.selected = selected
+                if (!showLabel) this.contentDescription = label
+            }
             .testTag(testTag)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = if (showLabel) 10.dp else 9.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (showLabel) 5.dp else 0.dp)
         ) {
-            Icon(icon, contentDescription = label, tint = LimestonePaperLight, modifier = Modifier.size(16.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                color = LimestonePaperLight
-            )
+            Icon(icon, contentDescription = if (showLabel) null else label, tint = LimestonePaperLight, modifier = Modifier.size(16.dp))
+            if (showLabel) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = LimestonePaperLight,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

@@ -219,7 +219,8 @@ fun WallScreen(
                     initialDisplayName = initialDisplayName,
                     initialPerformanceSettings = performanceSettings,
                     strokeCacheStore = WallStrokeCacheStore(app),
-                    privateStudioRepository = PrivateStudioRepository(db, Firebase.auth)
+                    privateStudioRepository = PrivateStudioRepository(db, Firebase.auth),
+                    localStore = com.example.data.LocalDeviceWallStore(app)
                 )
             }
         }
@@ -576,7 +577,9 @@ fun WallScreen(
                         true
                     } else false
                     Key.Z -> if (event.type == KeyEventType.KeyDown) {
-                        if ((event.isCtrlPressed || event.isMetaPressed) && !event.isShiftPressed && !event.isAltPressed) {
+                        if ((event.isCtrlPressed || event.isMetaPressed) && event.isShiftPressed && !event.isAltPressed) {
+                            if (!uiState.wallGazerMode && uiState.canRedo) viewModel.redoLastStroke()
+                        } else if ((event.isCtrlPressed || event.isMetaPressed) && !event.isShiftPressed && !event.isAltPressed) {
                             if (!uiState.wallGazerMode && uiState.canUndo) viewModel.undoLastStroke()
                         } else if (!event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
                             val next = if (uiState.interactionMode == InteractionMode.ZOOM_REGION) {
@@ -586,6 +589,10 @@ fun WallScreen(
                             }
                             viewModel.selectMode(next)
                         }
+                        true
+                    } else false
+                    Key.Y -> if (event.type == KeyEventType.KeyDown && (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed) {
+                        if (!uiState.wallGazerMode && uiState.canRedo) viewModel.redoLastStroke()
                         true
                     } else false
                     Key.G -> if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
@@ -839,9 +846,11 @@ fun WallScreen(
                     .fillMaxWidth()
                     .widthIn(max = 900.dp)
             ) {
-                // Top-Center Navigation: Space Switcher + Manual Refresh (when paused) + Live Atlas Coordinates Pill
+                // Top-Center Navigation: Space Switcher + Manual Refresh (when paused) + Live Atlas + Studio Pill
                 Row(
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -969,6 +978,70 @@ fun WallScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                             LiveSectorZoomText(cameraState = viewModel.cameraState)
+                        }
+                    }
+
+                    // Artist Studio + Hourly Quota Pill (Walls · Atlas · Studio at top)
+                    Surface(
+                        color = if (uiState.isQuotaExhausted) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            CharcoalPanel.copy(alpha = 0.94f)
+                        },
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.isQuotaExhausted) MaterialTheme.colorScheme.error else CharcoalPanelElevated
+                        ),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable {
+                                isStrolling = false
+                                showStudioSheet = true
+                            }
+                            .minimumInteractiveComponentSize()
+                            .testTag("quota_status_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (uiState.isSyncingStroke || uiState.isRedoing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = OchreGold
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = PubWallIcons.Easel,
+                                    contentDescription = stringResource(R.string.action_open_studio),
+                                    tint = if (uiState.isQuotaExhausted) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        OchreGold
+                                    },
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Text(
+                                text = when {
+                                    uiState.isInPrivateStudio && uiState.isCurrentSpaceReadOnly -> "Read-Only"
+                                    uiState.isInPrivateStudio -> stringResource(R.string.private_studios_unlimited_ink)
+                                    else -> "${uiState.strokesRemainingThisHour}/${uiState.maxStrokesPerHour}"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (uiState.isQuotaExhausted) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else if (uiState.isInPrivateStudio) {
+                                    OchreGold
+                                } else {
+                                    LimestonePaperLight
+                                },
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -1834,30 +1907,6 @@ fun WallScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                color = CharcoalPanelElevated,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        isStrolling = false
-                                        showStudioSheet = true
-                                    }
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("open_studio_button")
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = PubWallIcons.Easel,
-                                        contentDescription = stringResource(R.string.action_open_studio),
-                                        tint = LimestonePaperLight,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
                             ModeChip(
                                 label = stringResource(R.string.mode_pan),
                                 icon = PubWallIcons.PanTool,
@@ -2033,6 +2082,12 @@ fun WallScreen(
                             soundEngine.playStencilTap()
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
+                    },
+                    isCurrentMediumCustomized = uiState.isCurrentMediumCustomized,
+                    onResetMediumDefaults = {
+                        viewModel.resetCurrentMediumToDefaults()
+                        soundEngine.playStudioTick()
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
                 )
             }
@@ -2077,69 +2132,10 @@ fun WallScreen(
                 Row(
                     modifier = Modifier
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Artist Studio + Hourly Quota Pill (Easel + 30/30)
-                    Surface(
-                        color = if (uiState.isQuotaExhausted) {
-                            MaterialTheme.colorScheme.errorContainer
-                        } else {
-                            CharcoalPanelElevated
-                        },
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(
-                            1.dp,
-                            if (uiState.isQuotaExhausted) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.1f)
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { showStudioSheet = true }
-                            .minimumInteractiveComponentSize()
-                            .testTag("quota_status_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (uiState.isSyncingStroke) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                    color = OchreGold
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = PubWallIcons.Easel,
-                                    contentDescription = stringResource(R.string.action_open_studio),
-                                    tint = if (uiState.isQuotaExhausted) {
-                                        MaterialTheme.colorScheme.onErrorContainer
-                                    } else {
-                                        OchreGold
-                                    },
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            Text(
-                                text = when {
-                                    uiState.isInPrivateStudio && uiState.isCurrentSpaceReadOnly -> "Read-Only"
-                                    uiState.isInPrivateStudio -> stringResource(R.string.private_studios_unlimited_ink)
-                                    else -> "${uiState.strokesRemainingThisHour}/${uiState.maxStrokesPerHour}"
-                                },
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (uiState.isQuotaExhausted) {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                } else if (uiState.isInPrivateStudio) {
-                                    OchreGold
-                                } else {
-                                    LimestonePaperLight
-                                }
-                            )
-                        }
-                    }
-
                     // Undo Button
                     Surface(
                         color = CharcoalPanelElevated,
@@ -2163,6 +2159,29 @@ fun WallScreen(
                         }
                     }
 
+                    // Redo Button
+                    Surface(
+                        color = CharcoalPanelElevated,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = uiState.canRedo) { viewModel.redoLastStroke() }
+                            .minimumInteractiveComponentSize()
+                            .testTag("redo_stroke_button")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = PubWallIcons.Redo,
+                                contentDescription = stringResource(R.string.action_redo),
+                                tint = if (uiState.canRedo) LimestonePaperLight else LimestonePaperLight.copy(alpha = 0.28f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .width(1.dp)
@@ -2170,11 +2189,12 @@ fun WallScreen(
                             .background(LimestonePaperLight.copy(alpha = 0.16f))
                     )
 
-                    // Interaction Modes: Draw / Pan / Select
+                    // Interaction Modes: Draw / Pan / Select (compact icon-only inactive on narrow phones)
                     ModeChip(
                         label = stringResource(R.string.mode_draw),
                         icon = PubWallIcons.Brush,
                         selected = uiState.interactionMode == InteractionMode.DRAW,
+                        compact = !isWideScreen,
                         testTag = "mode_draw_button",
                         onClick = { viewModel.selectMode(InteractionMode.DRAW) }
                     )
@@ -2182,6 +2202,7 @@ fun WallScreen(
                         label = stringResource(R.string.mode_pan),
                         icon = PubWallIcons.PanTool,
                         selected = uiState.interactionMode == InteractionMode.PAN,
+                        compact = !isWideScreen,
                         testTag = "mode_pan_button",
                         onClick = { viewModel.selectMode(InteractionMode.PAN) }
                     )
@@ -2189,6 +2210,7 @@ fun WallScreen(
                         label = stringResource(R.string.mode_select),
                         icon = PubWallIcons.SelectPointer,
                         selected = uiState.interactionMode == InteractionMode.SELECT,
+                        compact = !isWideScreen,
                         testTag = "mode_select_button",
                         onClick = { viewModel.selectMode(InteractionMode.SELECT) }
                     )
@@ -2653,8 +2675,10 @@ private fun ModeChip(
     icon: ImageVector,
     selected: Boolean,
     testTag: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    compact: Boolean = false
 ) {
+    val showLabel = !compact || selected
     Surface(
         color = if (selected) TerracottaPrimary else CharcoalPanelElevated,
         shape = RoundedCornerShape(50),
@@ -2662,25 +2686,31 @@ private fun ModeChip(
             .clip(RoundedCornerShape(50))
             .clickable(role = Role.RadioButton, onClick = onClick)
             .minimumInteractiveComponentSize()
-            .semantics { this.selected = selected }
+            .semantics {
+                this.selected = selected
+                if (!showLabel) this.contentDescription = label
+            }
             .testTag(testTag)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = if (showLabel) 10.dp else 9.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (showLabel) 5.dp else 0.dp)
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
+                contentDescription = if (showLabel) null else label,
                 tint = LimestonePaperLight,
                 modifier = Modifier.size(16.dp)
             )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                color = LimestonePaperLight
-            )
+            if (showLabel) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = LimestonePaperLight,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
