@@ -1073,6 +1073,18 @@ if (isMasterPigment(state.selectedColor) && !isMasterPaletteUnlocked(localStore.
   state.selectedColor = ATELIER_PIGMENTS[0].argb;
 }
 
+function formatDailyResetHint(nowMs = Date.now()) {
+  const nextUtcMidnight = new Date((Math.floor(nowMs / 86400000) + 1) * 86400000);
+  if (nextUtcMidnight.getTimezoneOffset() === 0) {
+    return "Resets 00:00 UTC";
+  }
+  const opts = nextUtcMidnight.getMinutes() === 0
+    ? { hour: "numeric" }
+    : { hour: "numeric", minute: "2-digit" };
+  const localTime = nextUtcMidnight.toLocaleTimeString(undefined, opts);
+  return `Resets ${localTime} (00:00 UTC)`;
+}
+
 function setCloudSessionHint(signedIn) {
   try {
     if (signedIn) localStorage.setItem(CLOUD_SESSION_HINT_KEY, "1");
@@ -4326,6 +4338,7 @@ async function redoLastStroke() {
 }
 
 // --- Pointer / Pen / Multi-Touch / Wheel Canvas Gestures ---
+const MULTI_TOUCH_GUARD_MS = 60;
 const activePointers = new Map(); // pointerId -> { x, y, type }
 let multiTouchActive = false;
 let prevPinchDist = 0;
@@ -4337,6 +4350,8 @@ let panVelX = 0;
 let panVelY = 0;
 let panLastMoveTs = 0;
 let drawingActive = false;
+let strokePointerDownTs = 0;
+let pendingTouchStroke = null; // Holds nascent touch stroke during the 60ms multi-touch guard window
 let activeStrokePointerId = null;
 let activePenPointerId = null;
 let activeStencilHandle = null; // null | "move" | "rotate" | "resize"
@@ -4407,13 +4422,59 @@ function releaseCanvasPointerCaptureSafe(pointerId) {
   }
 }
 
+function cancelNascentStroke() {
+  if (pendingTouchStroke?.timer) {
+    clearTimeout(pendingTouchStroke.timer);
+  }
+  pendingTouchStroke = null;
+  strokePointerDownTs = 0;
+  stopSprayHoldDwell();
+  if (drawingActive) {
+    drawingActive = false;
+    studioAudio.endStroke();
+    hudFade.endStroke(true);
+  }
+  activeStrokePointerId = null;
+  activeGuideSnap = null;
+  state.draftPoints = [];
+}
+
+function promotePendingTouchStroke() {
+  if (!pendingTouchStroke || multiTouchActive) {
+    if (pendingTouchStroke) cancelNascentStroke();
+    return false;
+  }
+  const pending = pendingTouchStroke;
+  if (pending.timer) {
+    clearTimeout(pending.timer);
+  }
+  pendingTouchStroke = null;
+  state.inspectedArtist = null;
+  state.inspectedStroke = null;
+  state.selectedArea = null;
+  drawingActive = true;
+  state.draftSeed = Math.floor(1 + Math.random() * 99999999);
+  state.draftPoints = [pending.startWorld];
+  for (const s of pending.samples) {
+    appendDraftSample(s.clientX, s.clientY, s.pressure);
+  }
+  const latestPt = state.draftPoints[state.draftPoints.length - 1] || pending.startWorld;
+  startSprayHoldDwell(latestPt);
+  hudFade.beginStroke(pending.clientX, pending.clientY);
+  studioAudio.beginStroke(state.selectedTool?.id, pending.clientX, pending.clientY, viewW, state.strokeWidth);
+  scheduleRender({ hud: true, minimap: false });
+  return true;
+}
+
 function resetAllCanvasPointers() {
   stopSprayHoldDwell();
   studioAudio.endStroke();
   activeStencilHandle = null;
   activeGuideHandle = null;
   activeGuideSnap = null;
-  if (drawingActive && state.draftPoints.length > 0) {
+  if (pendingTouchStroke) {
+    cancelNascentStroke();
+  } else if (drawingActive && state.draftPoints.length > 0) {
     drawingActive = false;
     finishDraftStroke();
   } else {
@@ -4421,6 +4482,7 @@ function resetAllCanvasPointers() {
     state.draftPoints = [];
     hudFade.endStroke(true);
   }
+  strokePointerDownTs = 0;
   for (const id of activePointers.keys()) {
     releaseCanvasPointerCaptureSafe(id);
   }
@@ -4539,22 +4601,22 @@ if (window.PointerEvent) {
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: pType });
 
     const touchPts = getTouchPointers();
-    if (activePenPointerId === null && touchPts.length >= 2) {
+    const withinMultiTouchGuard =
+      activePointers.size >= 2 &&
+      (Boolean(pendingTouchStroke) || (drawingActive && performance.now() - strokePointerDownTs <= MULTI_TOUCH_GUARD_MS));
+    if (activePenPointerId === null && (touchPts.length >= 2 || withinMultiTouchGuard)) {
       multiTouchActive = true;
-      if (drawingActive) {
-        drawingActive = false;
-        activeStrokePointerId = null;
-        state.draftPoints = [];
-        studioAudio.endStroke();
-        hudFade.endStroke(true);
-      }
+      cancelNascentStroke();
       state.zoomBox = null;
       state.selectionBox = null;
-      prevPinchDist = Math.hypot(touchPts[1].x - touchPts[0].x, touchPts[1].y - touchPts[0].y);
-      prevPinchCenter = {
-        x: (touchPts[0].x + touchPts[1].x) * 0.5,
-        y: (touchPts[0].y + touchPts[1].y) * 0.5
-      };
+      const pinchPts = touchPts.length >= 2 ? touchPts : Array.from(activePointers.values());
+      if (pinchPts.length >= 2) {
+        prevPinchDist = Math.hypot(pinchPts[1].x - pinchPts[0].x, pinchPts[1].y - pinchPts[0].y);
+        prevPinchCenter = {
+          x: (pinchPts[0].x + pinchPts[1].x) * 0.5,
+          y: (pinchPts[0].y + pinchPts[1].y) * 0.5
+        };
+      }
       renderCanvas();
       return;
     }
@@ -4614,23 +4676,45 @@ if (window.PointerEvent) {
         showFrontierBlockedToast(frontier.nearest);
         return;
       }
-      state.inspectedArtist = null;
-      state.inspectedStroke = null;
-      state.selectedArea = null;
-      drawingActive = true;
+      strokePointerDownTs = performance.now();
       activeStrokePointerId = e.pointerId;
-      state.draftSeed = Math.floor(1 + Math.random() * 99999999);
       activeGuideSnap = !state.wallGazer && state.activeGuide
         ? beginDraftingGuideSnap(state.activeGuide, rawStart, state.camera)
         : null;
       const startWorld = activeGuideSnap ? { x: activeGuideSnap.point.x, y: activeGuideSnap.point.y } : rawStart;
       const startP = readEventPressure(e);
       if (startP >= 0) startWorld.p = startP;
-      state.draftPoints = [startWorld];
-      startSprayHoldDwell(startWorld);
-      hudFade.beginStroke(e.clientX, e.clientY);
-      studioAudio.beginStroke(state.selectedTool?.id, e.clientX, e.clientY, viewW, state.strokeWidth);
-      scheduleRender({ hud: true, minimap: false });
+
+      if (pType === "touch") {
+        // 60ms multi-touch gesture guard: buffer nascent touch stroke so two-finger pan/pinch cancels cleanly
+        if (pendingTouchStroke?.timer) clearTimeout(pendingTouchStroke.timer);
+        const pending = {
+          pointerId: e.pointerId,
+          startTs: strokePointerDownTs,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          startWorld,
+          samples: [],
+          timer: null
+        };
+        pending.timer = setTimeout(() => {
+          if (pendingTouchStroke === pending && !multiTouchActive && activePointers.size < 2) {
+            promotePendingTouchStroke();
+          }
+        }, MULTI_TOUCH_GUARD_MS);
+        pendingTouchStroke = pending;
+      } else {
+        state.inspectedArtist = null;
+        state.inspectedStroke = null;
+        state.selectedArea = null;
+        drawingActive = true;
+        state.draftSeed = Math.floor(1 + Math.random() * 99999999);
+        state.draftPoints = [startWorld];
+        startSprayHoldDwell(startWorld);
+        hudFade.beginStroke(e.clientX, e.clientY);
+        studioAudio.beginStroke(state.selectedTool?.id, e.clientX, e.clientY, viewW, state.strokeWidth);
+        scheduleRender({ hud: true, minimap: false });
+      }
     } else if (effectiveMode === "zoom") {
       activeStrokePointerId = e.pointerId;
       state.zoomBox = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY };
@@ -4727,6 +4811,21 @@ if (window.PointerEvent) {
     }
 
     const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
+    if (effectiveMode === "draw" && pendingTouchStroke && e.pointerId === pendingTouchStroke.pointerId) {
+      const events = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : null;
+      if (events && events.length > 0) {
+        for (const ce of events) {
+          if (Number.isFinite(ce.clientX) && Number.isFinite(ce.clientY)) {
+            pendingTouchStroke.samples.push({ clientX: ce.clientX, clientY: ce.clientY, pressure: readEventPressure(ce) });
+          }
+        }
+      }
+      pendingTouchStroke.samples.push({ clientX: e.clientX, clientY: e.clientY, pressure: readEventPressure(e) });
+      if (performance.now() - pendingTouchStroke.startTs >= MULTI_TOUCH_GUARD_MS) {
+        promotePendingTouchStroke();
+      }
+      return;
+    }
     if (effectiveMode === "draw" && drawingActive) {
       const events = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : null;
       let added = false;
@@ -4805,11 +4904,25 @@ if (window.PointerEvent) {
     }
 
     const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
-    if (!multiTouchActive) {
-      if (effectiveMode === "draw" && drawingActive && wasStrokePointer) {
+    const isCanceledPointer = e.type === "pointercancel";
+    if (isCanceledPointer && wasStrokePointer && (drawingActive || pendingTouchStroke)) {
+      cancelNascentStroke();
+    } else if (!multiTouchActive) {
+      if (effectiveMode === "draw" && pendingTouchStroke && wasStrokePointer) {
+        if (e.type === "pointerup" && activePointers.size === 0 && promotePendingTouchStroke()) {
+          drawingActive = false;
+          activeStrokePointerId = null;
+          activeGuideSnap = null;
+          strokePointerDownTs = 0;
+          finishDraftStroke();
+        } else {
+          cancelNascentStroke();
+        }
+      } else if (effectiveMode === "draw" && drawingActive && wasStrokePointer) {
         drawingActive = false;
         activeStrokePointerId = null;
         activeGuideSnap = null;
+        strokePointerDownTs = 0;
         finishDraftStroke();
       } else if (effectiveMode === "zoom" && state.zoomBox && wasStrokePointer) {
         const box = state.zoomBox;
@@ -4874,11 +4987,7 @@ if (window.PointerEvent) {
       cancelCameraGlide();
       if (e.touches.length >= 2) {
         multiTouchActive = true;
-        if (drawingActive) {
-          drawingActive = false;
-          state.draftPoints = [];
-          hudFade.endStroke(true);
-        }
+        cancelNascentStroke();
         state.zoomBox = null;
         state.selectionBox = null;
         const t0 = e.touches[0], t1 = e.touches[1];
@@ -4917,16 +5026,23 @@ if (window.PointerEvent) {
           showFrontierBlockedToast(frontier.nearest);
           return;
         }
-        state.inspectedArtist = null;
-        state.inspectedStroke = null;
-        state.selectedArea = null;
-        drawingActive = true;
-        state.draftSeed = Math.floor(1 + Math.random() * 99999999);
-        state.draftPoints = [touchWorld];
-        hudFade.beginStroke(t.clientX, t.clientY);
-        studioAudio.beginStroke(state.selectedTool?.id, t.clientX, t.clientY, viewW, state.strokeWidth);
-        renderCanvas();
-        renderHUD();
+        strokePointerDownTs = performance.now();
+        if (pendingTouchStroke?.timer) clearTimeout(pendingTouchStroke.timer);
+        const pending = {
+          pointerId: t.identifier ?? 0,
+          startTs: strokePointerDownTs,
+          clientX: t.clientX,
+          clientY: t.clientY,
+          startWorld: touchWorld,
+          samples: [],
+          timer: null
+        };
+        pending.timer = setTimeout(() => {
+          if (pendingTouchStroke === pending && !multiTouchActive) {
+            promotePendingTouchStroke();
+          }
+        }, MULTI_TOUCH_GUARD_MS);
+        pendingTouchStroke = pending;
       } else if (effectiveMode === "zoom") {
         state.zoomBox = { x0: t.clientX, y0: t.clientY, x1: t.clientX, y1: t.clientY };
       } else if (effectiveMode === "select") {
@@ -4960,7 +5076,12 @@ if (window.PointerEvent) {
       singleLastPos = { x: t.clientX, y: t.clientY };
       singleDragTotal += Math.hypot(dx, dy);
       const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
-      if (effectiveMode === "draw" && drawingActive) {
+      if (effectiveMode === "draw" && pendingTouchStroke) {
+        pendingTouchStroke.samples.push({ clientX: t.clientX, clientY: t.clientY, pressure: -1 });
+        if (performance.now() - pendingTouchStroke.startTs >= MULTI_TOUCH_GUARD_MS) {
+          promotePendingTouchStroke();
+        }
+      } else if (effectiveMode === "draw" && drawingActive) {
         hudFade.updatePointer(t.clientX, t.clientY);
         studioAudio.updateStroke(t.clientX, t.clientY, viewW);
         if (appendDraftSample(t.clientX, t.clientY)) scheduleRender({ hud: false, minimap: false });
@@ -4992,9 +5113,20 @@ if (window.PointerEvent) {
   const handleTouchEnd = (e) => {
     if (e.touches.length > 0) return;
     const effectiveMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
-    if (!multiTouchActive) {
-      if (effectiveMode === "draw" && drawingActive) {
+    if (e.type === "touchcancel" && (drawingActive || pendingTouchStroke)) {
+      cancelNascentStroke();
+    } else if (!multiTouchActive) {
+      if (effectiveMode === "draw" && pendingTouchStroke) {
+        if (e.type === "touchend" && promotePendingTouchStroke()) {
+          drawingActive = false;
+          strokePointerDownTs = 0;
+          finishDraftStroke();
+        } else {
+          cancelNascentStroke();
+        }
+      } else if (effectiveMode === "draw" && drawingActive) {
         drawingActive = false;
+        strokePointerDownTs = 0;
         finishDraftStroke();
       } else if (effectiveMode === "zoom" && state.zoomBox) {
         const box = state.zoomBox;
@@ -8331,7 +8463,7 @@ function renderModal(options = {}) {
         <div class="metric-card">
           <span class="metric-label">Daily Streak</span>
           <span class="metric-value" style="color:var(--ochre)">${profile.currentStreak}d</span>
-          <span class="metric-foot">Best: ${profile.longestStreak}d</span>
+          <span class="metric-foot">Best: ${profile.longestStreak}d · ${escapeHtml(formatDailyResetHint())}</span>
         </div>
         <div class="metric-card">
           <span class="metric-label">Active Days</span>

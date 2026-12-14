@@ -541,7 +541,7 @@ fun ArtistStudioSheet(
                     StudioMetricCard(
                         title = stringResource(R.string.studio_daily_streak),
                         value = "${uiState.profile.currentStreak}d",
-                        footnote = "Best: ${uiState.profile.longestStreak}d",
+                        footnote = "Best: ${uiState.profile.longestStreak}d · ${QuotaClock.dailyResetHint()}",
                         accent = OchreGold,
                         leadingIcon = PubWallIcons.LocalFireDepartment,
                         modifier = Modifier.weight(1f)

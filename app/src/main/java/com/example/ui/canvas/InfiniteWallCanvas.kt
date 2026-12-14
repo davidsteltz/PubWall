@@ -700,10 +700,34 @@ fun InfiniteWallCanvas(
                     if (activeStylusId != null) {
                         latestOnStylusDetected?.invoke()
                     }
+                    val multiTouchGuardMs = 60L
                     var inMultiTouch = false
                     var strokeStarted = false
+                    var pendingTouchStroke = false
+                    val pendingTouchPoints = ArrayList<StrokePoint>(8)
+                    val pendingStartPos = firstDown.position
                     var lastSinglePos = firstDown.position
                     var totalSingleDrag = 0f
+
+                    fun promotePendingTouchStroke() {
+                        if (!pendingTouchStroke || inMultiTouch) return
+                        pendingTouchStroke = false
+                        val firstPt = pendingTouchPoints.firstOrNull() ?: return
+                        latestOnBeginStroke(firstPt)
+                        for (i in 1 until pendingTouchPoints.size) {
+                            latestOnExtendStroke(pendingTouchPoints[i])
+                        }
+                        latestOnStrokeSoundBegin?.invoke(
+                            pendingStartPos.x,
+                            pendingStartPos.y,
+                            latestSize.width.toFloat()
+                        )
+                        strokeStarted = true
+                        if (latestTool.isSprayTool) {
+                            sprayHoldWorldPos = pendingTouchPoints.lastOrNull() ?: firstPt
+                        }
+                        pendingTouchPoints.clear()
+                    }
                     val panVelocityTracker = VelocityTracker()
                     if (modeAtStart == InteractionMode.PAN) {
                         panVelocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
@@ -772,15 +796,21 @@ fun InfiniteWallCanvas(
                                 } else null
                                 activeGuideSnapSession = snapSession
                                 val worldStart = snapSession?.startPoint ?: rawStart
-                                latestOnBeginStroke(worldStart)
-                                latestOnStrokeSoundBegin?.invoke(
-                                    firstDown.position.x,
-                                    firstDown.position.y,
-                                    latestSize.width.toFloat()
-                                )
-                                strokeStarted = true
-                                if (latestTool.isSprayTool) {
-                                    sprayHoldWorldPos = worldStart
+                                if (firstDown.type == PointerType.Touch) {
+                                    // 60ms multi-touch gesture guard for touch input
+                                    pendingTouchPoints.add(worldStart)
+                                    pendingTouchStroke = true
+                                } else {
+                                    latestOnBeginStroke(worldStart)
+                                    latestOnStrokeSoundBegin?.invoke(
+                                        firstDown.position.x,
+                                        firstDown.position.y,
+                                        latestSize.width.toFloat()
+                                    )
+                                    strokeStarted = true
+                                    if (latestTool.isSprayTool) {
+                                        sprayHoldWorldPos = worldStart
+                                    }
                                 }
                             }
                             InteractionMode.ZOOM_REGION -> {
@@ -807,12 +837,32 @@ fun InfiniteWallCanvas(
                         if (pressedChanges.isEmpty()) {
                             sprayHoldWorldPos = null
                             activeGuideSnapSession = null
+                            val wasNormalRelease =
+                                event.type == PointerEventType.Release &&
+                                event.changes.any { !it.pressed && it.previousPressed }
                             // Gesture finished
                             if (!inMultiTouch && activeStencilHandle == 0 && activeGuideHandle == null) {
                                 when (modeAtStart) {
-                                    InteractionMode.DRAW -> if (strokeStarted) {
-                                        latestOnStrokeSoundEnd?.invoke()
-                                        latestOnFinishStroke()
+                                    InteractionMode.DRAW -> {
+                                        if (pendingTouchStroke) {
+                                            if (wasNormalRelease) {
+                                                promotePendingTouchStroke()
+                                                if (strokeStarted) {
+                                                    latestOnStrokeSoundEnd?.invoke()
+                                                    latestOnFinishStroke()
+                                                }
+                                            } else {
+                                                pendingTouchStroke = false
+                                                pendingTouchPoints.clear()
+                                            }
+                                        } else if (strokeStarted) {
+                                            latestOnStrokeSoundEnd?.invoke()
+                                            if (wasNormalRelease) {
+                                                latestOnFinishStroke()
+                                            } else {
+                                                latestOnCancelDraft()
+                                            }
+                                        }
                                     }
                                     InteractionMode.ZOOM_REGION -> {
                                         val start = zoomBoxStart
@@ -878,6 +928,10 @@ fun InfiniteWallCanvas(
                             activeGuideSnapSession = null
                             if (!inMultiTouch) {
                                 inMultiTouch = true
+                                if (pendingTouchStroke) {
+                                    pendingTouchStroke = false
+                                    pendingTouchPoints.clear()
+                                }
                                 if (strokeStarted) {
                                     latestOnStrokeSoundEnd?.invoke()
                                     latestOnCancelDraft()
@@ -976,7 +1030,40 @@ fun InfiniteWallCanvas(
                             } else {
                                 when (modeAtStart) {
                                     InteractionMode.DRAW -> {
-                                        if (strokeStarted && active.positionChanged()) {
+                                        if (pendingTouchStroke) {
+                                            if (active.positionChanged()) {
+                                                val pressure = readStylusPressure(active)
+                                                val guide = latestActiveGuide
+                                                val snapSession = activeGuideSnapSession
+                                                if (guide != null && snapSession != null) {
+                                                    for (hist in active.historical) {
+                                                        pendingTouchPoints.addAll(
+                                                            DraftingGuideHelper.projectPoints(
+                                                                guide = guide,
+                                                                session = snapSession,
+                                                                worldPt = screenToWorld(hist.position, pressure)
+                                                            )
+                                                        )
+                                                    }
+                                                    pendingTouchPoints.addAll(
+                                                        DraftingGuideHelper.projectPoints(
+                                                            guide = guide,
+                                                            session = snapSession,
+                                                            worldPt = screenToWorld(pos, pressure)
+                                                        )
+                                                    )
+                                                } else {
+                                                    for (hist in active.historical) {
+                                                        pendingTouchPoints.add(screenToWorld(hist.position, pressure))
+                                                    }
+                                                    pendingTouchPoints.add(screenToWorld(pos, pressure))
+                                                }
+                                                active.consume()
+                                            }
+                                            if (active.uptimeMillis - firstDown.uptimeMillis >= multiTouchGuardMs) {
+                                                promotePendingTouchStroke()
+                                            }
+                                        } else if (strokeStarted && active.positionChanged()) {
                                             val pressure = readStylusPressure(active)
                                             val guide = latestActiveGuide
                                             val snapSession = activeGuideSnapSession

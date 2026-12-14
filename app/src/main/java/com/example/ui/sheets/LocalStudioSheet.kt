@@ -284,7 +284,7 @@ fun LocalArtistStudioSheet(
                     LocalMetricCard(
                         title = stringResource(R.string.studio_daily_streak),
                         value = "${profile.currentStreak}d",
-                        footnote = "Best: ${profile.longestStreak}d",
+                        footnote = "Best: ${profile.longestStreak}d · ${QuotaClock.dailyResetHint()}",
                         accent = OchreGold,
                         leadingIcon = PubWallIcons.LocalFireDepartment,
                         modifier = Modifier.weight(1f)

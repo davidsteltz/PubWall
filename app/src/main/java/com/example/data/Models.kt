@@ -1154,6 +1154,18 @@ object QuotaClock {
         val secs = seconds % 60
         return if (mins > 0) "${mins}m ${secs.toString().padStart(2, '0')}s" else "${secs}s"
     }
+
+    fun dailyResetHint(nowMillis: Long = System.currentTimeMillis()): String {
+        val nextUtcMidnightMs = ((nowMillis / 86_400_000L) + 1L) * 86_400_000L
+        val tz = TimeZone.getDefault()
+        if (tz.getOffset(nextUtcMidnightMs) == 0) {
+            return "Resets 00:00 UTC"
+        }
+        val cal = java.util.Calendar.getInstance(tz).apply { timeInMillis = nextUtcMidnightMs }
+        val pattern = if (cal.get(java.util.Calendar.MINUTE) == 0) "h a" else "h:mm a"
+        val localTime = SimpleDateFormat(pattern, Locale.getDefault()).format(Date(nextUtcMidnightMs))
+        return "Resets $localTime (00:00 UTC)"
+    }
 }
 
 object StrokeSimplifier {
