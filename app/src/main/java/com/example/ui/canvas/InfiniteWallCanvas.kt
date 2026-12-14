@@ -1032,7 +1032,6 @@ fun InfiniteWallCanvas(
                                                 updater(base.copy(size = nextSize).sanitized())
                                             }
                                         }
-                                        null -> Unit
                                     }
                                     active.consume()
                                 }

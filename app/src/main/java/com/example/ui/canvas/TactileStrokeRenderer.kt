@@ -1342,7 +1342,7 @@ object TactileStrokeRenderer {
                 clipPath(path = cutoutPath, clipOp = ClipOp.Difference) {
                     if (useBlur) {
                         drawImage(
-                            image = frostedBackdrop!!,
+                            image = frostedBackdrop,
                             dstOffset = IntOffset.Zero,
                             dstSize = fullCanvasIntSize,
                             filterQuality = FilterQuality.Medium
@@ -1378,7 +1378,7 @@ object TactileStrokeRenderer {
             clipPath(path = cutoutPath) {
                 if (useBlur) {
                     drawImage(
-                        image = frostedBackdrop!!,
+                        image = frostedBackdrop,
                         dstOffset = IntOffset.Zero,
                         dstSize = fullCanvasIntSize,
                         filterQuality = FilterQuality.Medium
