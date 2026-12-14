@@ -146,7 +146,9 @@ import com.example.ui.canvas.SvgStrokeExporter
 import com.example.ui.canvas.ToolTextureSwatch
 import com.example.ui.canvas.WallGridStyle
 import com.example.ui.canvas.WallMinimap
+import com.example.ui.components.FrostedSurfaceStyle
 import com.example.ui.components.HudZone
+import com.example.ui.components.LocalFrostedOverlaysEnabled
 import com.example.ui.components.ServerQuotaBanner
 import com.example.ui.components.animateZoneAlpha
 import com.example.ui.components.hudZoneTracking
@@ -658,6 +660,7 @@ fun WallScreen(
             selectedAreaWorldBounds = selectedArea?.worldBoundsArray,
             allowInspectInPan = uiState.wallGazerMode,
             richSurfaceGrain = uiState.performanceSettings.richSurfaceGrain,
+            frostedOverlays = uiState.performanceSettings.frostedOverlays,
             gridStyle = gridStyle,
             surfaceTone = uiState.activeSurfaceTone,
             activeStencil = if (uiState.wallGazerMode) null else uiState.activeStencil,
@@ -882,10 +885,19 @@ fun WallScreen(
                 ) {
                     val activeStudio = uiState.activePrivateStudio
                     val tone = uiState.activeSurfaceTone
+                    val frostedHud = LocalFrostedOverlaysEnabled.current
                     Surface(
-                        color = if (activeStudio != null) CharcoalPanel.copy(alpha = 0.94f) else LimestonePaperLight.copy(alpha = 0.94f),
+                        color = if (activeStudio != null) {
+                            FrostedSurfaceStyle.darkContainer(frostedHud)
+                        } else {
+                            FrostedSurfaceStyle.lightContainer(frostedHud)
+                        },
                         shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, if (activeStudio != null) OchreGold.copy(alpha = 0.8f) else LimestoneBorder),
+                        border = if (activeStudio != null) {
+                            BorderStroke(1.dp, OchreGold.copy(alpha = 0.8f))
+                        } else {
+                            FrostedSurfaceStyle.lightBorder(frostedHud)
+                        },
                         shadowElevation = 4.dp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
@@ -940,7 +952,7 @@ fun WallScreen(
 
                     if (!liveWallOn) {
                         Surface(
-                            color = LimestonePaperLight.copy(alpha = 0.94f),
+                            color = FrostedSurfaceStyle.lightContainer(frostedHud),
                             shape = CircleShape,
                             border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.7f)),
                             shadowElevation = 4.dp
@@ -969,9 +981,9 @@ fun WallScreen(
                     }
 
                     Surface(
-                        color = LimestonePaperLight.copy(alpha = 0.94f),
+                        color = FrostedSurfaceStyle.lightContainer(frostedHud),
                         shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, LimestoneBorder),
+                        border = FrostedSurfaceStyle.lightBorder(frostedHud),
                         shadowElevation = 4.dp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
@@ -1012,13 +1024,14 @@ fun WallScreen(
                         color = if (uiState.isQuotaExhausted) {
                             MaterialTheme.colorScheme.errorContainer
                         } else {
-                            CharcoalPanel.copy(alpha = 0.94f)
+                            FrostedSurfaceStyle.darkContainer(frostedHud)
                         },
                         shape = RoundedCornerShape(50),
-                        border = BorderStroke(
-                            1.dp,
-                            if (uiState.isQuotaExhausted) MaterialTheme.colorScheme.error else CharcoalPanelElevated
-                        ),
+                        border = if (uiState.isQuotaExhausted) {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.error)
+                        } else {
+                            FrostedSurfaceStyle.darkBorder(frostedHud)
+                        },
                         shadowElevation = 4.dp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
@@ -1407,10 +1420,11 @@ fun WallScreen(
                 .hudZoneTracking(hudFade, HudZone.RIGHT)
                 .graphicsLayer { alpha = rightHudAlpha }
         ) {
+            val rightFrosted = LocalFrostedOverlaysEnabled.current
             Surface(
-                color = LimestonePaperLight.copy(alpha = 0.94f),
+                color = FrostedSurfaceStyle.lightContainer(rightFrosted),
                 shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, LimestoneBorder),
+                border = FrostedSurfaceStyle.lightBorder(rightFrosted),
                 shadowElevation = 4.dp
             ) {
                 Column(
@@ -2346,10 +2360,11 @@ fun WallScreen(
             }
 
             // Streamlined Single-Line Bottom Toolbox
+            val dockFrosted = LocalFrostedOverlaysEnabled.current
             Surface(
-                color = CharcoalPanel.copy(alpha = 0.96f),
+                color = FrostedSurfaceStyle.darkContainer(dockFrosted),
                 shape = RoundedCornerShape(26.dp),
-                border = BorderStroke(1.dp, CharcoalPanelElevated),
+                border = FrostedSurfaceStyle.darkBorder(dockFrosted),
                 shadowElevation = 10.dp,
                 modifier = Modifier
                     .widthIn(max = if (isWideScreen) 660.dp else 540.dp)
@@ -3077,6 +3092,7 @@ private fun CameraBoundWallCanvas(
     selectedAreaWorldBounds: FloatArray?,
     allowInspectInPan: Boolean,
     richSurfaceGrain: Boolean,
+    frostedOverlays: Boolean,
     gridStyle: WallGridStyle,
     surfaceTone: com.example.data.StudioSurfaceTone,
     activeStencil: com.example.data.StencilMask?,
@@ -3117,6 +3133,7 @@ private fun CameraBoundWallCanvas(
         selectedAreaWorldBounds = selectedAreaWorldBounds,
         allowInspectInPan = allowInspectInPan,
         richSurfaceGrain = richSurfaceGrain,
+        frostedOverlays = frostedOverlays,
         gridStyle = gridStyle,
         surfaceTone = surfaceTone,
         activeStencil = activeStencil,

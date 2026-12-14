@@ -38,6 +38,8 @@ import com.example.R
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
+import com.example.ui.components.FrostedSurfaceStyle
+import com.example.ui.components.LocalFrostedOverlaysEnabled
 import com.example.ui.theme.EspressoInk
 import com.example.ui.theme.LimestoneBorder
 import com.example.ui.theme.LimestonePaperLight
@@ -99,8 +101,9 @@ fun SelectedAreaInspectorCard(
         sy
     )
 
+    val frosted = LocalFrostedOverlaysEnabled.current
     Surface(
-        color = LimestonePaperLight.copy(alpha = 0.97f),
+        color = FrostedSurfaceStyle.lightContainer(frosted),
         shape = RoundedCornerShape(20.dp),
         border = BorderStroke(1.5.dp, OchreGold),
         shadowElevation = 10.dp,

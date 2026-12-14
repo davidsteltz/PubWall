@@ -1951,12 +1951,14 @@ function ensureGuideBlurCanvas(w, h) {
   return guideBlurCtx;
 }
 
-// Blurs the already-rendered canvas pixels behind an active clipped region
-function drawCanvasBackdropBlur(ctx, screenW, screenH, minX, minY, maxX, maxY, blurPx = 10) {
+// Blurs the already-rendered canvas pixels behind an active clipped region.
+// When fastMode is true (during active dragging/panning/zooming), uses a lightweight downscale/upscale GPU blit
+// to avoid per-frame ctx.filter Gaussian convolution stalls on mobile/dense walls.
+function drawCanvasBackdropBlur(ctx, screenW, screenH, minX, minY, maxX, maxY, blurPx = 10, fastMode = false) {
   const canvas = ctx?.canvas;
   if (!canvas || !canvas.width || !canvas.height || screenW <= 0 || screenH <= 0) return;
 
-  const pad = Math.ceil(blurPx * 2.2);
+  const pad = Math.ceil(blurPx * (fastMode ? 1.4 : 2.2));
   const x0 = Math.max(0, Math.floor(minX - pad));
   const y0 = Math.max(0, Math.floor(minY - pad));
   const x1 = Math.min(Math.ceil(screenW), Math.ceil(maxX + pad));
@@ -1975,21 +1977,30 @@ function drawCanvasBackdropBlur(ctx, screenW, screenH, minX, minY, maxX, maxY, b
   const sh = syEnd - sy;
   if (sw <= 1 || sh <= 1) return;
 
-  if (typeof ctx.filter === "string") {
-    const bctx = ensureGuideBlurCanvas(cssW, cssH);
+  // Map quantized backing pixels back to their exact CSS-space bounds so fractional DPR stays 1:1 aligned
+  const dx = sx / dprX;
+  const dy = sy / dprY;
+  const dwCss = sw / dprX;
+  const dhCss = sh / dprY;
+
+  if (!fastMode && typeof ctx.filter === "string") {
+    const bufW = Math.max(2, Math.round(dwCss));
+    const bufH = Math.max(2, Math.round(dhCss));
+    const bctx = ensureGuideBlurCanvas(bufW, bufH);
     if (!bctx) return;
     bctx.imageSmoothingEnabled = true;
-    bctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, cssW, cssH);
+    bctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, bufW, bufH);
     ctx.save();
     ctx.setTransform(dprX, 0, 0, dprY, 0, 0);
     ctx.filter = `blur(${blurPx}px)`;
-    ctx.drawImage(guideBlurCanvas, x0, y0, cssW, cssH);
+    ctx.drawImage(guideBlurCanvas, 0, 0, bufW, bufH, dx, dy, dwCss, dhCss);
+    ctx.filter = "none";
     ctx.restore();
   } else {
-    // Smooth downscale/upscale fallback when Canvas 2D ctx.filter is unavailable
+    // Fast downscale/upscale GPU blit (also used while dragging or when Canvas 2D ctx.filter is unavailable)
     const scale = Math.max(0.14, Math.min(0.28, 2.2 / Math.max(2, blurPx)));
-    const dw = Math.max(2, Math.round(cssW * scale));
-    const dh = Math.max(2, Math.round(cssH * scale));
+    const dw = Math.max(2, Math.round(dwCss * scale));
+    const dh = Math.max(2, Math.round(dhCss * scale));
     const bctx = ensureGuideBlurCanvas(dw, dh);
     if (!bctx) return;
     bctx.imageSmoothingEnabled = true;
@@ -1999,19 +2010,25 @@ function drawCanvasBackdropBlur(ctx, screenW, screenH, minX, minY, maxX, maxY, b
     ctx.setTransform(dprX, 0, 0, dprY, 0, 0);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(guideBlurCanvas, 0, 0, dw, dh, x0, y0, cssW, cssH);
+    ctx.drawImage(guideBlurCanvas, 0, 0, dw, dh, dx, dy, dwCss, dhCss);
     ctx.restore();
   }
 }
 
-export function drawActiveStencilOverlay(ctx, stencil, w, h, camera) {
+export function drawActiveStencilOverlay(ctx, stencil, w, h, camera, options = null) {
   if (!stencil) return;
+  const frostedBlur = options?.frostedBlur !== false;
+  const fastBlur = Boolean(options?.fastBlur);
   const handles = computeStencilScreenHandles(stencil, w, h, camera);
   const ch = handles.cardHalf;
   const c0 = handles.localToScreen(-ch, -ch);
   const c1 = handles.localToScreen(ch, -ch);
   const c2 = handles.localToScreen(ch, ch);
   const c3 = handles.localToScreen(-ch, ch);
+  const minX = Math.min(c0.x, c1.x, c2.x, c3.x);
+  const minY = Math.min(c0.y, c1.y, c2.y, c3.y);
+  const maxX = Math.max(c0.x, c1.x, c2.x, c3.x);
+  const maxY = Math.max(c0.y, c1.y, c2.y, c3.y);
 
   ctx.save();
   if (!stencil.invert) {
@@ -2023,20 +2040,19 @@ export function drawActiveStencilOverlay(ctx, stencil, w, h, camera) {
     ctx.lineTo(c3.x, c3.y);
     ctx.closePath();
     traceStencilShapeSubpath(ctx, stencil, w * 0.5, h * 0.5, camera);
-    ctx.save();
-    ctx.clip("evenodd");
-    drawCanvasBackdropBlur(
-      ctx,
-      w,
-      h,
-      Math.min(c0.x, c1.x, c2.x, c3.x),
-      Math.min(c0.y, c1.y, c2.y, c3.y),
-      Math.max(c0.x, c1.x, c2.x, c3.x),
-      Math.max(c0.y, c1.y, c2.y, c3.y),
-      7
-    );
-    ctx.restore();
-    ctx.fillStyle = "rgba(214, 195, 168, 0.44)";
+    if (frostedBlur) {
+      ctx.save();
+      ctx.clip("evenodd");
+      drawCanvasBackdropBlur(ctx, w, h, minX, minY, maxX, maxY, 7, fastBlur);
+      ctx.restore();
+    }
+    ctx.fillStyle = frostedBlur ? "rgba(214, 195, 168, 0.44)" : "rgba(214, 195, 168, 0.56)";
+    ctx.fill("evenodd");
+    const mylarSheen = ctx.createLinearGradient(c0.x, c0.y, c2.x, c2.y);
+    mylarSheen.addColorStop(0, "rgba(255, 252, 246, 0.22)");
+    mylarSheen.addColorStop(0.5, "rgba(214, 195, 168, 0.04)");
+    mylarSheen.addColorStop(1, "rgba(182, 160, 130, 0.14)");
+    ctx.fillStyle = mylarSheen;
     ctx.fill("evenodd");
 
     ctx.beginPath();
@@ -2072,7 +2088,19 @@ export function drawActiveStencilOverlay(ctx, stencil, w, h, camera) {
 
     ctx.beginPath();
     traceStencilShapeSubpath(ctx, stencil, w * 0.5, h * 0.5, camera);
-    ctx.fillStyle = "rgba(214, 195, 168, 0.62)";
+    if (frostedBlur) {
+      ctx.save();
+      ctx.clip();
+      drawCanvasBackdropBlur(ctx, w, h, minX, minY, maxX, maxY, 7, fastBlur);
+      ctx.restore();
+    }
+    ctx.fillStyle = frostedBlur ? "rgba(214, 195, 168, 0.48)" : "rgba(214, 195, 168, 0.62)";
+    ctx.fill();
+    const shieldSheen = ctx.createLinearGradient(c0.x, c0.y, c2.x, c2.y);
+    shieldSheen.addColorStop(0, "rgba(255, 252, 246, 0.22)");
+    shieldSheen.addColorStop(0.5, "rgba(214, 195, 168, 0.04)");
+    shieldSheen.addColorStop(1, "rgba(182, 160, 130, 0.14)");
+    ctx.fillStyle = shieldSheen;
     ctx.fill();
     ctx.strokeStyle = "rgba(184, 74, 50, 0.92)";
     ctx.lineWidth = 2.2;
@@ -2537,7 +2565,7 @@ function drawGuideHandleKnob(ctx, x, y, fillColor, iconKind, axisRad = 0) {
   ctx.restore();
 }
 
-function drawGuidePillBadge(ctx, x, y, text, accent = false, screenW = 0, screenH = 0) {
+function drawGuidePillBadge(ctx, x, y, text, accent = false, screenW = 0, screenH = 0, frostedBlur = true, fastBlur = false) {
   ctx.save();
   ctx.font = "600 11.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
   const metrics = ctx.measureText(text);
@@ -2548,13 +2576,15 @@ function drawGuidePillBadge(ctx, x, y, text, accent = false, screenW = 0, screen
   const ry = y - pillH * 0.5;
   ctx.beginPath();
   ctx.roundRect(rx, ry, pillW, pillH, 11);
-  if (screenW > 0 && screenH > 0) {
+  if (frostedBlur && screenW > 0 && screenH > 0) {
     ctx.save();
     ctx.clip();
-    drawCanvasBackdropBlur(ctx, screenW, screenH, rx, ry, rx + pillW, ry + pillH, 6);
+    drawCanvasBackdropBlur(ctx, screenW, screenH, rx, ry, rx + pillW, ry + pillH, 6, fastBlur);
     ctx.restore();
   }
-  ctx.fillStyle = accent ? "rgba(184, 74, 50, 0.84)" : "rgba(31, 41, 55, 0.80)";
+  ctx.fillStyle = frostedBlur
+    ? (accent ? "rgba(184, 74, 50, 0.84)" : "rgba(31, 41, 55, 0.80)")
+    : (accent ? "rgba(184, 74, 50, 0.94)" : "rgba(31, 41, 55, 0.92)");
   ctx.fill();
   ctx.strokeStyle = accent ? "rgba(251, 248, 242, 0.72)" : "rgba(201, 142, 52, 0.65)";
   ctx.lineWidth = 1.1;
@@ -2566,8 +2596,10 @@ function drawGuidePillBadge(ctx, x, y, text, accent = false, screenW = 0, screen
   ctx.restore();
 }
 
-export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapState = null) {
+export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapState = null, options = null) {
   if (!guide) return;
+  const frostedBlur = options?.frostedBlur !== false;
+  const fastBlur = Boolean(options?.fastBlur);
   const handles = computeDraftingGuideHandles(guide, w, h, camera);
   const { center, screenSize, halfThickScreen, moveHandle, rotateHandle, resizeHandle, resizeAxisRad, localToScreen } = handles;
   const rotRad = ((Number(guide.rotation) || 0) * Math.PI) / 180;
@@ -2588,21 +2620,24 @@ export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapSta
     // Frosted drafting acrylic straightedge body with real backdrop blur
     ctx.beginPath();
     ctx.roundRect(-screenSize, -halfThickScreen, screenSize * 2, halfThickScreen * 2, 6);
-    ctx.save();
-    ctx.clip();
-    drawCanvasBackdropBlur(
-      ctx,
-      w,
-      h,
-      center.x - extX,
-      center.y - extY,
-      center.x + extX,
-      center.y + extY,
-      10
-    );
-    ctx.restore();
+    if (frostedBlur) {
+      ctx.save();
+      ctx.clip();
+      drawCanvasBackdropBlur(
+        ctx,
+        w,
+        h,
+        center.x - extX,
+        center.y - extY,
+        center.x + extX,
+        center.y + extY,
+        10,
+        fastBlur
+      );
+      ctx.restore();
+    }
 
-    ctx.fillStyle = "rgba(232, 240, 248, 0.54)";
+    ctx.fillStyle = frostedBlur ? "rgba(232, 240, 248, 0.54)" : "rgba(232, 240, 248, 0.78)";
     ctx.fill();
     const rulerSheen = ctx.createLinearGradient(0, -halfThickScreen, 0, halfThickScreen);
     rulerSheen.addColorStop(0, "rgba(255, 255, 255, 0.28)");
@@ -2663,7 +2698,7 @@ export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapSta
     ctx.stroke();
 
     // Center angle badge
-    drawGuidePillBadge(ctx, center.x, center.y, `${displayAngle}°`, isCardinal, w, h);
+    drawGuidePillBadge(ctx, center.x, center.y, `${displayAngle}°`, isCardinal, w, h, frostedBlur, fastBlur);
     drawGuideHandleKnob(ctx, moveHandle.x, moveHandle.y, "#231F1C", "move");
     drawGuideHandleKnob(ctx, rotateHandle.x, rotateHandle.y, "#2D4B73", "rotate");
     drawGuideHandleKnob(ctx, resizeHandle.x, resizeHandle.y, "#C98E34", "resize", resizeAxisRad);
@@ -2682,20 +2717,23 @@ export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapSta
     ctx.moveTo(innerR, 0);
     ctx.arc(0, 0, innerR, 0, Math.PI, true);
     ctx.closePath();
-    ctx.save();
-    ctx.clip("evenodd");
-    drawCanvasBackdropBlur(
-      ctx,
-      w,
-      h,
-      center.x - screenSize,
-      center.y - screenSize,
-      center.x + screenSize,
-      center.y + screenSize,
-      10
-    );
-    ctx.restore();
-    ctx.fillStyle = "rgba(232, 240, 248, 0.52)";
+    if (frostedBlur) {
+      ctx.save();
+      ctx.clip("evenodd");
+      drawCanvasBackdropBlur(
+        ctx,
+        w,
+        h,
+        center.x - screenSize,
+        center.y - screenSize,
+        center.x + screenSize,
+        center.y + screenSize,
+        10,
+        fastBlur
+      );
+      ctx.restore();
+    }
+    ctx.fillStyle = frostedBlur ? "rgba(232, 240, 248, 0.52)" : "rgba(232, 240, 248, 0.76)";
     ctx.fill("evenodd");
     const protSheen = ctx.createLinearGradient(0, -screenSize, 0, 0);
     protSheen.addColorStop(0, "rgba(255, 255, 255, 0.26)");
@@ -2803,7 +2841,7 @@ export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapSta
       snapState?.mode === "protractor_arc" && snapState.sweptDeg > 0
         ? `∠ ${snapState.sweptDeg}°`
         : `${displayAngle}°`;
-    drawGuidePillBadge(ctx, badgePos.x, badgePos.y, badgeText, snapState?.mode === "protractor_arc" || isCardinal, w, h);
+    drawGuidePillBadge(ctx, badgePos.x, badgePos.y, badgeText, snapState?.mode === "protractor_arc" || isCardinal, w, h, frostedBlur, fastBlur);
 
     drawGuideHandleKnob(ctx, moveHandle.x, moveHandle.y, "#231F1C", "move");
     drawGuideHandleKnob(ctx, rotateHandle.x, rotateHandle.y, "#2D4B73", "rotate");
@@ -2867,7 +2905,7 @@ export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapSta
       snapState?.mode === "compass_arc" && snapState.sweptDeg > 0
         ? `${snapState.sweptDeg}°`
         : `R ${Math.round(Number(guide.size || 125))}`;
-    drawGuidePillBadge(ctx, center.x, center.y - 28, badgeLabel, snapState?.mode === "compass_arc", w, h);
+    drawGuidePillBadge(ctx, center.x, center.y - 28, badgeLabel, snapState?.mode === "compass_arc", w, h, frostedBlur, fastBlur);
 
     drawGuideHandleKnob(ctx, moveHandle.x, moveHandle.y, "#231F1C", "move");
     drawGuideHandleKnob(ctx, resizeHandle.x, resizeHandle.y, "#C98E34", "resize", resizeAxisRad);

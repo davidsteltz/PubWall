@@ -1699,20 +1699,16 @@ class WallViewModel(
         // Clear local draft immediately on start of commit; a new stroke also clears the redo stack
         draftPointsState.clear()
         _uiState.update {
-            val dismissUnlock = shouldClearUnlockCelebration(
-                it,
-                tool = state.selectedTool,
-                colorArgb = state.selectedColorArgb,
-                hasStencil = state.activeStencil != null,
-                hasGuide = state.activeGuide != null
-            )
             it.copy(
                 isSyncingStroke = true,
-                redoStack = emptyList(),
-                newlyUnlockedTool = if (dismissUnlock) null else it.newlyUnlockedTool,
-                newlyUnlockedMasterPigments = if (dismissUnlock) false else it.newlyUnlockedMasterPigments
+                redoStack = emptyList()
             )
         }
+
+        val strokeTool = state.selectedTool
+        val strokeColor = state.selectedColorArgb
+        val strokeHasStencil = state.activeStencil != null
+        val strokeHasGuide = state.activeGuide != null
 
         val studioSpace = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace
         if (studioSpace != null) {
@@ -1726,8 +1722,8 @@ class WallViewModel(
                     studioId = studioSpace.studioId,
                     userId = currentUserId,
                     authorName = state.profile.artistName,
-                    tool = state.selectedTool,
-                    colorArgb = state.selectedColorArgb,
+                    tool = strokeTool,
+                    colorArgb = strokeColor,
                     strokeWidth = state.strokeWidth,
                     opacity = state.strokeOpacity,
                     blendMode = state.selectedBlendMode,
@@ -1737,6 +1733,19 @@ class WallViewModel(
                 )
                 _uiState.update { it.copy(isSyncingStroke = false) }
                 res.onSuccess { committed ->
+                    _uiState.update { current ->
+                        val dismissUnlock = shouldClearUnlockCelebration(
+                            current,
+                            tool = strokeTool,
+                            colorArgb = strokeColor,
+                            hasStencil = strokeHasStencil,
+                            hasGuide = strokeHasGuide
+                        )
+                        if (!dismissUnlock) current else current.copy(
+                            newlyUnlockedTool = null,
+                            newlyUnlockedMasterPigments = false
+                        )
+                    }
                     ingestStudioDeltaBatch(
                         studioId = studioSpace.studioId,
                         batch = WallStrokeDeltaBatch(addedOrModified = listOf(committed))
@@ -1757,8 +1766,8 @@ class WallViewModel(
             val result = repository.commitStroke(
                 userId = currentUserId,
                 profile = state.profile,
-                tool = state.selectedTool,
-                colorArgb = state.selectedColorArgb,
+                tool = strokeTool,
+                colorArgb = strokeColor,
                 strokeWidth = state.strokeWidth,
                 opacity = state.strokeOpacity,
                 rawPoints = draft,
@@ -1781,11 +1790,24 @@ class WallViewModel(
                 }
                 val unlockedMasterNow = !wasMasterUnlocked &&
                     AtelierPalette.isMasterPaletteUnlocked(nextTotal, nextDays)
-                if (unlockedNow != null || unlockedMasterNow) {
-                    _uiState.update { current ->
+                _uiState.update { current ->
+                    val dismissUnlock = shouldClearUnlockCelebration(
+                        current,
+                        tool = strokeTool,
+                        colorArgb = strokeColor,
+                        hasStencil = strokeHasStencil,
+                        hasGuide = strokeHasGuide
+                    )
+                    val baseTool = if (dismissUnlock) null else current.newlyUnlockedTool
+                    val baseMaster = if (dismissUnlock) false else current.newlyUnlockedMasterPigments
+                    val nextTool = unlockedNow ?: baseTool
+                    val nextMaster = baseMaster || unlockedMasterNow
+                    if (nextTool == current.newlyUnlockedTool && nextMaster == current.newlyUnlockedMasterPigments) {
+                        current
+                    } else {
                         current.copy(
-                            newlyUnlockedTool = unlockedNow ?: current.newlyUnlockedTool,
-                            newlyUnlockedMasterPigments = current.newlyUnlockedMasterPigments || unlockedMasterNow
+                            newlyUnlockedTool = nextTool,
+                            newlyUnlockedMasterPigments = nextMaster
                         )
                     }
                 }

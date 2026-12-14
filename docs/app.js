@@ -55,7 +55,7 @@ import {
   studioSurfaceToneById,
   toolById,
   toolProgress
-} from "./renderer.js?v=52";
+} from "./renderer.js?v=54";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -181,6 +181,7 @@ function loadLocalStore() {
     animationsEnabled: rawPerf.animationsEnabled !== false,
     floatingNibsEnabled: rawPerf.floatingNibsEnabled !== false,
     richSurfaceGrain: rawPerf.richSurfaceGrain !== false,
+    frostedOverlays: rawPerf.frostedOverlays !== false,
     frontierSpawnEveryVisit: Boolean(rawPerf.frontierSpawnEveryVisit),
     studioSoundEnabled: Boolean(rawPerf.studioSoundEnabled),
     studioSoundVolume: Number.isFinite(Number(rawPerf.studioSoundVolume))
@@ -1034,6 +1035,7 @@ function applyPerformanceSettings(next) {
     animationsEnabled: Boolean(next.animationsEnabled),
     floatingNibsEnabled: next.floatingNibsEnabled !== false,
     richSurfaceGrain: Boolean(next.richSurfaceGrain),
+    frostedOverlays: next.frostedOverlays !== false,
     frontierSpawnEveryVisit: Boolean(next.frontierSpawnEveryVisit),
     studioSoundEnabled: nextSound,
     studioSoundVolume: nextVolume
@@ -1045,6 +1047,7 @@ function applyPerformanceSettings(next) {
     studioAudio.playStudioTick();
   }
   document.body.classList.toggle("no-animations", !localStore.perfSettings.animationsEnabled);
+  document.body.classList.toggle("no-frosted-blur", !localStore.perfSettings.frostedOverlays);
   if (!localStore.perfSettings.animationsEnabled || !localStore.perfSettings.liveWallStream) {
     state.freshPulses = [];
     clearPresenceOverlay();
@@ -3066,11 +3069,23 @@ function renderCanvas(options = null) {
     resetDraftBuffer();
   }
 
+  const overlayBlurOpts = {
+    frostedBlur: perfSettings().frostedOverlays !== false,
+    fastBlur: Boolean(
+      activeStencilHandle ||
+      activeGuideHandle ||
+      drawingActive ||
+      activePointers.size > 0 ||
+      panInertiaRaf !== null ||
+      wheelZoomRaf !== null ||
+      state.cameraGlideRaf !== null
+    )
+  };
   if (!state.wallGazer && state.activeStencil) {
-    drawActiveStencilOverlay(ctx, state.activeStencil, viewW, viewH, state.camera);
+    drawActiveStencilOverlay(ctx, state.activeStencil, viewW, viewH, state.camera, overlayBlurOpts);
   }
   if (!state.wallGazer && state.activeGuide) {
-    drawActiveDraftingGuideOverlay(ctx, state.activeGuide, viewW, viewH, state.camera, activeGuideSnap);
+    drawActiveDraftingGuideOverlay(ctx, state.activeGuide, viewW, viewH, state.camera, activeGuideSnap, overlayBlurOpts);
   }
 
   if (state.selectedArea && !state.selectionBox) {
@@ -3433,6 +3448,7 @@ function startPanInertia(vxPxPerSec, vyPxPerSec) {
     } else {
       panInertiaRaf = null;
       scheduleViewportSave();
+      if (state.activeGuide || state.activeStencil) renderCanvas();
     }
   };
   panInertiaRaf = requestAnimationFrame(step);
@@ -3491,6 +3507,7 @@ function queueSmoothWheelZoom(factor, focalOffsetX = 0, focalOffsetY = 0) {
       wheelZoomRaf = null;
       wheelZoomTarget = null;
       scheduleViewportSave();
+      if (state.activeGuide || state.activeStencil) renderCanvas();
     }
   };
   wheelZoomRaf = requestAnimationFrame(step);
@@ -4016,12 +4033,12 @@ async function finishDraftStroke() {
     maxY
   };
 
-  clearUnlockCelebrationIfUsed({
+  const strokeUnlockUse = {
     tool: state.selectedTool,
     colorArgb: state.selectedColor,
     stencil: state.activeStencil,
     guide: state.activeGuide
-  });
+  };
 
   const activeStudio = activePrivateStudio();
   if (activeStudio && state.user) {
@@ -4036,6 +4053,7 @@ async function finishDraftStroke() {
     try {
       const authorName = sanitizeCustomArtistName(profile.artistName, "Wall Artist");
       const created = await cloud.commitPrivateStroke(activeStudio.id, state.user.uid, authorName, payload);
+      clearUnlockCelebrationIfUsed(strokeUnlockUse);
       recordRecentMark(markCenterX, markCenterY, state.camera.zoom, payload.toolId);
       if (!state.studioStrokes.some((s) => s.id === created.id)) {
         state.studioStrokes = [...state.studioStrokes, created];
@@ -4055,6 +4073,7 @@ async function finishDraftStroke() {
   if (state.user && state.cloudProfile) {
     try {
       const createdId = await cloud.commitStroke(state.user.uid, state.cloudProfile, payload, bucket, todayUtc, yesterdayUtc);
+      clearUnlockCelebrationIfUsed(strokeUnlockUse);
       recordRecentMark(markCenterX, markCenterY, state.camera.zoom, payload.toolId);
       if (!perfSettings().liveWallStream) {
         state.cloudStrokes = [
@@ -4119,6 +4138,7 @@ async function finishDraftStroke() {
       localStore.strokes = localStore.strokes.slice(-MAX_LOCAL_STROKES);
     }
     saveLocalStore(localStore);
+    clearUnlockCelebrationIfUsed(strokeUnlockUse);
     recordRecentMark(markCenterX, markCenterY, state.camera.zoom, payload.toolId);
 
     state.sessionLocalStrokes += 1;
@@ -4975,6 +4995,9 @@ if (window.PointerEvent) {
       singleStartPos = null;
       singleLastPos = null;
       activeStrokePointerId = null;
+      if ((state.activeGuide || state.activeStencil) && panInertiaRaf === null) {
+        scheduleRender({ hud: false, minimap: false });
+      }
     }
   }
 
@@ -8639,6 +8662,16 @@ function renderModal(options = {}) {
         </div>
         <div class="perf-row">
           <div class="perf-row-text">
+            <div class="perf-row-label">Frosted Glass &amp; Blur</div>
+            <div class="perf-row-sub">Acrylic backdrop blur on drafting guides, stencils, and floating panels (softens automatically while dragging).</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-frosted-overlays" aria-label="Frosted Glass and Blur" ${perf.frostedOverlays !== false ? "checked" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="perf-row">
+          <div class="perf-row-text">
             <div class="perf-row-label">Frontier Spawn Every Visit</div>
             <div class="perf-row-sub">First visits drop near an active neighborhood automatically. Turn on to land in a fresh corner every session.</div>
           </div>
@@ -10225,8 +10258,8 @@ function renderModal(options = {}) {
         const cur = perfSettings();
         applyPerformanceSettings(
           enableSlow
-            ? { ...cur, liveWallStream: false, liveAdmiresStream: false, animationsEnabled: false, richSurfaceGrain: false }
-            : { ...cur, liveWallStream: true, liveAdmiresStream: true, animationsEnabled: true, richSurfaceGrain: true }
+            ? { ...cur, liveWallStream: false, liveAdmiresStream: false, animationsEnabled: false, richSurfaceGrain: false, frostedOverlays: false }
+            : { ...cur, liveWallStream: true, liveAdmiresStream: true, animationsEnabled: true, richSurfaceGrain: true, frostedOverlays: true }
         );
       };
     }
@@ -10249,6 +10282,10 @@ function renderModal(options = {}) {
     const grainToggle = document.getElementById("toggle-rich-grain");
     if (grainToggle) {
       grainToggle.onchange = (e) => applyPerformanceSettings({ ...perfSettings(), richSurfaceGrain: Boolean(e.target.checked) });
+    }
+    const frostedToggle = document.getElementById("toggle-frosted-overlays");
+    if (frostedToggle) {
+      frostedToggle.onchange = (e) => applyPerformanceSettings({ ...perfSettings(), frostedOverlays: Boolean(e.target.checked) });
     }
     const frontierToggle = document.getElementById("toggle-frontier-spawn");
     if (frontierToggle) {
@@ -12882,6 +12919,7 @@ async function copyWebSupportInfo() {
 }
 
 document.body.classList.toggle("no-animations", !perfSettings().animationsEnabled);
+document.body.classList.toggle("no-frosted-blur", perfSettings().frostedOverlays === false);
 resizeCanvas();
 renderHUD();
 if (urlSpot) {

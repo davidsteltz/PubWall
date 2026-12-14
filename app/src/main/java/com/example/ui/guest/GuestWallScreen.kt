@@ -149,7 +149,9 @@ import com.example.ui.canvas.SelectedWallArea
 import com.example.ui.canvas.ToolTextureSwatch
 import com.example.ui.canvas.WallGridStyle
 import com.example.ui.canvas.WallMinimap
+import com.example.ui.components.FrostedSurfaceStyle
 import com.example.ui.components.HudZone
+import com.example.ui.components.LocalFrostedOverlaysEnabled
 import com.example.ui.components.ServerQuotaBanner
 import com.example.ui.components.animateZoneAlpha
 import com.example.ui.components.hudZoneTracking
@@ -1249,6 +1251,7 @@ fun GuestWallScreen(
             selectedAreaWorldBounds = selectedArea?.worldBoundsArray,
             allowInspectInPan = isGazer,
             richSurfaceGrain = performanceSettings.richSurfaceGrain,
+            frostedOverlays = performanceSettings.frostedOverlays,
             gridStyle = gridStyle,
             activeStencil = if (isGazer) null else activeStencil,
             onUpdateStencil = { activeStencil = it.sanitized() },
@@ -1481,10 +1484,11 @@ fun GuestWallScreen(
                     }
                 }
 
+                val frostedHud = LocalFrostedOverlaysEnabled.current
                 Surface(
-                    color = LimestonePaperLight.copy(alpha = 0.94f),
+                    color = FrostedSurfaceStyle.lightContainer(frostedHud),
                     shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, LimestoneBorder),
+                    border = FrostedSurfaceStyle.lightBorder(frostedHud),
                     shadowElevation = 4.dp,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
@@ -1509,12 +1513,13 @@ fun GuestWallScreen(
 
                 // Artist Studio + Local Quota Pill (Atlas · Studio at top)
                 Surface(
-                    color = if (isQuotaExhausted) MaterialTheme.colorScheme.errorContainer else CharcoalPanel.copy(alpha = 0.94f),
+                    color = if (isQuotaExhausted) MaterialTheme.colorScheme.errorContainer else FrostedSurfaceStyle.darkContainer(frostedHud),
                     shape = RoundedCornerShape(50),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isQuotaExhausted) MaterialTheme.colorScheme.error else CharcoalPanelElevated
-                    ),
+                    border = if (isQuotaExhausted) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.error)
+                    } else {
+                        FrostedSurfaceStyle.darkBorder(frostedHud)
+                    },
                     shadowElevation = 4.dp,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
@@ -1895,10 +1900,11 @@ fun GuestWallScreen(
                 .hudZoneTracking(hudFade, HudZone.RIGHT)
                 .graphicsLayer { alpha = rightHudAlpha }
         ) {
+            val rightFrosted = LocalFrostedOverlaysEnabled.current
             Surface(
-                color = LimestonePaperLight.copy(alpha = 0.94f),
+                color = FrostedSurfaceStyle.lightContainer(rightFrosted),
                 shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, LimestoneBorder),
+                border = FrostedSurfaceStyle.lightBorder(rightFrosted),
                 shadowElevation = 4.dp
             ) {
                 Column(
@@ -2679,10 +2685,11 @@ fun GuestWallScreen(
                 }
 
                 // Streamlined Single-Line Bottom Toolbox
+                val dockFrosted = LocalFrostedOverlaysEnabled.current
                 Surface(
-                    color = CharcoalPanel.copy(alpha = 0.96f),
+                    color = FrostedSurfaceStyle.darkContainer(dockFrosted),
                     shape = RoundedCornerShape(26.dp),
-                    border = BorderStroke(1.dp, CharcoalPanelElevated),
+                    border = FrostedSurfaceStyle.darkBorder(dockFrosted),
                     shadowElevation = 10.dp,
                     modifier = Modifier
                         .widthIn(max = if (isWideScreen) 660.dp else 540.dp)
@@ -3244,6 +3251,7 @@ private fun GuestCameraBoundWallCanvas(
     selectedAreaWorldBounds: FloatArray?,
     allowInspectInPan: Boolean,
     richSurfaceGrain: Boolean,
+    frostedOverlays: Boolean,
     gridStyle: WallGridStyle,
     activeStencil: com.example.data.StencilMask?,
     onUpdateStencil: (com.example.data.StencilMask) -> Unit,
@@ -3283,6 +3291,7 @@ private fun GuestCameraBoundWallCanvas(
         selectedAreaWorldBounds = selectedAreaWorldBounds,
         allowInspectInPan = allowInspectInPan,
         richSurfaceGrain = richSurfaceGrain,
+        frostedOverlays = frostedOverlays,
         gridStyle = gridStyle,
         activeStencil = activeStencil,
         onUpdateStencil = onUpdateStencil,

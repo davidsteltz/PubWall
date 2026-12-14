@@ -101,7 +101,8 @@ fun PerformanceSettingsCard(
                                 liveWallStream = !enableSlow,
                                 liveAdmiresStream = !enableSlow,
                                 animationsEnabled = !enableSlow,
-                                richSurfaceGrain = !enableSlow
+                                richSurfaceGrain = !enableSlow,
+                                frostedOverlays = !enableSlow
                             )
                         )
                     },
@@ -151,6 +152,14 @@ fun PerformanceSettingsCard(
                 checked = settings.richSurfaceGrain,
                 onCheckedChange = { onUpdateSettings(settings.copy(richSurfaceGrain = it)) },
                 testTag = "toggle_surface_grain"
+            )
+
+            PerformanceToggleRow(
+                title = stringResource(R.string.perf_frosted_overlays_title),
+                subtitle = stringResource(R.string.perf_frosted_overlays_desc),
+                checked = settings.frostedOverlays,
+                onCheckedChange = { onUpdateSettings(settings.copy(frostedOverlays = it)) },
+                testTag = "toggle_frosted_overlays"
             )
 
             HorizontalDivider(color = LimestoneBorder.copy(alpha = 0.8f))

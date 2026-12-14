@@ -5123,3 +5123,33 @@ textarea:focus-visible,
   font-size: 12px;
   color: var(--muted);
 }
+
+/* Frosted Glass & Blur performance toggle override */
+body.no-frosted-blur *,
+body.no-frosted-blur *::before,
+body.no-frosted-blur *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+body.no-frosted-blur .pill-btn,
+body.no-frosted-blur .circle-btn,
+body.no-frosted-blur .zoom-pill,
+body.no-frosted-blur .minimap-card,
+body.no-frosted-blur .inspector-card,
+body.no-frosted-blur .sheet {
+  background: rgba(251, 248, 242, 0.98);
+}
+
+body.no-frosted-blur .pill-btn.dark,
+body.no-frosted-blur .circle-btn.admin-top-btn,
+body.no-frosted-blur .space-pill.is-private,
+body.no-frosted-blur .atelier-dock,
+body.no-frosted-blur .gazer-bar,
+body.no-frosted-blur .pigment-drawer,
+body.no-frosted-blur .stencil-bar,
+body.no-frosted-blur .banner,
+body.no-frosted-blur .frontier-pill {
+  background: rgba(36, 32, 29, 0.98);
+}
+

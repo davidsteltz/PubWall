@@ -71,8 +71,9 @@ fun ServerQuotaBanner(
         exit = shrinkVertically() + fadeOut(),
         modifier = modifier
     ) {
+        val frosted = LocalFrostedOverlaysEnabled.current
         Surface(
-            color = CharcoalPanel.copy(alpha = 0.97f),
+            color = FrostedSurfaceStyle.darkContainer(frosted),
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(1.5.dp, TerracottaPrimary),
             shadowElevation = 8.dp,

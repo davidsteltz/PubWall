@@ -4,11 +4,13 @@ import com.example.data.DrawingTool
 import com.example.data.MAX_STROKES_PER_HOUR
 import com.example.data.MAX_TRIAL_STROKES
 import com.example.data.PendingTrialStroke
+import com.example.data.PerformanceSettings
 import com.example.data.StrokePoint
 import com.example.data.StrokeSimplifier
 import com.example.data.UserProfile
 import com.example.data.WallSectorMath
 import com.example.ui.canvas.MinimapBounds
+import com.example.ui.components.FrostedBackdropCache
 import com.example.viewmodel.CameraState
 import androidx.compose.ui.unit.IntSize
 import org.junit.Assert.assertEquals
@@ -83,5 +85,35 @@ class ExampleUnitTest {
         assertEquals("c_-1_0", wallStroke.chunkId)
         assertEquals(-20.0, wallStroke.minX, 0.01)
         assertEquals(80.0, wallStroke.maxY, 0.01)
+    }
+
+    @Test
+    fun performanceSettings_frostedOverlaysDefaultsAndSlowMode() {
+        assertTrue(PerformanceSettings.Full.frostedOverlays)
+        assertFalse(PerformanceSettings.SlowConnection.frostedOverlays)
+        assertTrue(PerformanceSettings.SlowConnection.isSlowConnectionMode)
+        assertFalse(PerformanceSettings.Full.isSlowConnectionMode)
+    }
+
+    @Test
+    fun frostedBackdropBoxBlur_softensContrastAndPreservesOpaqueAlpha() {
+        val w = 8
+        val h = 8
+        val src = IntArray(w * h) { idx ->
+            val x = idx % w
+            if (x < w / 2) 0xFFFF0000.toInt() else 0xFF0000FF.toInt()
+        }
+        val dst = IntArray(w * h)
+        FrostedBackdropCache.boxBlurPass(src, dst, w, h, radius = 2)
+        // Every output pixel stays fully opaque
+        for (px in dst) {
+            assertEquals(0xFF, (px ushr 24) and 0xFF)
+        }
+        // Center seam blends red and blue channels smoothly
+        val seamPixel = dst[4 * w + 3]
+        val seamR = (seamPixel ushr 16) and 0xFF
+        val seamB = seamPixel and 0xFF
+        assertTrue("Expected blurred red > 60, got $seamR", seamR > 60)
+        assertTrue("Expected blurred blue > 60, got $seamB", seamB > 60)
     }
 }

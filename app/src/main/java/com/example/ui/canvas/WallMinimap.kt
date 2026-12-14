@@ -85,6 +85,8 @@ import com.example.data.SpatialStrokeIndex
 import com.example.data.WALL_SECTOR_SIZE
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
+import com.example.ui.components.FrostedSurfaceStyle
+import com.example.ui.components.LocalFrostedOverlaysEnabled
 import com.example.ui.theme.CharcoalPanel
 import com.example.ui.theme.CharcoalPanelElevated
 import com.example.ui.theme.EspressoInk
@@ -596,13 +598,15 @@ fun WallMinimap(
             String.format(java.util.Locale.US, "%.1f×", minimapZoom)
         }
 
+        val frosted = LocalFrostedOverlaysEnabled.current
         Surface(
-            color = CharcoalPanel.copy(alpha = 0.94f),
+            color = FrostedSurfaceStyle.darkContainer(frosted),
             shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(
-                width = if (isMovingCard) 1.5.dp else 1.dp,
-                color = if (isMovingCard) OchreGold else CharcoalPanelElevated
-            ),
+            border = if (isMovingCard) {
+                BorderStroke(width = 1.5.dp, color = OchreGold)
+            } else {
+                FrostedSurfaceStyle.darkBorder(frosted)
+            },
             shadowElevation = if (isMovingCard) 14.dp else 8.dp,
             modifier = Modifier
                 .width(cardWidth)

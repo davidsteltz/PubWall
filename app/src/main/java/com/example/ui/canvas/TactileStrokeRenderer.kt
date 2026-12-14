@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.Path
@@ -1291,7 +1292,9 @@ object TactileStrokeRenderer {
 
     fun DrawScope.drawActiveStencilOverlay(
         stencil: StencilMask,
-        camera: CameraState
+        camera: CameraState,
+        frostedBackdrop: ImageBitmap? = null,
+        frostedOverlays: Boolean = true
     ) {
         val sc = scratch()
         val halfW = size.width * 0.5f
@@ -1308,12 +1311,12 @@ object TactileStrokeRenderer {
             handles.center.y + lx * sinR + ly * cosR
         )
 
+        val c0 = localToScreen(-ch, -ch)
+        val c1 = localToScreen(ch, -ch)
+        val c2 = localToScreen(ch, ch)
+        val c3 = localToScreen(-ch, ch)
         val cardPath = sc.stencilCardPath.apply {
             rewind()
-            val c0 = localToScreen(-ch, -ch)
-            val c1 = localToScreen(ch, -ch)
-            val c2 = localToScreen(ch, ch)
-            val c3 = localToScreen(-ch, ch)
             moveTo(c0.x, c0.y)
             lineTo(c1.x, c1.y)
             lineTo(c2.x, c2.y)
@@ -1321,11 +1324,33 @@ object TactileStrokeRenderer {
             close()
         }
 
+        val useBlur = frostedOverlays && frostedBackdrop != null
+        val fullCanvasIntSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
         val craftTint = Color(0xFFD6C3A8)
+        val mylarSheen = Brush.linearGradient(
+            colorStops = arrayOf(
+                0.0f to Color(0xFFFFFCF6).copy(alpha = 0.22f),
+                0.5f to craftTint.copy(alpha = 0.04f),
+                1.0f to Color(0xFFB6A082).copy(alpha = 0.14f)
+            ),
+            start = c0,
+            end = c2
+        )
         if (!stencil.invert) {
-            // Translucent craft-mylar sheet with crisp cutout window showing the wall beneath
-            clipPath(path = cutoutPath, clipOp = ClipOp.Difference) {
-                drawPath(path = cardPath, color = craftTint.copy(alpha = 0.50f))
+            // Frosted craft-mylar sheet with crisp unblurred cutout window showing the wall beneath
+            clipPath(path = cardPath) {
+                clipPath(path = cutoutPath, clipOp = ClipOp.Difference) {
+                    if (useBlur) {
+                        drawImage(
+                            image = frostedBackdrop!!,
+                            dstOffset = IntOffset.Zero,
+                            dstSize = fullCanvasIntSize,
+                            filterQuality = FilterQuality.Medium
+                        )
+                    }
+                    drawPath(path = cardPath, color = craftTint.copy(alpha = if (useBlur) 0.44f else 0.56f))
+                    drawPath(path = cardPath, brush = mylarSheen)
+                }
             }
             drawPath(
                 path = cardPath,
@@ -1350,7 +1375,18 @@ object TactileStrokeRenderer {
                     pathEffect = stencilCardDashEffect
                 )
             )
-            drawPath(path = cutoutPath, color = craftTint.copy(alpha = 0.62f))
+            clipPath(path = cutoutPath) {
+                if (useBlur) {
+                    drawImage(
+                        image = frostedBackdrop!!,
+                        dstOffset = IntOffset.Zero,
+                        dstSize = fullCanvasIntSize,
+                        filterQuality = FilterQuality.Medium
+                    )
+                }
+                drawPath(path = cutoutPath, color = craftTint.copy(alpha = if (useBlur) 0.48f else 0.62f))
+                drawPath(path = cutoutPath, brush = mylarSheen)
+            }
             drawPath(
                 path = cutoutPath,
                 color = TerracottaPrimary.copy(alpha = 0.92f),

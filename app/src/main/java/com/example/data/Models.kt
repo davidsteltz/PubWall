@@ -485,6 +485,7 @@ data class PerformanceSettings(
     val animationsEnabled: Boolean = true,
     val floatingNibsEnabled: Boolean = true,
     val richSurfaceGrain: Boolean = true,
+    val frostedOverlays: Boolean = true,
     val frontierSpawnEveryVisit: Boolean = false,
     val studioSoundEnabled: Boolean = false,
     val studioSoundVolume: Float = 0.65f
@@ -497,13 +498,15 @@ data class PerformanceSettings(
             liveWallStream = true,
             liveAdmiresStream = true,
             animationsEnabled = true,
-            richSurfaceGrain = true
+            richSurfaceGrain = true,
+            frostedOverlays = true
         )
         val SlowConnection = PerformanceSettings(
             liveWallStream = false,
             liveAdmiresStream = false,
             animationsEnabled = false,
-            richSurfaceGrain = false
+            richSurfaceGrain = false,
+            frostedOverlays = false
         )
     }
 }

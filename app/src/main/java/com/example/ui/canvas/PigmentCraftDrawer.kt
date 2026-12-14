@@ -99,6 +99,8 @@ import com.example.data.StrokePoint
 import com.example.data.StrokeSimplifier
 import com.example.data.StudioSurfaceTone
 import com.example.data.WallStroke
+import com.example.ui.components.FrostedSurfaceStyle
+import com.example.ui.components.LocalFrostedOverlaysEnabled
 import com.example.ui.theme.CharcoalPanel
 import com.example.ui.theme.CharcoalPanelElevated
 import com.example.ui.theme.EspressoInk
@@ -234,10 +236,11 @@ fun PigmentCraftDrawer(
         }
     }
 
+    val frosted = LocalFrostedOverlaysEnabled.current
     Surface(
-        color = CharcoalPanel.copy(alpha = 0.97f),
+        color = FrostedSurfaceStyle.darkContainer(frosted),
         shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, CharcoalPanelElevated),
+        border = FrostedSurfaceStyle.darkBorder(frosted),
         shadowElevation = 10.dp,
         modifier = modifier
             .fillMaxWidth()
@@ -1433,10 +1436,11 @@ fun ActiveStencilControlBar(
     onClear: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val frosted = LocalFrostedOverlaysEnabled.current
     Surface(
-        color = CharcoalPanel.copy(alpha = 0.95f),
+        color = FrostedSurfaceStyle.darkContainer(frosted),
         shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.55f)),
+        border = BorderStroke(1.dp, OchreGold.copy(alpha = if (frosted) 0.62f else 0.55f)),
         shadowElevation = 8.dp,
         modifier = modifier.testTag("active_stencil_control_bar")
     ) {
@@ -1631,8 +1635,9 @@ fun ActiveDraftingGuideControlBar(
     val blueprintBorder = Color(0xFF6B97C9).copy(alpha = 0.68f)
     val blueprintTint = Color(0xFF9AC2EE)
 
+    val frosted = LocalFrostedOverlaysEnabled.current
     Surface(
-        color = CharcoalPanel.copy(alpha = 0.95f),
+        color = FrostedSurfaceStyle.darkContainer(frosted),
         shape = RoundedCornerShape(22.dp),
         border = BorderStroke(1.dp, blueprintBorder),
         shadowElevation = 8.dp,

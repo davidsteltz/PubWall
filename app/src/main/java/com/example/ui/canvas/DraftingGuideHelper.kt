@@ -4,9 +4,14 @@ import android.graphics.Paint as AndroidPaint
 import android.graphics.Typeface
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -16,6 +21,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import com.example.data.DraftingGuide
 import com.example.data.DraftingGuideType
 import com.example.data.StrokePoint
@@ -74,11 +81,15 @@ class DraftingGuideSnapSession(
 object DraftingGuideHelper {
 
     private val compassDashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 9f), 0f)
-    private val blueprintAcrylicFill = Color(0xC6E8F0F8)
+    private val blueprintAcrylicFrosted = Color(0x8AE8F0F8)
+    private val blueprintAcrylicSolid = Color(0xC7E8F0F8)
+    private val protractorAcrylicFrosted = Color(0x85E8F0F8)
+    private val protractorAcrylicSolid = Color(0xC2E8F0F8)
     private val blueprintSlateStroke = Color(0xD6263F5E)
     private val blueprintSlateSoft = Color(0x9E263F5E)
     private val blueprintSlateKnob = Color(0xFF2D4B73)
-    private val blueprintBadgeBg = Color(0xE81F2937)
+    private val blueprintBadgeBgFrosted = Color(0xCC1F2937)
+    private val blueprintBadgeBgSolid = Color(0xEB1F2937)
     private val brassHairline = Color(0x5EB88634)
 
     private val badgeTextPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
@@ -369,7 +380,9 @@ object DraftingGuideHelper {
     fun DrawScope.drawActiveDraftingGuideOverlay(
         guide: DraftingGuide,
         camera: CameraState,
-        snapSession: DraftingGuideSnapSession? = null
+        snapSession: DraftingGuideSnapSession? = null,
+        frostedBackdrop: ImageBitmap? = null,
+        frostedOverlays: Boolean = true
     ) {
         val halfW = size.width * 0.5f
         val halfH = size.height * 0.5f
@@ -388,6 +401,8 @@ object DraftingGuideHelper {
 
         val displayAngle = rotDeg.roundToInt()
         val isCardinal = abs(displayAngle % 15) == 0
+        val useBlur = frostedOverlays && frostedBackdrop != null
+        val fullCanvasIntSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
 
         when (guide.guideType) {
             DraftingGuideType.RULER -> {
@@ -395,17 +410,59 @@ object DraftingGuideHelper {
                     translate(center.x, center.y)
                     rotate(rotDeg, Offset.Zero)
                 }) {
+                    val rulerCorner = CornerRadius(10f, 10f)
+                    if (useBlur) {
+                        val rulerClipPath = Path().apply {
+                            addRoundRect(
+                                RoundRect(
+                                    left = -screenSize,
+                                    top = -halfThick,
+                                    right = screenSize,
+                                    bottom = halfThick,
+                                    cornerRadius = rulerCorner
+                                )
+                            )
+                        }
+                        clipPath(rulerClipPath) {
+                            withTransform({
+                                rotate(-rotDeg, Offset.Zero)
+                                translate(-center.x, -center.y)
+                            }) {
+                                drawImage(
+                                    image = frostedBackdrop!!,
+                                    dstOffset = IntOffset.Zero,
+                                    dstSize = fullCanvasIntSize,
+                                    filterQuality = FilterQuality.Medium
+                                )
+                            }
+                        }
+                    }
                     drawRoundRect(
-                        color = blueprintAcrylicFill,
+                        color = if (useBlur) blueprintAcrylicFrosted else blueprintAcrylicSolid,
                         topLeft = Offset(-screenSize, -halfThick),
                         size = Size(screenSize * 2f, halfThick * 2f),
-                        cornerRadius = CornerRadius(10f, 10f)
+                        cornerRadius = rulerCorner
+                    )
+                    val rulerSheen = Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.White.copy(alpha = 0.28f),
+                            0.45f to Color(0xFFE8F0F8).copy(alpha = 0.06f),
+                            1.0f to Color(0xFFD2E0F0).copy(alpha = 0.20f)
+                        ),
+                        startY = -halfThick,
+                        endY = halfThick
+                    )
+                    drawRoundRect(
+                        brush = rulerSheen,
+                        topLeft = Offset(-screenSize, -halfThick),
+                        size = Size(screenSize * 2f, halfThick * 2f),
+                        cornerRadius = rulerCorner
                     )
                     drawRoundRect(
                         color = blueprintSlateStroke,
                         topLeft = Offset(-screenSize, -halfThick),
                         size = Size(screenSize * 2f, halfThick * 2f),
-                        cornerRadius = CornerRadius(10f, 10f),
+                        cornerRadius = rulerCorner,
                         style = Stroke(width = 2.2f)
                     )
 
@@ -461,7 +518,7 @@ object DraftingGuideHelper {
                     strokeWidth = 2.2f
                 )
 
-                drawGuidePillBadge(center, "${displayAngle}°", accent = isCardinal)
+                drawGuidePillBadge(center, "${displayAngle}°", accent = isCardinal, frostedBackdrop = frostedBackdrop, frostedOverlays = frostedOverlays)
                 drawGuideHandleKnob(handles.moveHandle, EspressoInk, DraftingGuideHandle.MOVE)
                 drawGuideHandleKnob(rh, blueprintSlateKnob, DraftingGuideHandle.ROTATE)
                 drawGuideHandleKnob(handles.resizeHandle, OchreGold, DraftingGuideHandle.RESIZE, handles.resizeAxisRad)
@@ -476,7 +533,7 @@ object DraftingGuideHelper {
                     val outerPath = Path().apply {
                         moveTo(-screenSize, 0f)
                         arcTo(
-                            rect = androidx.compose.ui.geometry.Rect(-screenSize, -screenSize, screenSize, screenSize),
+                            rect = Rect(-screenSize, -screenSize, screenSize, screenSize),
                             startAngleDegrees = 180f,
                             sweepAngleDegrees = 180f,
                             forceMoveTo = false
@@ -487,7 +544,7 @@ object DraftingGuideHelper {
                     val innerCutout = Path().apply {
                         moveTo(-innerR, 0f)
                         arcTo(
-                            rect = androidx.compose.ui.geometry.Rect(-innerR, -innerR, innerR, innerR),
+                            rect = Rect(-innerR, -innerR, innerR, innerR),
                             startAngleDegrees = 180f,
                             sweepAngleDegrees = 180f,
                             forceMoveTo = false
@@ -495,8 +552,36 @@ object DraftingGuideHelper {
                         lineTo(-innerR, 0f)
                         close()
                     }
-                    clipPath(path = innerCutout, clipOp = ClipOp.Difference) {
-                        drawPath(path = outerPath, color = blueprintAcrylicFill)
+                    val protSheen = Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.White.copy(alpha = 0.26f),
+                            0.55f to Color(0xFFE8F0F8).copy(alpha = 0.06f),
+                            1.0f to Color(0xFFD2E0F0).copy(alpha = 0.20f)
+                        ),
+                        startY = -screenSize,
+                        endY = 0f
+                    )
+                    clipPath(path = outerPath) {
+                        clipPath(path = innerCutout, clipOp = ClipOp.Difference) {
+                            if (useBlur) {
+                                withTransform({
+                                    rotate(-rotDeg, Offset.Zero)
+                                    translate(-center.x, -center.y)
+                                }) {
+                                    drawImage(
+                                        image = frostedBackdrop!!,
+                                        dstOffset = IntOffset.Zero,
+                                        dstSize = fullCanvasIntSize,
+                                        filterQuality = FilterQuality.Medium
+                                    )
+                                }
+                            }
+                            drawPath(
+                                path = outerPath,
+                                color = if (useBlur) protractorAcrylicFrosted else protractorAcrylicSolid
+                            )
+                            drawPath(path = outerPath, brush = protSheen)
+                        }
                     }
                     drawPath(path = outerPath, color = blueprintSlateStroke, style = Stroke(width = 2.2f))
                     drawArc(
@@ -592,7 +677,13 @@ object DraftingGuideHelper {
                 } else {
                     "${displayAngle}°"
                 }
-                drawGuidePillBadge(badgePos, badgeText, accent = snapSession?.mode == DraftingSnapMode.PROTRACTOR_ARC || isCardinal)
+                drawGuidePillBadge(
+                    badgePos,
+                    badgeText,
+                    accent = snapSession?.mode == DraftingSnapMode.PROTRACTOR_ARC || isCardinal,
+                    frostedBackdrop = frostedBackdrop,
+                    frostedOverlays = frostedOverlays
+                )
                 drawGuideHandleKnob(handles.moveHandle, EspressoInk, DraftingGuideHandle.MOVE)
                 drawGuideHandleKnob(rh, blueprintSlateKnob, DraftingGuideHandle.ROTATE)
                 drawGuideHandleKnob(handles.resizeHandle, OchreGold, DraftingGuideHandle.RESIZE, handles.resizeAxisRad)
@@ -658,31 +749,70 @@ object DraftingGuideHelper {
                 } else {
                     "R ${guide.size.roundToInt()}"
                 }
-                drawGuidePillBadge(Offset(center.x, center.y - 38f), badgeText, accent = isSnapping)
+                drawGuidePillBadge(
+                    Offset(center.x, center.y - 38f),
+                    badgeText,
+                    accent = isSnapping,
+                    frostedBackdrop = frostedBackdrop,
+                    frostedOverlays = frostedOverlays
+                )
                 drawGuideHandleKnob(handles.moveHandle, EspressoInk, DraftingGuideHandle.MOVE)
                 drawGuideHandleKnob(handles.resizeHandle, OchreGold, DraftingGuideHandle.RESIZE, handles.resizeAxisRad)
             }
         }
     }
 
-    private fun DrawScope.drawGuidePillBadge(center: Offset, text: String, accent: Boolean) {
+    private fun DrawScope.drawGuidePillBadge(
+        center: Offset,
+        text: String,
+        accent: Boolean,
+        frostedBackdrop: ImageBitmap? = null,
+        frostedOverlays: Boolean = true
+    ) {
         badgeTextPaint.textSize = (11.5f * density).coerceIn(24f, 34f)
         val textW = badgeTextPaint.measureText(text)
         val padX = (10f * density).coerceIn(18f, 30f)
         val pillW = max(textW + padX * 2f, 44f * density)
         val pillH = (22f * density).coerceIn(40f, 64f)
         val topLeft = Offset(center.x - pillW * 0.5f, center.y - pillH * 0.5f)
+        val pillRadius = CornerRadius(pillH * 0.5f, pillH * 0.5f)
+        val useBlur = frostedOverlays && frostedBackdrop != null
+        if (useBlur) {
+            val pillPath = Path().apply {
+                addRoundRect(
+                    RoundRect(
+                        left = topLeft.x,
+                        top = topLeft.y,
+                        right = topLeft.x + pillW,
+                        bottom = topLeft.y + pillH,
+                        cornerRadius = pillRadius
+                    )
+                )
+            }
+            clipPath(pillPath) {
+                drawImage(
+                    image = frostedBackdrop!!,
+                    dstOffset = IntOffset.Zero,
+                    dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
+                    filterQuality = FilterQuality.Medium
+                )
+            }
+        }
         drawRoundRect(
-            color = if (accent) TerracottaPrimary.copy(alpha = 0.94f) else blueprintBadgeBg,
+            color = if (useBlur) {
+                if (accent) TerracottaPrimary.copy(alpha = 0.84f) else blueprintBadgeBgFrosted
+            } else {
+                if (accent) TerracottaPrimary.copy(alpha = 0.94f) else blueprintBadgeBgSolid
+            },
             topLeft = topLeft,
             size = Size(pillW, pillH),
-            cornerRadius = CornerRadius(pillH * 0.5f, pillH * 0.5f)
+            cornerRadius = pillRadius
         )
         drawRoundRect(
             color = if (accent) LimestonePaperLight.copy(alpha = 0.72f) else OchreGold.copy(alpha = 0.65f),
             topLeft = topLeft,
             size = Size(pillW, pillH),
-            cornerRadius = CornerRadius(pillH * 0.5f, pillH * 0.5f),
+            cornerRadius = pillRadius,
             style = Stroke(width = 1.5f)
         )
         val fm = badgeTextPaint.fontMetrics

@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,6 +27,7 @@ import com.example.auth.attemptAutoSignIn
 import com.example.data.LocalDeviceWallStore
 import com.example.data.PendingTrialStroke
 import com.example.data.PerformanceSettings
+import com.example.ui.components.LocalFrostedOverlaysEnabled
 import com.example.ui.guest.GuestWallMode
 import com.example.ui.guest.GuestWallScreen
 import com.example.ui.theme.EtchWallTheme
@@ -161,45 +163,49 @@ fun EtchWallApp(
     }
 
     val user = currentUser
-    if (user == null) {
-        GuestWallScreen(
-            localStore = localStore,
-            sharedCredentialManager = credentialManager,
-            initialMode = GuestWallMode.TRY_NOW,
-            performanceSettings = performanceSettings,
-            onUpdatePerformanceSettings = updatePerformanceSettings,
-            deepLinkSpot = deepLinkSpot,
-            onConsumeDeepLinkSpot = onConsumeDeepLinkSpot,
-            incomingStudioInviteCode = studioInviteCode,
-            onSignedInFromGuest = { inGazer ->
-                startSignedInGazerMode = inGazer
-                currentUser = Firebase.auth.currentUser
-            }
-        )
-    } else {
-        key(user.uid) {
-            WallScreen(
-                currentUserId = user.uid,
-                initialDisplayName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(user.displayName),
+    CompositionLocalProvider(
+        LocalFrostedOverlaysEnabled provides performanceSettings.frostedOverlays
+    ) {
+        if (user == null) {
+            GuestWallScreen(
+                localStore = localStore,
                 sharedCredentialManager = credentialManager,
-                initialWallGazerMode = startSignedInGazerMode,
+                initialMode = GuestWallMode.TRY_NOW,
                 performanceSettings = performanceSettings,
                 onUpdatePerformanceSettings = updatePerformanceSettings,
                 deepLinkSpot = deepLinkSpot,
                 onConsumeDeepLinkSpot = onConsumeDeepLinkSpot,
                 incomingStudioInviteCode = studioInviteCode,
-                onConsumeStudioInviteCode = onConsumeStudioInviteCode,
-                pendingTrialStrokes = pendingLocalStrokesToSync,
-                onTrialStrokesConsumed = { publishedIds ->
-                    localStore.markStrokesPublished(publishedIds)
-                    pendingLocalStrokesToSync = emptyList()
-                },
-                onSignedOut = {
-                    startSignedInGazerMode = false
-                    pendingLocalStrokesToSync = emptyList()
-                    currentUser = null
+                onSignedInFromGuest = { inGazer ->
+                    startSignedInGazerMode = inGazer
+                    currentUser = Firebase.auth.currentUser
                 }
             )
+        } else {
+            key(user.uid) {
+                WallScreen(
+                    currentUserId = user.uid,
+                    initialDisplayName = com.example.data.ArtistNameFormatter.toFirstNameLastInitial(user.displayName),
+                    sharedCredentialManager = credentialManager,
+                    initialWallGazerMode = startSignedInGazerMode,
+                    performanceSettings = performanceSettings,
+                    onUpdatePerformanceSettings = updatePerformanceSettings,
+                    deepLinkSpot = deepLinkSpot,
+                    onConsumeDeepLinkSpot = onConsumeDeepLinkSpot,
+                    incomingStudioInviteCode = studioInviteCode,
+                    onConsumeStudioInviteCode = onConsumeStudioInviteCode,
+                    pendingTrialStrokes = pendingLocalStrokesToSync,
+                    onTrialStrokesConsumed = { publishedIds ->
+                        localStore.markStrokesPublished(publishedIds)
+                        pendingLocalStrokesToSync = emptyList()
+                    },
+                    onSignedOut = {
+                        startSignedInGazerMode = false
+                        pendingLocalStrokesToSync = emptyList()
+                        currentUser = null
+                    }
+                )
+            }
         }
     }
 }

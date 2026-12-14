@@ -70,6 +70,7 @@ import com.example.ui.canvas.TactileStrokeRenderer.drawDraftSpraySlice
 import com.example.ui.canvas.TactileStrokeRenderer.drawDraftStroke
 import com.example.ui.canvas.TactileStrokeRenderer.drawInfiniteWallSurface
 import com.example.ui.canvas.TactileStrokeRenderer.drawWallStroke
+import com.example.ui.components.FrostedBackdropCache
 import com.example.ui.theme.OchreGold
 import com.example.ui.theme.TerracottaPrimary
 import com.example.viewmodel.CameraState
@@ -96,6 +97,7 @@ private class StaticWallSnapshotCache {
     var gridStyle: WallGridStyle = WallGridStyle.SQUARE
     var surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE
     var highlightIds: Set<String> = emptySet()
+    var version: Int = 0
 
     fun matches(
         w: Int,
@@ -490,6 +492,7 @@ fun InfiniteWallCanvas(
     onSelectWorldRect: ((minX: Float, minY: Float, maxX: Float, maxY: Float) -> Unit)? = null,
     allowInspectInPan: Boolean = false,
     richSurfaceGrain: Boolean = true,
+    frostedOverlays: Boolean = true,
     gridStyle: WallGridStyle = WallGridStyle.SQUARE,
     surfaceTone: StudioSurfaceTone = StudioSurfaceTone.LIMESTONE,
     activeStencil: StencilMask? = null,
@@ -510,6 +513,7 @@ fun InfiniteWallCanvas(
     var selectBoxCurrent by remember { mutableStateOf<Offset?>(null) }
     var sprayHoldWorldPos by remember { mutableStateOf<StrokePoint?>(null) }
     var activeGuideSnapSession by remember { mutableStateOf<DraftingGuideSnapSession?>(null) }
+    var isCanvasGestureActive by remember { mutableStateOf(false) }
     val fallbackSpatialIndexRef = remember { arrayOfNulls<SpatialStrokeIndex>(1) }
     val resolvedSpatialIndex = spatialIndex ?: remember(strokes) {
         SpatialStrokeIndex.updateFrom(fallbackSpatialIndexRef[0], strokes).also {
@@ -517,11 +521,13 @@ fun InfiniteWallCanvas(
         }
     }
     val staticCache = remember { StaticWallSnapshotCache() }
+    val frostedBackdropCache = remember { FrostedBackdropCache() }
     val sectorTileCache = remember { WallSectorTileCache(maxEntries = 20) }
     val draftBuffer = remember { IncrementalDraftBuffer() }
-    DisposableEffect(staticCache, sectorTileCache, draftBuffer) {
+    DisposableEffect(staticCache, frostedBackdropCache, sectorTileCache, draftBuffer) {
         onDispose {
             staticCache.clear()
+            frostedBackdropCache.clear()
             sectorTileCache.clear()
             draftBuffer.clear()
         }
@@ -693,6 +699,9 @@ fun InfiniteWallCanvas(
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    val trackGestureMotion = latestActiveStencil != null || latestActiveGuide != null
+                    if (trackGestureMotion) isCanvasGestureActive = true
+                    try {
                     latestOnCancelCameraMotion?.invoke()
                     val modeAtStart = latestMode
                     val activeStylusId: PointerId? =
@@ -1136,6 +1145,9 @@ fun InfiniteWallCanvas(
                             lastSinglePos = pos
                         }
                     }
+                    } finally {
+                        if (trackGestureMotion) isCanvasGestureActive = false
+                    }
                 }
             }
     ) {
@@ -1266,7 +1278,8 @@ fun InfiniteWallCanvas(
         // turns every live brush sample into 1 bitmap blit + 1 draft stroke instead of redrawing the wall.
         val bmpW = size.width.toInt()
         val bmpH = size.height.toInt()
-        val useStaticSnapshot = (draftPoints.isNotEmpty() || zStart != null || sStart != null) &&
+        val needsFrostedOverlayBackdrop = frostedOverlays && (activeStencil != null || activeGuide != null)
+        val useStaticSnapshot = (draftPoints.isNotEmpty() || zStart != null || sStart != null || needsFrostedOverlayBackdrop) &&
             bmpW > 0 && bmpH > 0 && bmpW <= 4096 && bmpH <= 4096
 
         if (useStaticSnapshot) {
@@ -1302,6 +1315,7 @@ fun InfiniteWallCanvas(
                     staticCache.gridStyle = gridStyle
                     staticCache.surfaceTone = surfaceTone
                     staticCache.highlightIds = effectiveHighlightIds
+                    staticCache.version += 1
                     staticCache.valid = true
                 }
             }
@@ -1311,6 +1325,16 @@ fun InfiniteWallCanvas(
         } else {
             staticCache.invalidate()
             drawStaticScene()
+        }
+
+        val activeFrostedBackdrop: ImageBitmap? = if (needsFrostedOverlayBackdrop) {
+            frostedBackdropCache.updateIfNeeded(
+                source = staticCache.bitmap?.takeIf { staticCache.valid },
+                sourceVersion = staticCache.version,
+                fastMode = isCanvasGestureActive || draftPoints.isNotEmpty()
+            )
+        } else {
+            null
         }
 
         // 4. Zero-latency active in-progress stroke with O(1) incremental buffer for Spray & opaque strokes
@@ -1511,9 +1535,14 @@ fun InfiniteWallCanvas(
             draftBuffer.reset()
         }
 
-        // 4b. Translucent hold-and-spray stencil sheet + direct-manipulation handles
+        // 4b. Frosted translucent hold-and-spray stencil sheet + direct-manipulation handles
         activeStencil?.let { stencil ->
-            drawActiveStencilOverlay(stencil = stencil, camera = camera)
+            drawActiveStencilOverlay(
+                stencil = stencil,
+                camera = camera,
+                frostedBackdrop = activeFrostedBackdrop,
+                frostedOverlays = frostedOverlays
+            )
         }
 
         // 4c. Interactive Drafting Guide (Ruler, Protractor, Compass) + snap readout
@@ -1521,7 +1550,9 @@ fun InfiniteWallCanvas(
             drawActiveDraftingGuideOverlay(
                 guide = guide,
                 camera = camera,
-                snapSession = activeGuideSnapSession
+                snapSession = activeGuideSnapSession,
+                frostedBackdrop = activeFrostedBackdrop,
+                frostedOverlays = frostedOverlays
             )
         }
 
