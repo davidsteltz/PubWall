@@ -1932,6 +1932,78 @@ function applyStencilClip(ctx, stencil, w, h, camera) {
   }
 }
 
+let guideBlurCanvas = null;
+let guideBlurCtx = null;
+
+function ensureGuideBlurCanvas(w, h) {
+  if (typeof document === "undefined") return null;
+  if (!guideBlurCanvas) {
+    guideBlurCanvas = document.createElement("canvas");
+    guideBlurCtx = guideBlurCanvas.getContext("2d");
+  }
+  if (!guideBlurCtx) return null;
+  if (guideBlurCanvas.width !== w || guideBlurCanvas.height !== h) {
+    guideBlurCanvas.width = w;
+    guideBlurCanvas.height = h;
+  } else {
+    guideBlurCtx.clearRect(0, 0, w, h);
+  }
+  return guideBlurCtx;
+}
+
+// Blurs the already-rendered canvas pixels behind an active clipped region
+function drawCanvasBackdropBlur(ctx, screenW, screenH, minX, minY, maxX, maxY, blurPx = 10) {
+  const canvas = ctx?.canvas;
+  if (!canvas || !canvas.width || !canvas.height || screenW <= 0 || screenH <= 0) return;
+
+  const pad = Math.ceil(blurPx * 2.2);
+  const x0 = Math.max(0, Math.floor(minX - pad));
+  const y0 = Math.max(0, Math.floor(minY - pad));
+  const x1 = Math.min(Math.ceil(screenW), Math.ceil(maxX + pad));
+  const y1 = Math.min(Math.ceil(screenH), Math.ceil(maxY + pad));
+  const cssW = x1 - x0;
+  const cssH = y1 - y0;
+  if (cssW <= 1 || cssH <= 1) return;
+
+  const dprX = canvas.width / Math.max(1, screenW);
+  const dprY = canvas.height / Math.max(1, screenH);
+  const sx = Math.max(0, Math.floor(x0 * dprX));
+  const sy = Math.max(0, Math.floor(y0 * dprY));
+  const sxEnd = Math.min(canvas.width, Math.ceil(x1 * dprX));
+  const syEnd = Math.min(canvas.height, Math.ceil(y1 * dprY));
+  const sw = sxEnd - sx;
+  const sh = syEnd - sy;
+  if (sw <= 1 || sh <= 1) return;
+
+  if (typeof ctx.filter === "string") {
+    const bctx = ensureGuideBlurCanvas(cssW, cssH);
+    if (!bctx) return;
+    bctx.imageSmoothingEnabled = true;
+    bctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, cssW, cssH);
+    ctx.save();
+    ctx.setTransform(dprX, 0, 0, dprY, 0, 0);
+    ctx.filter = `blur(${blurPx}px)`;
+    ctx.drawImage(guideBlurCanvas, x0, y0, cssW, cssH);
+    ctx.restore();
+  } else {
+    // Smooth downscale/upscale fallback when Canvas 2D ctx.filter is unavailable
+    const scale = Math.max(0.14, Math.min(0.28, 2.2 / Math.max(2, blurPx)));
+    const dw = Math.max(2, Math.round(cssW * scale));
+    const dh = Math.max(2, Math.round(cssH * scale));
+    const bctx = ensureGuideBlurCanvas(dw, dh);
+    if (!bctx) return;
+    bctx.imageSmoothingEnabled = true;
+    bctx.imageSmoothingQuality = "high";
+    bctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, dw, dh);
+    ctx.save();
+    ctx.setTransform(dprX, 0, 0, dprY, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(guideBlurCanvas, 0, 0, dw, dh, x0, y0, cssW, cssH);
+    ctx.restore();
+  }
+}
+
 export function drawActiveStencilOverlay(ctx, stencil, w, h, camera) {
   if (!stencil) return;
   const handles = computeStencilScreenHandles(stencil, w, h, camera);
@@ -1943,7 +2015,7 @@ export function drawActiveStencilOverlay(ctx, stencil, w, h, camera) {
 
   ctx.save();
   if (!stencil.invert) {
-    // Translucent craft-mylar stencil card with cutout punched cleanly through via evenodd
+    // Frosted translucent craft-mylar stencil card with unblurred cutout punched via evenodd
     ctx.beginPath();
     ctx.moveTo(c0.x, c0.y);
     ctx.lineTo(c1.x, c1.y);
@@ -1951,7 +2023,20 @@ export function drawActiveStencilOverlay(ctx, stencil, w, h, camera) {
     ctx.lineTo(c3.x, c3.y);
     ctx.closePath();
     traceStencilShapeSubpath(ctx, stencil, w * 0.5, h * 0.5, camera);
-    ctx.fillStyle = "rgba(214, 195, 168, 0.50)";
+    ctx.save();
+    ctx.clip("evenodd");
+    drawCanvasBackdropBlur(
+      ctx,
+      w,
+      h,
+      Math.min(c0.x, c1.x, c2.x, c3.x),
+      Math.min(c0.y, c1.y, c2.y, c3.y),
+      Math.max(c0.x, c1.x, c2.x, c3.x),
+      Math.max(c0.y, c1.y, c2.y, c3.y),
+      7
+    );
+    ctx.restore();
+    ctx.fillStyle = "rgba(214, 195, 168, 0.44)";
     ctx.fill("evenodd");
 
     ctx.beginPath();
@@ -2452,7 +2537,7 @@ function drawGuideHandleKnob(ctx, x, y, fillColor, iconKind, axisRad = 0) {
   ctx.restore();
 }
 
-function drawGuidePillBadge(ctx, x, y, text, accent = false) {
+function drawGuidePillBadge(ctx, x, y, text, accent = false, screenW = 0, screenH = 0) {
   ctx.save();
   ctx.font = "600 11.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
   const metrics = ctx.measureText(text);
@@ -2463,7 +2548,13 @@ function drawGuidePillBadge(ctx, x, y, text, accent = false) {
   const ry = y - pillH * 0.5;
   ctx.beginPath();
   ctx.roundRect(rx, ry, pillW, pillH, 11);
-  ctx.fillStyle = accent ? "rgba(184, 74, 50, 0.94)" : "rgba(31, 41, 55, 0.90)";
+  if (screenW > 0 && screenH > 0) {
+    ctx.save();
+    ctx.clip();
+    drawCanvasBackdropBlur(ctx, screenW, screenH, rx, ry, rx + pillW, ry + pillH, 6);
+    ctx.restore();
+  }
+  ctx.fillStyle = accent ? "rgba(184, 74, 50, 0.84)" : "rgba(31, 41, 55, 0.80)";
   ctx.fill();
   ctx.strokeStyle = accent ? "rgba(251, 248, 242, 0.72)" : "rgba(201, 142, 52, 0.65)";
   ctx.lineWidth = 1.1;
@@ -2485,14 +2576,39 @@ export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapSta
 
   ctx.save();
   if (guide.type === "ruler") {
+    const absCos = Math.abs(Math.cos(rotRad));
+    const absSin = Math.abs(Math.sin(rotRad));
+    const extX = screenSize * absCos + halfThickScreen * absSin;
+    const extY = screenSize * absSin + halfThickScreen * absCos;
+
     ctx.save();
     ctx.translate(center.x, center.y);
     ctx.rotate(rotRad);
 
-    // Frosted drafting acrylic straightedge body
+    // Frosted drafting acrylic straightedge body with real backdrop blur
     ctx.beginPath();
     ctx.roundRect(-screenSize, -halfThickScreen, screenSize * 2, halfThickScreen * 2, 6);
-    ctx.fillStyle = "rgba(232, 240, 248, 0.78)";
+    ctx.save();
+    ctx.clip();
+    drawCanvasBackdropBlur(
+      ctx,
+      w,
+      h,
+      center.x - extX,
+      center.y - extY,
+      center.x + extX,
+      center.y + extY,
+      10
+    );
+    ctx.restore();
+
+    ctx.fillStyle = "rgba(232, 240, 248, 0.54)";
+    ctx.fill();
+    const rulerSheen = ctx.createLinearGradient(0, -halfThickScreen, 0, halfThickScreen);
+    rulerSheen.addColorStop(0, "rgba(255, 255, 255, 0.28)");
+    rulerSheen.addColorStop(0.45, "rgba(232, 240, 248, 0.06)");
+    rulerSheen.addColorStop(1, "rgba(210, 224, 240, 0.20)");
+    ctx.fillStyle = rulerSheen;
     ctx.fill();
     ctx.strokeStyle = "rgba(38, 63, 94, 0.84)";
     ctx.lineWidth = 1.65;
@@ -2547,7 +2663,7 @@ export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapSta
     ctx.stroke();
 
     // Center angle badge
-    drawGuidePillBadge(ctx, center.x, center.y, `${displayAngle}°`, isCardinal);
+    drawGuidePillBadge(ctx, center.x, center.y, `${displayAngle}°`, isCardinal, w, h);
     drawGuideHandleKnob(ctx, moveHandle.x, moveHandle.y, "#231F1C", "move");
     drawGuideHandleKnob(ctx, rotateHandle.x, rotateHandle.y, "#2D4B73", "rotate");
     drawGuideHandleKnob(ctx, resizeHandle.x, resizeHandle.y, "#C98E34", "resize", resizeAxisRad);
@@ -2557,7 +2673,7 @@ export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapSta
     ctx.translate(center.x, center.y);
     ctx.rotate(rotRad);
 
-    // Translucent semicircular body with inner cutout window
+    // Frosted acrylic semicircular body with unblurred inner cutout window
     ctx.beginPath();
     ctx.arc(0, 0, screenSize, Math.PI, 0, false);
     ctx.lineTo(screenSize, 0);
@@ -2566,7 +2682,26 @@ export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapSta
     ctx.moveTo(innerR, 0);
     ctx.arc(0, 0, innerR, 0, Math.PI, true);
     ctx.closePath();
-    ctx.fillStyle = "rgba(232, 240, 248, 0.76)";
+    ctx.save();
+    ctx.clip("evenodd");
+    drawCanvasBackdropBlur(
+      ctx,
+      w,
+      h,
+      center.x - screenSize,
+      center.y - screenSize,
+      center.x + screenSize,
+      center.y + screenSize,
+      10
+    );
+    ctx.restore();
+    ctx.fillStyle = "rgba(232, 240, 248, 0.52)";
+    ctx.fill("evenodd");
+    const protSheen = ctx.createLinearGradient(0, -screenSize, 0, 0);
+    protSheen.addColorStop(0, "rgba(255, 255, 255, 0.26)");
+    protSheen.addColorStop(0.55, "rgba(232, 240, 248, 0.06)");
+    protSheen.addColorStop(1, "rgba(210, 224, 240, 0.20)");
+    ctx.fillStyle = protSheen;
     ctx.fill("evenodd");
 
     // Outer arc + baseline border
@@ -2668,7 +2803,7 @@ export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapSta
       snapState?.mode === "protractor_arc" && snapState.sweptDeg > 0
         ? `∠ ${snapState.sweptDeg}°`
         : `${displayAngle}°`;
-    drawGuidePillBadge(ctx, badgePos.x, badgePos.y, badgeText, snapState?.mode === "protractor_arc" || isCardinal);
+    drawGuidePillBadge(ctx, badgePos.x, badgePos.y, badgeText, snapState?.mode === "protractor_arc" || isCardinal, w, h);
 
     drawGuideHandleKnob(ctx, moveHandle.x, moveHandle.y, "#231F1C", "move");
     drawGuideHandleKnob(ctx, rotateHandle.x, rotateHandle.y, "#2D4B73", "rotate");
@@ -2732,7 +2867,7 @@ export function drawActiveDraftingGuideOverlay(ctx, guide, w, h, camera, snapSta
       snapState?.mode === "compass_arc" && snapState.sweptDeg > 0
         ? `${snapState.sweptDeg}°`
         : `R ${Math.round(Number(guide.size || 125))}`;
-    drawGuidePillBadge(ctx, center.x, center.y - 28, badgeLabel, snapState?.mode === "compass_arc");
+    drawGuidePillBadge(ctx, center.x, center.y - 28, badgeLabel, snapState?.mode === "compass_arc", w, h);
 
     drawGuideHandleKnob(ctx, moveHandle.x, moveHandle.y, "#231F1C", "move");
     drawGuideHandleKnob(ctx, resizeHandle.x, resizeHandle.y, "#C98E34", "resize", resizeAxisRad);

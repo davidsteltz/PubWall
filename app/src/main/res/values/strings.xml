@@ -388,10 +388,7 @@
     <string name="atlas_postcard_sub">Save a framed PNG of your view</string>
     <string name="atlas_archive_title">4K Wall Archive</string>
     <string name="atlas_archive_sub">Time-lapse &amp; 12h snapshots</string>
-    <string name="atlas_shortcuts_title">Keyboard Shortcuts</string>
-    <string name="atlas_shortcuts_sub">Keys for drawing, panning &amp; view</string>
     <string name="atlas_safety_sub">Report strokes or hide artists</string>
-    <string name="atlas_admin_sub">Review reports &amp; moderate wall</string>
 
     <string name="shortcuts_title">Keyboard Shortcuts</string>
     <string name="shortcuts_subtitle">Press ? anytime to toggle this guide on a keyboard.</string>

@@ -1295,6 +1295,27 @@ class WallViewModel(
         }
     }
 
+    private fun shouldClearUnlockCelebration(
+        state: WallUiState,
+        tool: DrawingTool? = null,
+        colorArgb: Long? = null,
+        hasStencil: Boolean = false,
+        hasGuide: Boolean = false
+    ): Boolean {
+        if (state.newlyUnlockedTool == null && !state.newlyUnlockedMasterPigments) return false
+        val unlocked = state.newlyUnlockedTool
+        val includesMaster = state.newlyUnlockedMasterPigments || unlocked == DrawingTool.GOUACHE_PAINT
+        if (unlocked != null) {
+            if (unlocked.isSecretKit && (tool?.isSecretKit == true || hasStencil)) return true
+            if (unlocked.isDraftingKit && (tool?.isDraftingKit == true || hasGuide)) return true
+            if (tool != null && tool == unlocked) return true
+        }
+        if (includesMaster && colorArgb != null && AtelierPalette.isMasterPigment(colorArgb)) {
+            return true
+        }
+        return false
+    }
+
     fun selectTool(tool: DrawingTool) {
         val state = _uiState.value
         val profile = state.profile
@@ -1304,12 +1325,15 @@ class WallViewModel(
         }
         val remembered = settingsForTool(tool)
         _uiState.update {
+            val dismissUnlock = shouldClearUnlockCelebration(it, tool = tool)
             it.copy(
                 selectedTool = tool,
                 strokeWidth = remembered.width,
                 strokeOpacity = remembered.opacity,
                 selectedBlendMode = remembered.blendMode,
-                interactionMode = if (it.isCurrentSpaceReadOnly) it.interactionMode else InteractionMode.DRAW
+                interactionMode = if (it.isCurrentSpaceReadOnly) it.interactionMode else InteractionMode.DRAW,
+                newlyUnlockedTool = if (dismissUnlock) null else it.newlyUnlockedTool,
+                newlyUnlockedMasterPigments = if (dismissUnlock) false else it.newlyUnlockedMasterPigments
             )
         }
         scheduleViewportAndPreferenceSync()
@@ -1326,9 +1350,12 @@ class WallViewModel(
             return
         }
         _uiState.update {
+            val dismissUnlock = shouldClearUnlockCelebration(it, colorArgb = colorArgb)
             it.copy(
                 selectedColorArgb = colorArgb,
-                interactionMode = if (it.isCurrentSpaceReadOnly) it.interactionMode else InteractionMode.DRAW
+                interactionMode = if (it.isCurrentSpaceReadOnly) it.interactionMode else InteractionMode.DRAW,
+                newlyUnlockedTool = if (dismissUnlock) null else it.newlyUnlockedTool,
+                newlyUnlockedMasterPigments = if (dismissUnlock) false else it.newlyUnlockedMasterPigments
             )
         }
         scheduleViewportAndPreferenceSync()
@@ -1425,10 +1452,13 @@ class WallViewModel(
             ).sanitized()
         }
         _uiState.update {
+            val dismissUnlock = shouldClearUnlockCelebration(it, hasStencil = true)
             it.copy(
                 activeStencil = next,
                 activeGuide = null,
-                interactionMode = InteractionMode.DRAW
+                interactionMode = InteractionMode.DRAW,
+                newlyUnlockedTool = if (dismissUnlock) null else it.newlyUnlockedTool,
+                newlyUnlockedMasterPigments = if (dismissUnlock) false else it.newlyUnlockedMasterPigments
             )
         }
     }
@@ -1499,10 +1529,13 @@ class WallViewModel(
             rotation = existing?.rotation ?: 0f
         ).sanitized()
         _uiState.update {
+            val dismissUnlock = shouldClearUnlockCelebration(it, hasGuide = true)
             it.copy(
                 activeGuide = next,
                 activeStencil = null,
-                interactionMode = InteractionMode.DRAW
+                interactionMode = InteractionMode.DRAW,
+                newlyUnlockedTool = if (dismissUnlock) null else it.newlyUnlockedTool,
+                newlyUnlockedMasterPigments = if (dismissUnlock) false else it.newlyUnlockedMasterPigments
             )
         }
     }
@@ -1665,7 +1698,21 @@ class WallViewModel(
 
         // Clear local draft immediately on start of commit; a new stroke also clears the redo stack
         draftPointsState.clear()
-        _uiState.update { it.copy(isSyncingStroke = true, redoStack = emptyList()) }
+        _uiState.update {
+            val dismissUnlock = shouldClearUnlockCelebration(
+                it,
+                tool = state.selectedTool,
+                colorArgb = state.selectedColorArgb,
+                hasStencil = state.activeStencil != null,
+                hasGuide = state.activeGuide != null
+            )
+            it.copy(
+                isSyncingStroke = true,
+                redoStack = emptyList(),
+                newlyUnlockedTool = if (dismissUnlock) null else it.newlyUnlockedTool,
+                newlyUnlockedMasterPigments = if (dismissUnlock) false else it.newlyUnlockedMasterPigments
+            )
+        }
 
         val studioSpace = state.activeSpace as? ActiveWallSpace.PrivateStudioSpace
         if (studioSpace != null) {

@@ -774,6 +774,26 @@ fun GuestWallScreen(
         )
     }
 
+    fun clearUnlockCelebrationIfUsed(
+        tool: DrawingTool? = null,
+        colorArgb: Long? = null,
+        hasStencil: Boolean = false,
+        hasGuide: Boolean = false
+    ) {
+        if (newlyUnlockedTool == null && !newlyUnlockedMasterPigments) return
+        val unlocked = newlyUnlockedTool
+        val includesMaster = newlyUnlockedMasterPigments || unlocked == DrawingTool.GOUACHE_PAINT
+        val matched = (unlocked != null && (
+            (unlocked.isSecretKit && (tool?.isSecretKit == true || hasStencil)) ||
+                (unlocked.isDraftingKit && (tool?.isDraftingKit == true || hasGuide)) ||
+                (tool != null && tool == unlocked)
+            )) || (includesMaster && colorArgb != null && AtelierPalette.isMasterPigment(colorArgb))
+        if (matched) {
+            newlyUnlockedTool = null
+            newlyUnlockedMasterPigments = false
+        }
+    }
+
     fun selectAndPersistTool(tool: DrawingTool) {
         if (!tool.isUnlocked(profile.totalStrokes, profile.activeDays)) {
             notice = "Unlock ${tool.displayName} with ${tool.unlockRequirementText()}."
@@ -787,6 +807,7 @@ fun GuestWallScreen(
         selectedBlendMode = remembered.blendMode
         interactionMode = InteractionMode.DRAW
         localState = localStore.updatePreferences(selectedTool = tool)
+        clearUnlockCelebrationIfUsed(tool = tool)
         if (tool.isSprayTool) {
             soundEngine.playCanRattle()
         } else {
@@ -849,6 +870,7 @@ fun GuestWallScreen(
         selectedColorArgb = argb
         interactionMode = InteractionMode.DRAW
         localState = localStore.updatePreferences(selectedColor = argb)
+        clearUnlockCelebrationIfUsed(colorArgb = argb)
     }
 
     fun cancelGlide() {
@@ -1353,6 +1375,12 @@ fun GuestWallScreen(
                         localStore.dismissSignInNudge(nowMs)
                         showLocalNudgeDialog = true
                     }
+                    clearUnlockCelebrationIfUsed(
+                        tool = selectedTool,
+                        colorArgb = selectedColorArgb,
+                        hasStencil = activeStencil != null,
+                        hasGuide = activeGuide != null
+                    )
                     if (unlocked != null) {
                         newlyUnlockedTool = unlocked
                     }
@@ -2569,6 +2597,7 @@ fun GuestWallScreen(
                                 )).sanitized()
                                 activeGuide = null
                                 interactionMode = InteractionMode.DRAW
+                                clearUnlockCelebrationIfUsed(hasStencil = true)
                                 soundEngine.playStencilTap()
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
@@ -2594,6 +2623,7 @@ fun GuestWallScreen(
                                 ).sanitized()
                                 activeStencil = null
                                 interactionMode = InteractionMode.DRAW
+                                clearUnlockCelebrationIfUsed(hasGuide = true)
                                 soundEngine.playStencilTap()
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
@@ -2915,8 +2945,7 @@ fun GuestWallScreen(
                 showAtlasSheet = false
                 showPostcardSheet = true
             },
-            onOpenArchive = { showArchiveSheet = true },
-            onOpenShortcuts = { showShortcutsSheet = true }
+            onOpenArchive = { showArchiveSheet = true }
         )
     }
 

@@ -55,7 +55,7 @@ import {
   studioSurfaceToneById,
   toolById,
   toolProgress
-} from "./renderer.js?v=51";
+} from "./renderer.js?v=52";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -4016,6 +4016,13 @@ async function finishDraftStroke() {
     maxY
   };
 
+  clearUnlockCelebrationIfUsed({
+    tool: state.selectedTool,
+    colorArgb: state.selectedColor,
+    stencil: state.activeStencil,
+    guide: state.activeGuide
+  });
+
   const activeStudio = activePrivateStudio();
   if (activeStudio && state.user) {
     if (isCurrentSpaceReadOnly()) {
@@ -6824,6 +6831,30 @@ function renderHUD() {
   }
 }
 
+function clearUnlockCelebrationIfUsed({ tool = null, colorArgb = null, stencil = null, guide = null } = {}) {
+  if (!state.newlyUnlockedTool && !state.newlyUnlockedMasterPigments) return false;
+  const unlocked = state.newlyUnlockedTool;
+  const includesMaster = Boolean(state.newlyUnlockedMasterPigments || unlocked?.id === "gouache_paint");
+  let matched = false;
+  if (unlocked) {
+    if (unlocked.isSecretKit && (tool?.isSecretKit || Boolean(stencil))) {
+      matched = true;
+    } else if (unlocked.isDraftingKit && (tool?.isDraftingKit || Boolean(guide))) {
+      matched = true;
+    } else if (tool && tool.id === unlocked.id) {
+      matched = true;
+    }
+  }
+  if (includesMaster && colorArgb != null && isMasterPigment(colorArgb)) {
+    matched = true;
+  }
+  if (!matched) return false;
+  state.newlyUnlockedTool = null;
+  state.newlyUnlockedMasterPigments = false;
+  if (elUnlockBanner) elUnlockBanner.dataset.renderKey = "";
+  return true;
+}
+
 function selectDraftingGuide(typeId) {
   const p = activeProfile();
   if (!typeId) {
@@ -6852,6 +6883,7 @@ function selectDraftingGuide(typeId) {
   });
   activeGuideSnap = null;
   state.mode = "draw";
+  clearUnlockCelebrationIfUsed({ guide: state.activeGuide });
   studioAudio.playStencilTap();
   renderCanvas();
   renderHUD();
@@ -6883,6 +6915,7 @@ function selectStencilShape(shapeId) {
         }
   );
   state.mode = "draw";
+  clearUnlockCelebrationIfUsed({ stencil: state.activeStencil });
   if (shapeId) {
     studioAudio.playStencilTap();
   }
@@ -6949,6 +6982,7 @@ function selectTool(tool) {
   } else if (changed) {
     studioAudio.playStudioTick();
   }
+  clearUnlockCelebrationIfUsed({ tool });
   // Restore remembered tip size, opacity, and blend mode for this medium while keeping pigment color persistent
   applyMediumSettings(tool);
   if (!isCurrentSpaceReadOnly()) state.mode = "draw";
@@ -6971,6 +7005,7 @@ function selectColor(argb) {
     return false;
   }
   state.selectedColor = argb;
+  clearUnlockCelebrationIfUsed({ colorArgb: argb });
   if (!isCurrentSpaceReadOnly()) state.mode = "draw";
   if (!isInPrivateStudio()) {
     if (state.user && state.cloudProfile) {

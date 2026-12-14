@@ -273,7 +273,6 @@ fun ArtistStudioSheet(
     onUpdatePerformanceSettings: (PerformanceSettings) -> Unit,
     onOpenSafety: () -> Unit,
     onOpenArchive: () -> Unit,
-    onOpenAdminDashboard: (() -> Unit)? = null,
     onOpenGuidelines: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     onRequestDeleteAccount: () -> Unit,
@@ -1337,11 +1336,7 @@ fun WallAtlasSheet(
     onDeleteCorner: ((String) -> Unit)? = null,
     onShareSpot: (() -> Unit)? = null,
     onExportPostcard: (() -> Unit)? = null,
-    onOpenArchive: (() -> Unit)? = null,
-    onOpenShortcuts: (() -> Unit)? = null,
-    onOpenSafety: (() -> Unit)? = null,
-    openReportCount: Int = 0,
-    onOpenAdminDashboard: (() -> Unit)? = null
+    onOpenArchive: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showPinComposer by remember { mutableStateOf(false) }
@@ -1729,7 +1724,7 @@ fun WallAtlasSheet(
                             }
                         }
 
-                        if (showReturnToLastSketch && latestMark != null && onJumpRecentMark != null) {
+                        if (showReturnToLastSketch) {
                             val latestSec = WallSectorMath.parseSector(latestMark.chunkId)
                             val latestSecText = if (latestSec != null) {
                                 "Sector (${latestSec.first}, ${latestSec.second})"
