@@ -40,7 +40,7 @@
     <string name="studio_mediums_subtitle">Keep sketching daily to unlock richer surfaces and pigments.</string>
     <string name="studio_artist_handle">Artist Signature</string>
     <string name="studio_save_handle">Save</string>
-    <string name="studio_version_footer">PubWall Android · v%1$s (%2$d)</string>
+    <string name="studio_version_footer">PubWall™ Android · v%1$s (%2$d)</string>
     <string name="studio_version_tap_hint">Tap to copy support info</string>
     <string name="studio_version_copied">Support info copied</string>
     <string name="quota_reached_banner">Hourly limit reached (30/30). Explore &amp; zoom freely while your strokes recharge.</string>
@@ -165,7 +165,7 @@
     <string name="selection_export_svg_desc">Export selected strokes as a clean vector SVG file</string>
 
     <!-- Community Guidelines, Safety & Account Deletion -->
-    <string name="guidelines_title">PubWall Community Guidelines</string>
+    <string name="guidelines_title">PubWall™ Community Guidelines</string>
     <string name="guidelines_intro">PubWall is a shared public canvas. Before drawing, please agree to keep the wall welcoming and safe for everyone:</string>
     <string name="guidelines_rule_respect">Keep artwork PG-13 and respectful — no hate speech, harassment, slurs, or explicit imagery.</string>
     <string name="guidelines_rule_pace">Share the space fairly — 30 strokes per hour keeps a friendly pace for every artist.</string>

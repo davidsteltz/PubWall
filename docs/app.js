@@ -9396,7 +9396,7 @@ function renderModal(options = {}) {
   } else if (state.activeModal === "guidelines") {
     inner = `
       <div class="sheet-handle"></div>
-      <h2 class="sheet-title" id="modal-sheet-title">PubWall Community Guidelines</h2>
+      <h2 class="sheet-title" id="modal-sheet-title">PubWall™ Community Guidelines</h2>
       <p class="sheet-subtitle">PubWall is a shared public canvas. Before drawing live, please agree to keep the wall welcoming and safe:</p>
       <ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.6;">
         <li>Keep artwork PG-13 and respectful — no hate speech, harassment, slurs, or explicit imagery.</li>
@@ -12749,7 +12749,7 @@ setInterval(() => {
 }, 1000);
 
 function formatWebVersionLabel() {
-  return `PubWall Web · v${APP_VERSION_NAME} (${APP_VERSION_CODE}) · ${WEB_BUNDLE_REV}`;
+  return `PubWall™ Web · v${APP_VERSION_NAME} (${APP_VERSION_CODE}) · ${WEB_BUNDLE_REV}`;
 }
 
 function buildWebSupportInfo() {

@@ -6,4 +6,4 @@ Explore and contribute to a shared world of community art, personal landmarks, a
 ![PubWall Feature Graphic](https://raw.githubusercontent.com/davidsteltz/PubWall/refs/heads/main/store-assets/photo_2026-12-13_11-13-16.jpg)
 ![PubWallPostCard](https://raw.githubusercontent.com/davidsteltz/PubWall/refs/heads/main/store-assets/photo_2026-12-12_17-12-41.jpg)
 ## Come stroke the wall!
-[PubWall.Art](https://pubwall.art/)
+[PubWall™ — pubwall.art](https://pubwall.art/)
