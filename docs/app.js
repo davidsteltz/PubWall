@@ -4,6 +4,13 @@ import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=27";
 import { StudioSoundEngine } from "./studio-audio.js?v=43";
 import { PresenceNibOverlay } from "./presence.js?v=2";
 import {
+  computeOpacityStep,
+  createWheelGestureController,
+  formatBrushSizeValue,
+  formatOpacityValue,
+  stepBrushSizeByNotches
+} from "./wheel-controls.js?v=1";
+import {
   ALL_PIGMENTS,
   ATELIER_PIGMENTS,
   ATELIER_TOOLS,
@@ -2071,6 +2078,155 @@ const elPigmentToggle = document.getElementById("btn-pigment-toggle");
 const elActiveToolIcon = document.getElementById("active-tool-icon");
 const elActiveToolLabel = document.getElementById("active-tool-label");
 const elPigmentDot = document.getElementById("pigment-dot");
+const elBrushCursorRing = document.getElementById("brush-cursor-ring");
+const elBrushWheelHud = document.getElementById("brush-wheel-hud");
+const elBrushWheelSwatch = document.getElementById("brush-wheel-swatch");
+const elBrushWheelValue = document.getElementById("brush-wheel-value");
+const elShortcutsKbdBtn = document.getElementById("btn-shortcuts-kbd");
+
+const BRUSH_WHEEL_HUD_HIDE_MS = 750;
+const wheelGestureController = createWheelGestureController();
+const brushCursor = {
+  visible: false,
+  x: 0,
+  y: 0,
+  pointerType: "",
+  adjustTimer: null,
+  hudTimer: null
+};
+
+function isDrawBrushCursorEligible() {
+  if (state.activeModal) return false;
+  if (state.wallGazer || isCurrentSpaceReadOnly()) return false;
+  if (spaceReturnMode !== null) return false;
+  if (state.mode !== "draw") return false;
+  if (activeStencilHandle || activeGuideHandle) return false;
+  if (brushCursor.pointerType === "touch") return false;
+  return true;
+}
+
+function syncBrushCursorRing() {
+  if (!elBrushCursorRing) return;
+  if (!brushCursor.visible || !isDrawBrushCursorEligible()) {
+    elBrushCursorRing.classList.add("hidden");
+    return;
+  }
+  const diameterPx = Math.max(4, Math.min(320, state.strokeWidth * state.camera.zoom));
+  const half = diameterPx * 0.5;
+  const opacity = Math.max(0.15, Math.min(1, Number(state.strokeOpacity) || 1));
+  const tintAlpha = Number((0.05 + opacity * 0.25).toFixed(3));
+  elBrushCursorRing.classList.remove("hidden");
+  elBrushCursorRing.style.width = `${diameterPx.toFixed(1)}px`;
+  elBrushCursorRing.style.height = `${diameterPx.toFixed(1)}px`;
+  elBrushCursorRing.style.transform = `translate3d(${(brushCursor.x - half).toFixed(1)}px, ${(brushCursor.y - half).toFixed(1)}px, 0)`;
+  elBrushCursorRing.style.setProperty("--cursor-tint", argbToRgba(state.selectedColor, tintAlpha));
+  elBrushCursorRing.style.opacity = String(Number((0.42 + opacity * 0.58).toFixed(2)));
+}
+
+function updateBrushCursorHover(e) {
+  if (!e) return;
+  const pType = e.pointerType || "mouse";
+  if (pType === "touch") {
+    brushCursor.pointerType = "touch";
+    brushCursor.visible = false;
+    syncBrushCursorRing();
+    return;
+  }
+  brushCursor.pointerType = pType;
+  brushCursor.x = e.clientX;
+  brushCursor.y = e.clientY;
+  brushCursor.visible = true;
+  syncBrushCursorRing();
+}
+
+function hideBrushCursor() {
+  brushCursor.visible = false;
+  syncBrushCursorRing();
+}
+
+function pulseBrushCursorAdjustState() {
+  if (!elBrushCursorRing) return;
+  elBrushCursorRing.classList.add("is-adjusting");
+  if (brushCursor.adjustTimer !== null) clearTimeout(brushCursor.adjustTimer);
+  brushCursor.adjustTimer = setTimeout(() => {
+    brushCursor.adjustTimer = null;
+    elBrushCursorRing.classList.remove("is-adjusting");
+  }, BRUSH_WHEEL_HUD_HIDE_MS);
+}
+
+function showBrushWheelHud(label, clientX, clientY, showSwatch = true) {
+  if (!elBrushWheelHud || !elBrushWheelValue) return;
+  elBrushWheelValue.textContent = label;
+  if (elBrushWheelSwatch) {
+    elBrushWheelSwatch.style.display = showSwatch ? "inline-block" : "none";
+    if (showSwatch) {
+      elBrushWheelSwatch.style.background = argbToRgba(state.selectedColor, state.strokeOpacity);
+    }
+  }
+  const ringRadius = Math.max(8, Math.min(160, (state.strokeWidth * state.camera.zoom) * 0.5));
+  const offsetX = Math.max(16, Math.min(48, ringRadius + 10));
+  const offsetY = Math.max(26, Math.min(54, ringRadius + 12));
+  const rawX = clientX + offsetX;
+  const rawY = clientY - offsetY;
+  const maxX = Math.max(12, window.innerWidth - 96);
+  const clampedX = Math.max(12, Math.min(maxX, rawX));
+  const clampedY = Math.max(12, Math.min(window.innerHeight - 36, rawY < 16 ? clientY + offsetY : rawY));
+  elBrushWheelHud.style.transform = `translate3d(${Math.round(clampedX)}px, ${Math.round(clampedY)}px, 0)`;
+  elBrushWheelHud.classList.add("visible");
+  if (brushCursor.hudTimer !== null) clearTimeout(brushCursor.hudTimer);
+  brushCursor.hudTimer = setTimeout(() => {
+    brushCursor.hudTimer = null;
+    elBrushWheelHud.classList.remove("visible");
+  }, BRUSH_WHEEL_HUD_HIDE_MS);
+}
+
+function applyBrushWidth(nextWidth) {
+  const minW = Number(state.selectedTool?.minWidth) || 1;
+  const maxW = Number(state.selectedTool?.maxWidth) || 32;
+  const clamped = Math.max(minW, Math.min(maxW, Number(nextWidth) || minW));
+  state.strokeWidth = clamped;
+  if (elTipSlider) {
+    elTipSlider.min = String(minW);
+    elTipSlider.max = String(maxW);
+    elTipSlider.step = "0.1";
+    elTipSlider.value = String(clamped);
+  }
+  if (elTipLabel) {
+    elTipLabel.textContent = `TIP ${formatBrushSizeValue(clamped).replace(" ", "")}`;
+  }
+  saveCurrentMediumSettings();
+  updateNibPreview();
+  syncBrushCursorRing();
+}
+
+function applyBrushOpacity(nextOpacity) {
+  const clamped = Math.max(0.15, Math.min(1, Number(nextOpacity) || 1));
+  state.strokeOpacity = clamped;
+  if (elOpacitySlider) {
+    elOpacitySlider.value = String(clamped);
+  }
+  if (elOpacityLabel) {
+    elOpacityLabel.textContent = `OPACITY ${formatOpacityValue(clamped)}`;
+  }
+  if (elPigmentDot) {
+    elPigmentDot.style.background = argbToRgba(state.selectedColor, state.strokeOpacity);
+  }
+  if (elActiveToolIcon) {
+    elActiveToolIcon.innerHTML = toolSwatchSvg(state.selectedTool.id, state.selectedColor, state.strokeOpacity);
+  }
+  if (elToolRow) {
+    elToolRow.querySelectorAll(".tool-chip").forEach((btn) => {
+      const card = btn.querySelector(".tool-swatch-card");
+      const oldSvg = card?.querySelector("svg:not(.tool-chip-icon)");
+      if (card && oldSvg) {
+        oldSvg.outerHTML = toolSwatchSvg(btn.dataset.tool, state.selectedColor, state.strokeOpacity);
+      }
+    });
+  }
+  saveCurrentMediumSettings();
+  updateNibPreview();
+  syncBrushCursorRing();
+}
 
 const MAX_SWATCH_PAD_STROKES = 60;
 let swatchPadStrokes = [];
@@ -3499,6 +3655,7 @@ function queueSmoothWheelZoom(factor, focalOffsetX = 0, focalOffsetY = 0) {
       state.camera.zoom = clampedZ;
       renderCanvas();
       renderHUD();
+      syncBrushCursorRing();
     }
 
     if (Math.abs(t.targetZoom - state.camera.zoom) / Math.max(0.05, state.camera.zoom) >= 0.002) {
@@ -3580,6 +3737,7 @@ function zoomAround(factor, focalOffsetX = 0, focalOffsetY = 0) {
   state.camera.zoom = newZ;
   scheduleViewportSave();
   scheduleRender({ hud: true, minimap: true });
+  syncBrushCursorRing();
 }
 
 function zoomToWorldRect(minX, minY, maxX, maxY) {
@@ -4754,7 +4912,16 @@ if (window.PointerEvent) {
     }
   });
 
+  canvas.addEventListener("pointerenter", (e) => {
+    updateBrushCursorHover(e);
+  });
+
+  canvas.addEventListener("pointerleave", () => {
+    hideBrushCursor();
+  });
+
   canvas.addEventListener("pointermove", (e) => {
+    updateBrushCursorHover(e);
     if (!activePointers.has(e.pointerId)) return;
     e.preventDefault();
     const prevInfo = activePointers.get(e.pointerId);
@@ -5314,11 +5481,53 @@ function inspectCanvasAt(screenX, screenY) {
 canvas.addEventListener(
   "wheel",
   (e) => {
+    // Safeguard: apply wheel controls only when pointer is directly over the canvas and no modal is open
+    if (e.target !== canvas || state.activeModal) return;
     e.preventDefault();
-    const clamped = Math.max(-180, Math.min(180, e.deltaY));
-    const sensitivity = e.ctrlKey ? 0.0085 : 0.0018;
-    const factor = Math.exp(-clamped * sensitivity);
-    queueSmoothWheelZoom(factor, e.clientX - viewW * 0.5, e.clientY - viewH * 0.5);
+
+    // Safeguard: never mutate brush settings or camera mid-stroke or while dragging a guide/stencil
+    if (drawingActive || pendingTouchStroke || activeStencilHandle || activeGuideHandle) return;
+
+    updateBrushCursorHover(e);
+
+    const isSpaceTempPan = spaceReturnMode !== null;
+    const isReadOnly = isCurrentSpaceReadOnly();
+    const effectiveMode = state.wallGazer
+      ? "gazer"
+      : isReadOnly && state.mode === "draw"
+        ? "pan"
+        : state.mode;
+
+    const action = wheelGestureController.resolve(e, {
+      effectiveMode,
+      isSpaceTempPan,
+      viewportHeight: viewH || window.innerHeight
+    });
+
+    if (action.action === "brushSize") {
+      const nextW = stepBrushSizeByNotches(
+        state.strokeWidth,
+        action.steps,
+        state.selectedTool.minWidth,
+        state.selectedTool.maxWidth
+      );
+      applyBrushWidth(nextW);
+      pulseBrushCursorAdjustState();
+      showBrushWheelHud(formatBrushSizeValue(state.strokeWidth), e.clientX, e.clientY, true);
+    } else if (action.action === "brushOpacity") {
+      const nextOp = computeOpacityStep(state.strokeOpacity, action.steps);
+      applyBrushOpacity(nextOp);
+      pulseBrushCursorAdjustState();
+      showBrushWheelHud(formatOpacityValue(state.strokeOpacity), e.clientX, e.clientY, true);
+    } else if (action.action === "zoom") {
+      const rect = canvas.getBoundingClientRect();
+      const focalX = (e.clientX - rect.left) - rect.width * 0.5;
+      const focalY = (e.clientY - rect.top) - rect.height * 0.5;
+      queueSmoothWheelZoom(action.factor, focalX, focalY);
+    } else if (action.action === "pan") {
+      cancelPanInertia();
+      panBy(action.panDx, action.panDy);
+    }
   },
   { passive: false }
 );
@@ -6568,15 +6777,16 @@ function renderHUD() {
   // Tip & Opacity slider bounds
   elTipSlider.min = String(state.selectedTool.minWidth);
   elTipSlider.max = String(state.selectedTool.maxWidth);
-  elTipSlider.step = "0.2";
+  elTipSlider.step = "0.1";
   elTipSlider.value = String(state.strokeWidth);
-  elTipLabel.textContent = `TIP ${Math.round(state.strokeWidth)}pt`;
+  elTipLabel.textContent = `TIP ${formatBrushSizeValue(state.strokeWidth).replace(" ", "")}`;
 
   if (elOpacitySlider && elOpacityLabel) {
     elOpacitySlider.value = String(state.strokeOpacity);
-    elOpacityLabel.textContent = `OPACITY ${Math.round(state.strokeOpacity * 100)}%`;
+    elOpacityLabel.textContent = `OPACITY ${formatOpacityValue(state.strokeOpacity)}`;
   }
   updateNibPreview();
+  syncBrushCursorRing();
 
   // Active pigment readout in Studio Pigments header
   if (elActivePigmentName) {
@@ -8350,6 +8560,7 @@ function openModal(name) {
   }
   state.activeModal = name;
   modalPendingLiveRefresh = false;
+  syncBrushCursorRing();
   if (elSpaceSwitcherBtn) {
     elSpaceSwitcherBtn.setAttribute("aria-expanded", name === "private_studios" ? "true" : "false");
   }
@@ -8387,6 +8598,7 @@ function closeModal() {
   }
   const wasAdmin = state.activeModal === "admin";
   state.activeModal = null;
+  syncBrushCursorRing();
   state.showAtlasWarp = false;
   state.atlasWarpX = "";
   state.atlasWarpY = "";
@@ -9167,6 +9379,36 @@ function renderModal(options = {}) {
           <div class="shortcut-row">
             <span>Show / hide this shortcuts guide</span>
             <span class="shortcut-keys"><kbd class="kbd-cap">?</kbd></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="shortcuts-group">
+        <div class="atlas-eyebrow">Mouse Wheel &amp; Trackpad</div>
+        <div class="shortcuts-card">
+          <div class="shortcut-row">
+            <span>Adjust brush size <span class="shortcut-or">(Draw mode)</span></span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">Scroll</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Adjust brush opacity 5% <span class="shortcut-or">(Draw mode)</span></span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">Shift</kbd><span class="shortcut-or">+</span><kbd class="kbd-cap">Scroll</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Zoom at cursor <span class="shortcut-or">(Pan · Select · Gazer)</span></span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">Scroll</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Pan canvas <span class="shortcut-or">(Pan · Select · Gazer)</span></span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">Shift</kbd><span class="shortcut-or">+</span><kbd class="kbd-cap">Scroll</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Temp zoom / pan while drawing</span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">Space</kbd><span class="shortcut-or">+</span><kbd class="kbd-cap">Scroll</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Trackpad zoom &amp; two-finger pan</span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">Pinch</kbd><span class="shortcut-or">/</span><kbd class="kbd-cap">2-Finger</kbd></span>
           </div>
         </div>
       </div>
@@ -12362,29 +12604,21 @@ elPigmentToggle.onclick = () => {
   state.showPigments = !state.showPigments;
   renderHUD();
 };
+if (elShortcutsKbdBtn) {
+  elShortcutsKbdBtn.onclick = () => {
+    if (state.activeModal === "shortcuts") {
+      closeModal();
+    } else if (!state.activeModal) {
+      openModal("shortcuts");
+    }
+  };
+}
 elTipSlider.oninput = (e) => {
-  state.strokeWidth = Number(e.target.value);
-  elTipLabel.textContent = `TIP ${Math.round(state.strokeWidth)}pt`;
-  saveCurrentMediumSettings();
-  updateNibPreview();
+  applyBrushWidth(Number(e.target.value));
 };
 if (elOpacitySlider && elOpacityLabel) {
   elOpacitySlider.oninput = (e) => {
-    state.strokeOpacity = Math.max(0.15, Math.min(1, Number(e.target.value)));
-    elOpacityLabel.textContent = `OPACITY ${Math.round(state.strokeOpacity * 100)}%`;
-    elPigmentDot.style.background = argbToRgba(state.selectedColor, state.strokeOpacity);
-    if (elActiveToolIcon) {
-      elActiveToolIcon.innerHTML = toolSwatchSvg(state.selectedTool.id, state.selectedColor, state.strokeOpacity);
-    }
-    elToolRow.querySelectorAll(".tool-chip").forEach((btn) => {
-      const card = btn.querySelector(".tool-swatch-card");
-      const oldSvg = card?.querySelector("svg:not(.tool-chip-icon)");
-      if (card && oldSvg) {
-        oldSvg.outerHTML = toolSwatchSvg(btn.dataset.tool, state.selectedColor, state.strokeOpacity);
-      }
-    });
-    saveCurrentMediumSettings();
-    updateNibPreview();
+    applyBrushOpacity(Number(e.target.value));
   };
 }
 function setInteractionMode(nextMode, announce = true) {
@@ -12775,13 +13009,15 @@ window.addEventListener("keydown", (e) => {
 
   if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-  // Hold Spacebar -> temporary Pan tool, snap back on release
+  // Hold Spacebar -> temporary Pan tool, snap back on release (never interrupt an active drawing stroke)
   if (e.code === "Space") {
     e.preventDefault();
-    if (!e.repeat && !state.wallGazer && spaceReturnMode === null && state.mode !== "pan") {
+    if (!e.repeat && !state.wallGazer && !drawingActive && !pendingTouchStroke && spaceReturnMode === null && state.mode !== "pan") {
       spaceReturnMode = state.mode;
       state.mode = "pan";
+      wheelGestureController.reset();
       renderHUD();
+      syncBrushCursorRing();
     }
     return;
   }
@@ -12825,20 +13061,25 @@ window.addEventListener("keyup", (e) => {
   if (e.code === "Space" && spaceReturnMode !== null) {
     const prev = spaceReturnMode;
     spaceReturnMode = null;
+    wheelGestureController.reset();
     if (!state.wallGazer) {
       state.mode = prev;
       renderHUD();
+      syncBrushCursorRing();
     }
   }
 });
 
 window.addEventListener("blur", () => {
+  hideBrushCursor();
+  wheelGestureController.reset();
   if (spaceReturnMode !== null) {
     const prev = spaceReturnMode;
     spaceReturnMode = null;
     if (!state.wallGazer) {
       state.mode = prev;
       renderHUD();
+      syncBrushCursorRing();
     }
   }
 });

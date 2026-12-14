@@ -95,6 +95,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -1153,7 +1154,7 @@ fun GuestWallScreen(
                     } else false
                     Key.Spacebar -> {
                         if (event.type == KeyEventType.KeyDown) {
-                            if (!isGazer && spaceReturnMode == null && interactionMode != InteractionMode.PAN) {
+                            if (!isGazer && draftPoints.isEmpty() && spaceReturnMode == null && interactionMode != InteractionMode.PAN) {
                                 spaceReturnMode = interactionMode
                                 interactionMode = InteractionMode.PAN
                             }
@@ -1424,7 +1425,17 @@ fun GuestWallScreen(
             onZoomToWorldRect = { minX, minY, maxX, maxY, vw, vh ->
                 zoomToRect(minX, minY, maxX, maxY, vw, vh)
             },
-            onStylusDetected = { stylusDetected = true }
+            onStylusDetected = { stylusDetected = true },
+            onAdjustBrushSize = {
+                val clamped = it.coerceIn(selectedTool.minWidth, selectedTool.maxWidth)
+                strokeWidth = clamped
+                persistCurrentMediumSettings(width = clamped)
+            },
+            onAdjustBrushOpacity = {
+                val clamped = it.coerceIn(0.15f, 1.0f)
+                strokeOpacity = clamped
+                persistCurrentMediumSettings(opacity = clamped)
+            }
         )
 
         // Zero-cost stroke-driven floating nibs & off-screen directional hints
@@ -2087,6 +2098,36 @@ fun GuestWallScreen(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
+                    }
+                }
+            }
+            if (isWideScreen) {
+                Surface(
+                    onClick = {
+                        showPigmentDrawer = false
+                        showShortcutsSheet = true
+                    },
+                    color = FrostedSurfaceStyle.lightContainer(rightFrosted),
+                    shape = RoundedCornerShape(10.dp),
+                    border = FrostedSurfaceStyle.lightBorder(rightFrosted),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .semantics { contentDescription = "Keyboard and mouse shortcuts" }
+                        .testTag("guest_shortcuts_kbd_button")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Text(
+                            text = "?",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = EspressoInk
+                        )
                     }
                 }
             }
@@ -3272,7 +3313,9 @@ private fun GuestCameraBoundWallCanvas(
     onCancelCameraMotion: () -> Unit,
     onZoomGesture: (Float, Float, Float) -> Unit,
     onZoomToWorldRect: (Float, Float, Float, Float, Float, Float) -> Unit,
-    onStylusDetected: (() -> Unit)? = null
+    onStylusDetected: (() -> Unit)? = null,
+    onAdjustBrushSize: ((Float) -> Unit)? = null,
+    onAdjustBrushOpacity: ((Float) -> Unit)? = null
 ) {
     val camera by cameraState.collectAsStateWithLifecycle()
     InfiniteWallCanvas(
@@ -3312,7 +3355,9 @@ private fun GuestCameraBoundWallCanvas(
         onCancelCameraMotion = onCancelCameraMotion,
         onZoomGesture = onZoomGesture,
         onZoomToWorldRect = onZoomToWorldRect,
-        onStylusDetected = onStylusDetected
+        onStylusDetected = onStylusDetected,
+        onAdjustBrushSize = onAdjustBrushSize,
+        onAdjustBrushOpacity = onAdjustBrushOpacity
     )
 }
 

@@ -10,6 +10,9 @@ import com.example.data.StrokeSimplifier
 import com.example.data.UserProfile
 import com.example.data.WallSectorMath
 import com.example.ui.canvas.MinimapBounds
+import com.example.ui.canvas.computeOpacityWheelStep
+import com.example.ui.canvas.computeProportionalBrushSizeStep
+import com.example.ui.canvas.formatBrushSizeBadge
 import com.example.ui.components.FrostedBackdropCache
 import com.example.viewmodel.CameraState
 import androidx.compose.ui.unit.IntSize
@@ -115,5 +118,28 @@ class ExampleUnitTest {
         val seamB = seamPixel and 0xFF
         assertTrue("Expected blurred red > 60, got $seamR", seamR > 60)
         assertTrue("Expected blurred blue > 60, got $seamB", seamB > 60)
+    }
+
+    @Test
+    fun wheelControls_proportionalBrushSizeStepsAndClamping() {
+        assertEquals(2.2f, computeProportionalBrushSizeStep(2.0f, +1, 1.0f, 6.0f), 0.01f)
+        assertEquals(2.0f, computeProportionalBrushSizeStep(2.2f, -1, 1.0f, 6.0f), 0.01f)
+        assertEquals(1.0f, computeProportionalBrushSizeStep(1.0f, -1, 1.0f, 6.0f), 0.01f)
+        assertEquals(6.0f, computeProportionalBrushSizeStep(6.0f, +1, 1.0f, 6.0f), 0.01f)
+        assertEquals(4.5f, computeProportionalBrushSizeStep(4.0f, +1, 1.0f, 20.0f), 0.01f)
+        assertEquals(4.0f, computeProportionalBrushSizeStep(4.5f, -1, 1.0f, 20.0f), 0.01f)
+        assertEquals(11.0f, computeProportionalBrushSizeStep(10.0f, +1, 1.0f, 40.0f), 0.01f)
+        assertEquals(22.0f, computeProportionalBrushSizeStep(20.0f, +1, 1.0f, 58.0f), 0.01f)
+        assertEquals(39.0f, computeProportionalBrushSizeStep(36.0f, +1, 16.0f, 58.0f), 0.01f)
+        assertEquals("12 pt", formatBrushSizeBadge(12.0f))
+        assertEquals("3.4 pt", formatBrushSizeBadge(3.4f))
+    }
+
+    @Test
+    fun wheelControls_opacityStepsIn5PercentIncrementsAndClamps() {
+        assertEquals(0.55f, computeOpacityWheelStep(0.50f, +1), 0.001f)
+        assertEquals(0.45f, computeOpacityWheelStep(0.50f, -1), 0.001f)
+        assertEquals(1.00f, computeOpacityWheelStep(1.00f, +1), 0.001f)
+        assertEquals(0.15f, computeOpacityWheelStep(0.15f, -1), 0.001f)
     }
 }

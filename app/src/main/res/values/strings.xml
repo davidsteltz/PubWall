@@ -411,6 +411,19 @@
     <string name="shortcuts_key_hold_space">Hold Space</string>
     <string name="shortcuts_key_undo">Ctrl / ⌘ + Z</string>
     <string name="shortcuts_key_redo">Ctrl / ⌘ + Y</string>
+    <string name="shortcuts_group_wheel">MOUSE WHEEL &amp; TRACKPAD</string>
+    <string name="shortcuts_wheel_brush_size">Adjust brush size (Draw mode)</string>
+    <string name="shortcuts_wheel_brush_opacity">Adjust brush opacity 5% (Draw mode)</string>
+    <string name="shortcuts_wheel_zoom">Zoom at cursor (Pan · Select · Gazer)</string>
+    <string name="shortcuts_wheel_pan">Pan canvas (Pan · Select · Gazer)</string>
+    <string name="shortcuts_wheel_space">Temp zoom / pan while drawing</string>
+    <string name="shortcuts_wheel_trackpad">Trackpad zoom &amp; two-finger pan</string>
+    <string name="shortcuts_key_scroll">Scroll</string>
+    <string name="shortcuts_key_shift_scroll">Shift + Scroll</string>
+    <string name="shortcuts_key_space_scroll">Space + Scroll</string>
+    <string name="shortcuts_key_pinch">Pinch</string>
+    <string name="shortcuts_key_two_finger">2-Finger</string>
+    <string name="action_open_shortcuts_guide">Keyboard and mouse shortcuts</string>
 
     <!-- Live Nib Preview & Stylus Pressure -->
     <string name="nib_preview_stylus_ready">Stylus ready</string>

@@ -1,18 +1,35 @@
 package com.example.ui.canvas
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -37,10 +54,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -48,9 +69,14 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.DraftingGuide
 import com.example.data.DraftingGuideType
 import com.example.data.DrawingTool
@@ -71,6 +97,9 @@ import com.example.ui.canvas.TactileStrokeRenderer.drawDraftStroke
 import com.example.ui.canvas.TactileStrokeRenderer.drawInfiniteWallSurface
 import com.example.ui.canvas.TactileStrokeRenderer.drawWallStroke
 import com.example.ui.components.FrostedBackdropCache
+import com.example.ui.components.FrostedSurfaceStyle
+import com.example.ui.theme.EspressoInk
+import com.example.ui.theme.LimestonePaperLight
 import com.example.ui.theme.OchreGold
 import com.example.ui.theme.TerracottaPrimary
 import com.example.viewmodel.CameraState
@@ -79,9 +108,102 @@ import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Pure proportional brush-size stepping helper shared with desktop mouse wheel / trackpad controls.
+ */
+internal fun computeProportionalBrushSizeStep(
+    currentWidth: Float,
+    direction: Int,
+    minWidth: Float,
+    maxWidth: Float
+): Float {
+    val minW = minWidth.coerceAtLeast(0.5f)
+    val maxW = max(minW, maxWidth)
+    val cur = currentWidth.coerceIn(minW, maxW)
+    val dir = when {
+        direction > 0 -> 1
+        direction < 0 -> -1
+        else -> 0
+    }
+    if (dir == 0) return cur
+    val step = if (dir > 0) {
+        when {
+            cur < 4f -> 0.2f
+            cur < 10f -> 0.5f
+            cur < 20f -> 1f
+            cur < 36f -> 2f
+            else -> 3f
+        }
+    } else {
+        when {
+            cur <= 4f -> 0.2f
+            cur <= 10f -> 0.5f
+            cur <= 20f -> 1f
+            cur <= 36f -> 2f
+            else -> 3f
+        }
+    }
+    val raw = cur + dir * step
+    val snapped = if (step < 1f) {
+        ((raw / step).roundToInt() * step)
+    } else {
+        raw.roundToInt().toFloat()
+    }
+    return ((snapped * 100f).roundToInt() / 100f).coerceIn(minW, maxW)
+}
+
+/**
+ * Adjust brush opacity in clean 5% increments clamped to [15%, 100%].
+ */
+internal fun computeOpacityWheelStep(
+    currentOpacity: Float,
+    direction: Int,
+    minOpacity: Float = 0.15f,
+    maxOpacity: Float = 1.0f
+): Float {
+    val cur = currentOpacity.coerceIn(minOpacity, maxOpacity)
+    val dir = when {
+        direction > 0 -> 1
+        direction < 0 -> -1
+        else -> 0
+    }
+    if (dir == 0) return cur
+    val currentPct = (cur * 100f).roundToInt()
+    val targetPct = if (dir > 0) {
+        val base = floor(currentPct / 5.0).toInt() * 5
+        val next = base + 5
+        if (next <= currentPct) currentPct + 5 else next
+    } else {
+        val base = ceil(currentPct / 5.0).toInt() * 5
+        val next = base - 5
+        if (next >= currentPct) currentPct - 5 else next
+    }
+    val minPct = (minOpacity * 100f).roundToInt()
+    val maxPct = (maxOpacity * 100f).roundToInt()
+    return targetPct.coerceIn(minPct, maxPct) / 100f
+}
+
+internal fun formatBrushSizeBadge(width: Float): String {
+    return if (width >= 10f || abs(width - width.roundToInt()) < 0.05f) {
+        "${width.roundToInt()} pt"
+    } else {
+        String.format(java.util.Locale.US, "%.1f pt", width)
+    }
+}
+
+private data class WheelHudFeedback(
+    val label: String,
+    val positionPx: Offset,
+    val token: Long
+)
 
 private class StaticWallSnapshotCache {
     var bitmap: ImageBitmap? = null
@@ -504,7 +626,9 @@ fun InfiniteWallCanvas(
     onStrokeSoundEnd: (() -> Unit)? = null,
     onPanFling: ((vxScreenPxPerSec: Float, vyScreenPxPerSec: Float) -> Unit)? = null,
     onCancelCameraMotion: (() -> Unit)? = null,
-    onStylusDetected: (() -> Unit)? = null
+    onStylusDetected: (() -> Unit)? = null,
+    onAdjustBrushSize: ((Float) -> Unit)? = null,
+    onAdjustBrushOpacity: ((Float) -> Unit)? = null
 ) {
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var zoomBoxStart by remember { mutableStateOf<Offset?>(null) }
@@ -514,6 +638,9 @@ fun InfiniteWallCanvas(
     var sprayHoldWorldPos by remember { mutableStateOf<StrokePoint?>(null) }
     var activeGuideSnapSession by remember { mutableStateOf<DraftingGuideSnapSession?>(null) }
     var isCanvasGestureActive by remember { mutableStateOf(false) }
+    var desktopHoverPos by remember { mutableStateOf<Offset?>(null) }
+    var wheelHudFeedback by remember { mutableStateOf<WheelHudFeedback?>(null) }
+    var wheelHudToken by remember { mutableLongStateOf(0L) }
     val fallbackSpatialIndexRef = remember { arrayOfNulls<SpatialStrokeIndex>(1) }
     val resolvedSpatialIndex = spatialIndex ?: remember(strokes) {
         SpatialStrokeIndex.updateFrom(fallbackSpatialIndexRef[0], strokes).also {
@@ -626,6 +753,20 @@ fun InfiniteWallCanvas(
     val latestOnPanFling by rememberUpdatedState(onPanFling)
     val latestOnCancelCameraMotion by rememberUpdatedState(onCancelCameraMotion)
     val latestOnStylusDetected by rememberUpdatedState(onStylusDetected)
+    val latestStrokeWidth by rememberUpdatedState(strokeWidth)
+    val latestStrokeOpacity by rememberUpdatedState(strokeOpacity)
+    val latestDraftPoints by rememberUpdatedState(draftPoints)
+    val latestOnAdjustBrushSize by rememberUpdatedState(onAdjustBrushSize)
+    val latestOnAdjustBrushOpacity by rememberUpdatedState(onAdjustBrushOpacity)
+
+    LaunchedEffect(wheelHudToken) {
+        val activeToken = wheelHudToken
+        if (activeToken == 0L) return@LaunchedEffect
+        delay(750L)
+        if (wheelHudToken == activeToken) {
+            wheelHudFeedback = null
+        }
+    }
 
     // Hold-and-spray dwell accumulation: holding a spray can steadily builds up aerosol paint density
     LaunchedEffect(sprayHoldWorldPos != null && selectedTool.isSprayTool) {
@@ -660,8 +801,9 @@ fun InfiniteWallCanvas(
         )
     }
 
+    Box(modifier = modifier.fillMaxSize()) {
     Canvas(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .graphicsLayer(
                 compositingStrategy = if (needsOffscreenBlend) {
@@ -675,22 +817,106 @@ fun InfiniteWallCanvas(
                 canvasSize = newSize
                 onViewportSizeChanged(newSize)
             }
-            // Mouse scroll-wheel zoom for desktop / trackpad / ChromeOS
+            // Context-aware mouse wheel, trackpad, and desktop hover cursor for tablet / ChromeOS / desktop
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
-                        if (event.type == PointerEventType.Scroll) {
-                            val change = event.changes.firstOrNull() ?: continue
-                            val scrollY = change.scrollDelta.y
-                            if (scrollY != 0f) {
-                                latestOnCancelCameraMotion?.invoke()
-                                val factor = if (scrollY < 0f) 1.15f else 0.87f
-                                val focalX = change.position.x - latestSize.width * 0.5f
-                                val focalY = change.position.y - latestSize.height * 0.5f
-                                latestOnZoomGesture(factor, focalX, focalY)
+                        val change = event.changes.firstOrNull() ?: continue
+                        when (event.type) {
+                            PointerEventType.Enter, PointerEventType.Move -> {
+                                desktopHoverPos = if (change.type == PointerType.Touch) null else change.position
+                            }
+                            PointerEventType.Exit -> {
+                                desktopHoverPos = null
+                            }
+                            PointerEventType.Scroll -> {
+                                if (change.type != PointerType.Touch) {
+                                    desktopHoverPos = change.position
+                                }
+                                // Safeguard: ignore wheel adjustments mid-stroke
+                                if (latestDraftPoints.isNotEmpty()) {
+                                    change.consume()
+                                    continue
+                                }
+                                val scrollX = change.scrollDelta.x
+                                val scrollY = change.scrollDelta.y
+                                if (scrollX == 0f && scrollY == 0f) continue
+                                val isShift = event.keyboardModifiers.isShiftPressed
+                                val isCtrl = event.keyboardModifiers.isCtrlPressed
+                                val canAdjustBrush = latestMode == InteractionMode.DRAW && !latestAllowInspectInPan
+
+                                when {
+                                    // Trackpad pinch-to-zoom (Ctrl+Scroll): always cursor-centered zoom
+                                    isCtrl -> {
+                                        latestOnCancelCameraMotion?.invoke()
+                                        val factor = exp((-scrollY.coerceIn(-4f, 4f) * 0.22f).toDouble()).toFloat()
+                                        val focalX = change.position.x - latestSize.width * 0.5f
+                                        val focalY = change.position.y - latestSize.height * 0.5f
+                                        latestOnZoomGesture(factor, focalX, focalY)
+                                    }
+                                    // Draw mode: Scroll = brush size, Shift+Scroll = 5% opacity (2D horizontal trackpad = pan)
+                                    canAdjustBrush -> {
+                                        if (isShift) {
+                                            val primary = if (abs(scrollY) >= abs(scrollX)) scrollY else scrollX
+                                            val dir = if (primary < 0f) 1 else if (primary > 0f) -1 else 0
+                                            if (dir != 0 && latestOnAdjustBrushOpacity != null) {
+                                                val nextOp = computeOpacityWheelStep(latestStrokeOpacity, dir)
+                                                latestOnAdjustBrushOpacity?.invoke(nextOp)
+                                                val tok = wheelHudToken + 1L
+                                                wheelHudToken = tok
+                                                wheelHudFeedback = WheelHudFeedback(
+                                                    label = "${(nextOp * 100f).roundToInt()}%",
+                                                    positionPx = change.position,
+                                                    token = tok
+                                                )
+                                            }
+                                        } else if (abs(scrollX) > abs(scrollY) * 0.75f && abs(scrollX) > 0.15f) {
+                                            latestOnCancelCameraMotion?.invoke()
+                                            latestOnPanDelta(
+                                                (-scrollX * 56f).coerceIn(-220f, 220f),
+                                                (-scrollY * 56f).coerceIn(-220f, 220f)
+                                            )
+                                        } else {
+                                            val dir = if (scrollY < 0f) 1 else if (scrollY > 0f) -1 else 0
+                                            if (dir != 0 && latestOnAdjustBrushSize != null) {
+                                                val tool = latestTool
+                                                val nextW = computeProportionalBrushSizeStep(
+                                                    currentWidth = latestStrokeWidth,
+                                                    direction = dir,
+                                                    minWidth = tool.minWidth,
+                                                    maxWidth = tool.maxWidth
+                                                )
+                                                latestOnAdjustBrushSize?.invoke(nextW)
+                                                val tok = wheelHudToken + 1L
+                                                wheelHudToken = tok
+                                                wheelHudFeedback = WheelHudFeedback(
+                                                    label = formatBrushSizeBadge(nextW),
+                                                    positionPx = change.position,
+                                                    token = tok
+                                                )
+                                            }
+                                        }
+                                    }
+                                    // Pan / Select / Zoom / Gazer / Space-Pan: Shift+Scroll = Pan, Scroll = Cursor-Centered Zoom
+                                    else -> {
+                                        latestOnCancelCameraMotion?.invoke()
+                                        if (isShift || (abs(scrollX) > 0.15f && abs(scrollX) >= abs(scrollY) * 0.75f)) {
+                                            latestOnPanDelta(
+                                                (-scrollX * 56f).coerceIn(-220f, 220f),
+                                                (-scrollY * 56f).coerceIn(-220f, 220f)
+                                            )
+                                        } else if (scrollY != 0f) {
+                                            val factor = exp((-scrollY.coerceIn(-4f, 4f) * 0.14f).toDouble()).toFloat()
+                                            val focalX = change.position.x - latestSize.width * 0.5f
+                                            val focalY = change.position.y - latestSize.height * 0.5f
+                                            latestOnZoomGesture(factor, focalX, focalY)
+                                        }
+                                    }
+                                }
                                 change.consume()
                             }
+                            else -> Unit
                         }
                     }
                 }
@@ -1633,5 +1859,79 @@ fun InfiniteWallCanvas(
                 )
             }
         }
+
+        // 7. Desktop live brush cursor outline (mouse/pen hover in Draw mode only; never part of artwork)
+        val hover = desktopHoverPos
+        if (hover != null && interactionMode == InteractionMode.DRAW && !allowInspectInPan) {
+            val radiusPx = ((strokeWidth * camera.zoom) * 0.5f).coerceIn(2f, 160f)
+            val op = strokeOpacity.coerceIn(0.15f, 1f)
+            val pigment = Color(selectedColorArgb)
+            drawCircle(
+                color = pigment.copy(alpha = 0.05f + op * 0.25f),
+                radius = radiusPx,
+                center = hover
+            )
+            drawCircle(
+                color = LimestonePaperLight.copy(alpha = 0.82f),
+                radius = radiusPx + 1f,
+                center = hover,
+                style = Stroke(width = 1.4f)
+            )
+            val ringAccent = if (wheelHudFeedback != null) TerracottaPrimary else EspressoInk
+            drawCircle(
+                color = ringAccent.copy(alpha = 0.45f + op * 0.5f),
+                radius = radiusPx,
+                center = hover,
+                style = Stroke(width = 1.4f)
+            )
+        }
+    }
+
+    // Floating brush value pill near cursor (auto-fades after 750ms of inactivity)
+    val feedback = wheelHudFeedback
+    AnimatedVisibility(
+        visible = feedback != null,
+        enter = fadeIn(),
+        exit = fadeOut()
+    ) {
+        if (feedback != null) {
+            val ringRadiusPx = ((strokeWidth * camera.zoom) * 0.5f).coerceIn(8f, 120f)
+            val rawX = (feedback.positionPx.x + ringRadiusPx + 14f).roundToInt()
+            val rawY = (feedback.positionPx.y - ringRadiusPx - 36f).roundToInt()
+            val maxX = (canvasSize.width - 140).coerceAtLeast(16)
+            val clampedX = rawX.coerceIn(16, maxX)
+            val clampedY = if (rawY < 20) (feedback.positionPx.y + ringRadiusPx + 16f).roundToInt() else rawY
+            Surface(
+                color = FrostedSurfaceStyle.darkContainer(frostedOverlays),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, LimestonePaperLight.copy(alpha = 0.18f)),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .offset { IntOffset(clampedX, clampedY.coerceIn(16, (canvasSize.height - 48).coerceAtLeast(16))) }
+                    .testTag("brush_wheel_hud_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(Color(selectedColorArgb).copy(alpha = strokeOpacity.coerceIn(0.15f, 1f)))
+                            .border(1.dp, LimestonePaperLight.copy(alpha = 0.8f), CircleShape)
+                    )
+                    Text(
+                        text = feedback.label,
+                        color = LimestonePaperLight,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+        }
+    }
     }
 }

@@ -78,12 +78,27 @@ fun KeyboardShortcutsSheet(
         ShortcutItem(listOf("G"), R.string.shortcuts_wall_gazer)
     )
 
+    val scrollKeyLabel = stringResource(R.string.shortcuts_key_scroll)
+    val shiftScrollKeyLabel = stringResource(R.string.shortcuts_key_shift_scroll)
+    val spaceScrollKeyLabel = stringResource(R.string.shortcuts_key_space_scroll)
+    val pinchKeyLabel = stringResource(R.string.shortcuts_key_pinch)
+    val twoFingerKeyLabel = stringResource(R.string.shortcuts_key_two_finger)
+
     val canvasShortcuts = listOf(
         ShortcutItem(listOf("B"), R.string.shortcuts_pigment_drawer),
         ShortcutItem(listOf(undoKeyLabel), R.string.shortcuts_undo_stroke),
         ShortcutItem(listOf(redoKeyLabel), R.string.shortcuts_redo_stroke),
         ShortcutItem(listOf("Esc"), R.string.shortcuts_close_dismiss),
         ShortcutItem(listOf("?"), R.string.shortcuts_toggle_guide)
+    )
+
+    val wheelShortcuts = listOf(
+        ShortcutItem(listOf(scrollKeyLabel), R.string.shortcuts_wheel_brush_size),
+        ShortcutItem(listOf(shiftScrollKeyLabel), R.string.shortcuts_wheel_brush_opacity),
+        ShortcutItem(listOf(scrollKeyLabel), R.string.shortcuts_wheel_zoom),
+        ShortcutItem(listOf(shiftScrollKeyLabel), R.string.shortcuts_wheel_pan),
+        ShortcutItem(listOf(spaceScrollKeyLabel), R.string.shortcuts_wheel_space),
+        ShortcutItem(listOf(pinchKeyLabel, twoFingerKeyLabel), R.string.shortcuts_wheel_trackpad)
     )
 
     ModalBottomSheet(
@@ -159,6 +174,13 @@ fun KeyboardShortcutsSheet(
                 ShortcutGroupCard(
                     eyebrow = stringResource(R.string.shortcuts_group_canvas),
                     items = canvasShortcuts
+                )
+            }
+
+            item {
+                ShortcutGroupCard(
+                    eyebrow = stringResource(R.string.shortcuts_group_wheel),
+                    items = wheelShortcuts
                 )
             }
 

@@ -91,6 +91,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -567,7 +568,7 @@ fun WallScreen(
                     } else false
                     Key.Spacebar -> {
                         if (event.type == KeyEventType.KeyDown) {
-                            if (!uiState.wallGazerMode && spaceReturnMode == null && uiState.interactionMode != InteractionMode.PAN) {
+                            if (!uiState.wallGazerMode && viewModel.draftPointsState.isEmpty() && spaceReturnMode == null && uiState.interactionMode != InteractionMode.PAN) {
                                 spaceReturnMode = uiState.interactionMode
                                 viewModel.selectMode(InteractionMode.PAN)
                             }
@@ -807,7 +808,9 @@ fun WallScreen(
             onZoomToWorldRect = { minX, minY, maxX, maxY, vw, vh ->
                 viewModel.zoomToWorldRect(minX, minY, maxX, maxY, vw, vh)
             },
-            onStylusDetected = { stylusDetected = true }
+            onStylusDetected = { stylusDetected = true },
+            onAdjustBrushSize = { viewModel.setStrokeWidth(it) },
+            onAdjustBrushOpacity = { viewModel.setStrokeOpacity(it) }
         )
 
         // Zero-cost stroke-driven floating nibs & off-screen directional hints
@@ -1607,6 +1610,36 @@ fun WallScreen(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
+                    }
+                }
+            }
+            if (isWideScreen) {
+                Surface(
+                    onClick = {
+                        showPigmentDrawer = false
+                        showShortcutsSheet = true
+                    },
+                    color = FrostedSurfaceStyle.lightContainer(rightFrosted),
+                    shape = RoundedCornerShape(10.dp),
+                    border = FrostedSurfaceStyle.lightBorder(rightFrosted),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .semantics { contentDescription = "Keyboard and mouse shortcuts" }
+                        .testTag("shortcuts_kbd_button")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Text(
+                            text = "?",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = EspressoInk
+                        )
                     }
                 }
             }
@@ -3114,7 +3147,9 @@ private fun CameraBoundWallCanvas(
     onCancelCameraMotion: () -> Unit,
     onZoomGesture: (Float, Float, Float) -> Unit,
     onZoomToWorldRect: (Float, Float, Float, Float, Float, Float) -> Unit,
-    onStylusDetected: (() -> Unit)? = null
+    onStylusDetected: (() -> Unit)? = null,
+    onAdjustBrushSize: ((Float) -> Unit)? = null,
+    onAdjustBrushOpacity: ((Float) -> Unit)? = null
 ) {
     val camera by cameraState.collectAsStateWithLifecycle()
     InfiniteWallCanvas(
@@ -3155,7 +3190,9 @@ private fun CameraBoundWallCanvas(
         onCancelCameraMotion = onCancelCameraMotion,
         onZoomGesture = onZoomGesture,
         onZoomToWorldRect = onZoomToWorldRect,
-        onStylusDetected = onStylusDetected
+        onStylusDetected = onStylusDetected,
+        onAdjustBrushSize = onAdjustBrushSize,
+        onAdjustBrushOpacity = onAdjustBrushOpacity
     )
 }
 
