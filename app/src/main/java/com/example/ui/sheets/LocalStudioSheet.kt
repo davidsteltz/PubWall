@@ -53,6 +53,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.DrawingTool
@@ -493,120 +494,102 @@ fun LocalArtistStudioSheet(
                 )
             }
 
-            // Footer: Guidelines, Privacy Policy, Clear Local Device Data
+            // Wall & Safety + This Device Grouped Cards (matching Wall Atlas aesthetic)
             item {
                 HorizontalDivider(color = LimestoneBorder)
-                Spacer(modifier = Modifier.height(10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onOpenArchive()
-                        },
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("local_open_archive_button")
-                    ) {
-                        Icon(
-                            imageVector = PubWallIcons.PhotoLibrary,
-                            contentDescription = null,
-                            tint = EspressoInk,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.height(14.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = stringResource(R.string.archive_action),
-                            color = EspressoInk
+                            text = stringResource(R.string.studio_menu_wall_safety_eyebrow),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp)
                         )
+                        Surface(
+                            color = LimestoneCanvas,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, LimestoneBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column {
+                                AtlasToolListRow(
+                                    icon = PubWallIcons.PhotoLibrary,
+                                    title = stringResource(R.string.atlas_archive_title),
+                                    subtitle = stringResource(R.string.atlas_archive_sub),
+                                    testTag = "local_open_archive_button",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenArchive()
+                                    }
+                                )
+                                HorizontalDivider(
+                                    color = LimestoneBorder.copy(alpha = 0.75f),
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                )
+                                AtlasToolListRow(
+                                    icon = PubWallIcons.Gavel,
+                                    title = stringResource(R.string.guidelines_view_action),
+                                    subtitle = stringResource(R.string.studio_guidelines_sub),
+                                    testTag = "local_open_guidelines_button",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenGuidelines()
+                                    }
+                                )
+                                HorizontalDivider(
+                                    color = LimestoneBorder.copy(alpha = 0.75f),
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                )
+                                AtlasToolListRow(
+                                    icon = PubWallIcons.PrivacyTip,
+                                    title = stringResource(R.string.privacy_policy_action),
+                                    subtitle = stringResource(R.string.studio_privacy_sub),
+                                    testTag = "local_open_privacy_policy_button",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenPrivacyPolicy()
+                                    }
+                                )
+                            }
+                        }
                     }
 
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onOpenGuidelines()
-                        },
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("local_open_guidelines_button")
-                    ) {
-                        Icon(
-                            imageVector = PubWallIcons.Gavel,
-                            contentDescription = null,
-                            tint = EspressoInk,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = stringResource(R.string.guidelines_view_action),
-                            color = EspressoInk
+                            text = stringResource(R.string.studio_menu_device_eyebrow),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp)
                         )
+                        Surface(
+                            color = LimestoneCanvas,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, LimestoneBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            AtlasToolListRow(
+                                icon = PubWallIcons.DeleteOutline,
+                                iconTint = MaterialTheme.colorScheme.error,
+                                iconContainer = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                iconBorderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.28f),
+                                title = stringResource(R.string.clear_device_data_action),
+                                titleColor = MaterialTheme.colorScheme.error,
+                                subtitle = stringResource(R.string.studio_clear_device_sub),
+                                testTag = "clear_local_data_button",
+                                onClick = {
+                                    onDismiss()
+                                    onRequestClearDeviceData()
+                                }
+                            )
+                        }
                     }
-
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onOpenPrivacyPolicy()
-                        },
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("local_open_privacy_policy_button")
-                    ) {
-                        Icon(
-                            imageVector = PubWallIcons.PrivacyTip,
-                            contentDescription = null,
-                            tint = EspressoInk,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.privacy_policy_action),
-                            color = EspressoInk
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onRequestClearDeviceData()
-                        },
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("clear_local_data_button")
-                    ) {
-                        Icon(
-                            imageVector = PubWallIcons.DeleteOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.clear_device_data_action),
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-                if (onOpenShortcuts != null) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    KeyboardShortcutsTipBar(
-                        onClick = {
-                            onDismiss()
-                            onOpenShortcuts()
-                        },
-                        testTag = "local_studio_shortcuts_tip"
-                    )
                 }
                 if (onOpenShortcuts != null) {
                     Spacer(modifier = Modifier.height(14.dp))

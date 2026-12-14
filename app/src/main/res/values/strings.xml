@@ -460,6 +460,16 @@
     <string name="swatch_pad_empty">Sketch here to test brush, opacity &amp; blend</string>
     <string name="swatch_pad_clear">Clear</string>
     <string name="swatch_pad_canvas_desc">Local brush swatch pad</string>
+
+    <!-- Artist Studio Grouped Menu Rows -->
+    <string name="studio_menu_wall_safety_eyebrow">WALL &amp; SAFETY</string>
+    <string name="studio_menu_account_eyebrow">ACCOUNT</string>
+    <string name="studio_menu_device_eyebrow">THIS DEVICE</string>
+    <string name="studio_guidelines_sub">Wall rules &amp; zero-tolerance standards</string>
+    <string name="studio_privacy_sub">How your data &amp; art are handled</string>
+    <string name="studio_sign_out_sub">Keep viewing the live wall read-only</string>
+    <string name="studio_delete_account_sub">Permanently remove profile &amp; strokes</string>
+    <string name="studio_clear_device_sub">Erase local cookie, drafts &amp; unlocks</string>
 </resources>
 
 

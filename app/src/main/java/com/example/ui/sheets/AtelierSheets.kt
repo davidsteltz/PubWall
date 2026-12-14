@@ -1018,207 +1018,150 @@ fun ArtistStudioSheet(
                 )
             }
 
-            // Community Safety, Guidelines, Sign Out & Delete Account Footer
+            // Wall & Safety + Account Grouped Cards (matching Wall Atlas aesthetic)
             item {
                 HorizontalDivider(color = LimestoneBorder)
-                Spacer(modifier = Modifier.height(10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onOpenArchive()
-                        },
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("open_archive_from_studio_button")
-                    ) {
-                        Icon(
-                            imageVector = PubWallIcons.PhotoLibrary,
-                            contentDescription = null,
-                            tint = EspressoInk,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.height(14.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = stringResource(R.string.archive_action),
-                            color = EspressoInk
-                        )
-                    }
-
-                    if (uiState.staffRole.canModerate && onOpenAdminDashboard != null) {
-                        Button(
-                            onClick = {
-                                onDismiss()
-                                onOpenAdminDashboard()
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = EspressoInk,
-                                contentColor = LimestonePaperLight
+                            text = stringResource(R.string.studio_menu_wall_safety_eyebrow),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
                             ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("open_admin_from_studio_button")
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                        Surface(
+                            color = LimestoneCanvas,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, LimestoneBorder),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(
-                                imageVector = PubWallIcons.Gavel,
-                                contentDescription = null,
-                                tint = OchreContainer,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            val reportCount = uiState.adminReports.size
-                            Text(
-                                text = if (reportCount > 0) {
-                                    "${stringResource(R.string.admin_console_action)} ($reportCount)"
-                                } else {
-                                    stringResource(R.string.admin_console_action)
-                                },
-                                color = LimestonePaperLight
-                            )
+                            Column {
+                                AtlasToolListRow(
+                                    icon = PubWallIcons.PhotoLibrary,
+                                    title = stringResource(R.string.atlas_archive_title),
+                                    subtitle = stringResource(R.string.atlas_archive_sub),
+                                    testTag = "open_archive_from_studio_button",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenArchive()
+                                    }
+                                )
+                                HorizontalDivider(
+                                    color = LimestoneBorder.copy(alpha = 0.75f),
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                )
+                                val hiddenCount = uiState.profile.blockedUserIds.size
+                                AtlasToolListRow(
+                                    icon = PubWallIcons.Shield,
+                                    iconTint = TerracottaPrimary,
+                                    iconContainer = TerracottaContainer.copy(alpha = 0.45f),
+                                    iconBorderColor = TerracottaPrimary.copy(alpha = 0.28f),
+                                    title = stringResource(R.string.safety_open_action),
+                                    subtitle = stringResource(R.string.atlas_safety_sub),
+                                    trailingContent = if (hiddenCount > 0) {
+                                        {
+                                            Surface(
+                                                color = TerracottaContainer.copy(alpha = 0.7f),
+                                                shape = RoundedCornerShape(50)
+                                            ) {
+                                                Text(
+                                                    text = "$hiddenCount hidden",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = TerracottaPrimary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    testTag = "open_safety_from_studio_button",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenSafety()
+                                    }
+                                )
+                                HorizontalDivider(
+                                    color = LimestoneBorder.copy(alpha = 0.75f),
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                )
+                                AtlasToolListRow(
+                                    icon = PubWallIcons.Gavel,
+                                    title = stringResource(R.string.guidelines_view_action),
+                                    subtitle = stringResource(R.string.studio_guidelines_sub),
+                                    testTag = "open_guidelines_button",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenGuidelines()
+                                    }
+                                )
+                                HorizontalDivider(
+                                    color = LimestoneBorder.copy(alpha = 0.75f),
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                )
+                                AtlasToolListRow(
+                                    icon = PubWallIcons.PrivacyTip,
+                                    title = stringResource(R.string.privacy_policy_action),
+                                    subtitle = stringResource(R.string.studio_privacy_sub),
+                                    testTag = "open_privacy_policy_from_studio_button",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenPrivacyPolicy()
+                                    }
+                                )
+                            }
                         }
                     }
 
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onOpenSafety()
-                        },
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("open_safety_from_studio_button")
-                    ) {
-                        Icon(
-                            imageVector = PubWallIcons.Shield,
-                            contentDescription = null,
-                            tint = TerracottaPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        val hiddenCount = uiState.profile.blockedUserIds.size
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = if (hiddenCount > 0) {
-                                "${stringResource(R.string.safety_open_action)} ($hiddenCount hidden)"
-                            } else {
-                                stringResource(R.string.safety_open_action)
-                            },
-                            color = EspressoInk
+                            text = stringResource(R.string.studio_menu_account_eyebrow),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp)
                         )
+                        Surface(
+                            color = LimestoneCanvas,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, LimestoneBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column {
+                                AtlasToolListRow(
+                                    icon = PubWallIcons.Logout,
+                                    title = stringResource(R.string.action_sign_out),
+                                    subtitle = stringResource(R.string.studio_sign_out_sub),
+                                    testTag = "sign_out_button",
+                                    onClick = onSignOut
+                                )
+                                HorizontalDivider(
+                                    color = LimestoneBorder.copy(alpha = 0.75f),
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                )
+                                AtlasToolListRow(
+                                    icon = PubWallIcons.DeleteForever,
+                                    iconTint = MaterialTheme.colorScheme.error,
+                                    iconContainer = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                    iconBorderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.28f),
+                                    title = stringResource(R.string.delete_account_action),
+                                    titleColor = MaterialTheme.colorScheme.error,
+                                    subtitle = stringResource(R.string.studio_delete_account_sub),
+                                    testTag = "delete_account_button",
+                                    onClick = {
+                                        onDismiss()
+                                        onRequestDeleteAccount()
+                                    }
+                                )
+                            }
+                        }
                     }
-
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onOpenGuidelines()
-                        },
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("open_guidelines_button")
-                    ) {
-                        Icon(
-                            imageVector = PubWallIcons.Gavel,
-                            contentDescription = null,
-                            tint = EspressoInk,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.guidelines_view_action),
-                            color = EspressoInk
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onOpenPrivacyPolicy()
-                        },
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("open_privacy_policy_from_studio_button")
-                    ) {
-                        Icon(
-                            imageVector = PubWallIcons.PrivacyTip,
-                            contentDescription = null,
-                            tint = EspressoInk,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.privacy_policy_action),
-                            color = EspressoInk
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = onSignOut,
-                        border = BorderStroke(1.dp, LimestoneBorder),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("sign_out_button")
-                    ) {
-                        Icon(
-                            imageVector = PubWallIcons.Logout,
-                            contentDescription = null,
-                            tint = EspressoInk,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.action_sign_out),
-                            color = EspressoInk
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onRequestDeleteAccount()
-                        },
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("delete_account_button")
-                    ) {
-                        Icon(
-                            imageVector = PubWallIcons.DeleteForever,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.delete_account_action),
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-                if (onOpenShortcuts != null) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    KeyboardShortcutsTipBar(
-                        onClick = {
-                            onDismiss()
-                            onOpenShortcuts()
-                        },
-                        testTag = "studio_shortcuts_tip"
-                    )
                 }
                 if (onOpenShortcuts != null) {
                     Spacer(modifier = Modifier.height(14.dp))
@@ -2276,10 +2219,7 @@ fun WallAtlasSheet(
             // 3. Grouped Capture & Tools Card
             val hasTools = onShareSpot != null ||
                 onExportPostcard != null ||
-                onOpenArchive != null ||
-                onOpenShortcuts != null ||
-                onOpenSafety != null ||
-                onOpenAdminDashboard != null
+                onOpenArchive != null
 
             if (hasTools) {
                 item {
@@ -2353,88 +2293,6 @@ fun WallAtlasSheet(
                                         onClick = {
                                             onDismiss()
                                             onOpenArchive()
-                                        }
-                                    )
-                                    needsDivider = true
-                                }
-
-                                if (onOpenShortcuts != null) {
-                                    if (needsDivider) {
-                                        HorizontalDivider(
-                                            color = LimestoneBorder.copy(alpha = 0.75f),
-                                            modifier = Modifier.padding(horizontal = 14.dp)
-                                        )
-                                    }
-                                    AtlasToolListRow(
-                                        icon = PubWallIcons.Keyboard,
-                                        title = stringResource(R.string.atlas_shortcuts_title),
-                                        subtitle = stringResource(R.string.atlas_shortcuts_sub),
-                                        trailingContent = { KeyCapChip(label = "?") },
-                                        testTag = "atlas_shortcuts_button",
-                                        onClick = {
-                                            onDismiss()
-                                            onOpenShortcuts()
-                                        }
-                                    )
-                                    needsDivider = true
-                                }
-
-                                if (onOpenSafety != null) {
-                                    if (needsDivider) {
-                                        HorizontalDivider(
-                                            color = LimestoneBorder.copy(alpha = 0.75f),
-                                            modifier = Modifier.padding(horizontal = 14.dp)
-                                        )
-                                    }
-                                    AtlasToolListRow(
-                                        icon = PubWallIcons.Shield,
-                                        iconTint = TerracottaPrimary,
-                                        iconContainer = TerracottaContainer.copy(alpha = 0.45f),
-                                        title = stringResource(R.string.safety_open_action),
-                                        subtitle = stringResource(R.string.atlas_safety_sub),
-                                        testTag = "atlas_open_safety_button",
-                                        onClick = {
-                                            onDismiss()
-                                            onOpenSafety()
-                                        }
-                                    )
-                                    needsDivider = true
-                                }
-
-                                if (onOpenAdminDashboard != null) {
-                                    if (needsDivider) {
-                                        HorizontalDivider(
-                                            color = LimestoneBorder.copy(alpha = 0.75f),
-                                            modifier = Modifier.padding(horizontal = 14.dp)
-                                        )
-                                    }
-                                    AtlasToolListRow(
-                                        icon = PubWallIcons.Gavel,
-                                        iconTint = OchreContainer,
-                                        iconContainer = EspressoInk,
-                                        title = stringResource(R.string.admin_console_action),
-                                        subtitle = stringResource(R.string.atlas_admin_sub),
-                                        trailingContent = if (openReportCount > 0) {
-                                            {
-                                                Surface(
-                                                    color = TerracottaPrimary,
-                                                    shape = CircleShape
-                                                ) {
-                                                    Text(
-                                                        text = openReportCount.toString(),
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                        color = LimestonePaperLight,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        testTag = "atlas_open_admin_button",
-                                        onClick = {
-                                            onDismiss()
-                                            onOpenAdminDashboard()
                                         }
                                     )
                                 }
@@ -2516,7 +2374,7 @@ private fun AtlasSegmentTab(
 }
 
 @Composable
-private fun AtlasToolListRow(
+internal fun AtlasToolListRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
@@ -2524,6 +2382,8 @@ private fun AtlasToolListRow(
     onClick: () -> Unit,
     iconTint: Color = EspressoInk,
     iconContainer: Color = LimestonePaperLight,
+    iconBorderColor: Color = LimestoneBorder.copy(alpha = 0.65f),
+    titleColor: Color = EspressoInk,
     trailingContent: (@Composable () -> Unit)? = null
 ) {
     Row(
@@ -2541,7 +2401,7 @@ private fun AtlasToolListRow(
                 .size(34.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(iconContainer)
-                .border(1.dp, LimestoneBorder.copy(alpha = 0.65f), RoundedCornerShape(10.dp)),
+                .border(1.dp, iconBorderColor, RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -2555,7 +2415,7 @@ private fun AtlasToolListRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = EspressoInk,
+                color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

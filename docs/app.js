@@ -2001,6 +2001,7 @@ const elSyncDot = document.getElementById("sync-dot");
 const elRefreshWallBtn = document.getElementById("btn-refresh-wall");
 const elQuotaBtn = document.getElementById("btn-quota");
 const elQuotaLabel = document.getElementById("quota-label");
+const elAdminTopBtn = document.getElementById("btn-admin-console");
 const elUndoBtn = document.getElementById("btn-undo");
 const elRedoBtn = document.getElementById("btn-redo");
 const IS_MAC_PLATFORM = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
@@ -5999,6 +6000,15 @@ function renderHUD() {
   } else {
     elQuotaBtn.textContent = quotaText;
   }
+  if (elAdminTopBtn) {
+    const showAdmin = canModerate() && !restoring;
+    elAdminTopBtn.classList.toggle("hidden", !showAdmin);
+    elAdminTopBtn.classList.toggle("has-reports", showAdmin && state.adminReports.length > 0);
+    elAdminTopBtn.setAttribute("aria-expanded", state.activeModal === "admin" ? "true" : "false");
+    elAdminTopBtn.title = state.adminReports.length > 0
+      ? `Admin & Mod Console (${state.adminReports.length} open report${state.adminReports.length === 1 ? "" : "s"})`
+      : "Admin & Mod Console";
+  }
 
   const myId = state.user ? state.user.uid : localStore.deviceId;
   const hasMyStroke = activeStrokes().some((s) => s.userId === myId);
@@ -8291,6 +8301,9 @@ function openModal(name) {
   if (elQuotaBtn) {
     elQuotaBtn.setAttribute("aria-expanded", name === "studio" ? "true" : "false");
   }
+  if (elAdminTopBtn) {
+    elAdminTopBtn.setAttribute("aria-expanded", name === "admin" ? "true" : "false");
+  }
   renderModal();
   if (name === "studio") {
     ensureAdmiresLoaded();
@@ -8352,6 +8365,7 @@ function closeModal() {
   if (elSpaceSwitcherBtn) elSpaceSwitcherBtn.setAttribute("aria-expanded", "false");
   if (elAtlasBtn) elAtlasBtn.setAttribute("aria-expanded", "false");
   if (elQuotaBtn) elQuotaBtn.setAttribute("aria-expanded", "false");
+  if (elAdminTopBtn) elAdminTopBtn.setAttribute("aria-expanded", "false");
   if (wasAdmin) {
     syncAdminConsoleListeners(false);
   }
@@ -8426,7 +8440,10 @@ function renderModal(options = {}) {
           <p class="sheet-subtitle">${escapeHtml(profile.artistName)}${state.user ? "" : ` · Cookie #${cookieTag}`}</p>
           ${state.user && state.totalAdmiresReceived > 0 ? `<div style="margin-top:6px;"><span class="studio-admire-badge">♥ ${state.totalAdmiresReceived} admire${state.totalAdmiresReceived === 1 ? "" : "s"} received</span></div>` : ""}
         </div>
-        <span class="badge ${state.user ? "sage" : "ochre"}">${state.user ? "Cloud Sync Active" : "On-Device"}</span>
+        <div class="studio-header-right">
+          <span class="badge ${state.user ? "sage" : "ochre"}">${state.user ? "Cloud Sync Active" : "On-Device"}</span>
+          <button class="minimap-close" id="btn-close-modal" aria-label="Close Artist Studio">✕</button>
+        </div>
       </div>
 
       ${!state.user ? `
@@ -8662,19 +8679,103 @@ function renderModal(options = {}) {
       })()}
 
       <div class="divider"></div>
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <button class="btn full" id="btn-open-archive">Wall Archive · 4K Snapshots</button>
-        ${canModerate() ? `<button class="btn primary full" id="btn-open-admin">Admin &amp; Mod Console${state.adminReports.length ? ` (${state.adminReports.length})` : ""}</button>` : ""}
-        ${state.user ? `<button class="btn full" id="btn-open-safety">Wall Safety &amp; Hidden Artists${(profile.blockedUserIds || []).length ? ` (${profile.blockedUserIds.length} hidden)` : ""}</button>` : ""}
-        <a class="btn full" href="./privacy-policy.html" target="_blank" rel="noopener">Privacy Policy</a>
-        <a class="btn full" href="./child-safety.html" target="_blank" rel="noopener">Child Safety Standards</a>
-        ${state.user ? `
-          <button class="btn full" id="btn-sign-out">Sign Out</button>
-          <button class="btn danger full" id="btn-delete-account">Delete Account &amp; Data</button>
-        ` : `
-          <button class="btn danger full" id="btn-clear-local">Clear Browser Cookie &amp; Local Strokes</button>
-        `}
-        <button class="btn primary full" id="btn-close-modal">Close</button>
+      <div class="studio-menu-stack">
+        <div class="atlas-eyebrow">Wall &amp; Safety</div>
+        <div class="atlas-list-card">
+          <button type="button" class="atlas-list-row" id="btn-open-archive">
+            <span class="atlas-list-row-left">
+              <span class="atlas-row-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+              </span>
+              <span>
+                <div class="atlas-row-title">4K Wall Archive</div>
+                <div class="atlas-row-sub">Time-lapse &amp; 12h snapshots</div>
+              </span>
+            </span>
+            <span class="atlas-row-right">→</span>
+          </button>
+          ${state.user ? `
+            <button type="button" class="atlas-list-row" id="btn-open-safety">
+              <span class="atlas-list-row-left">
+                <span class="atlas-row-icon accent" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                </span>
+                <span>
+                  <div class="atlas-row-title">Wall Safety &amp; Hidden Artists</div>
+                  <div class="atlas-row-sub">Manage muted artists &amp; guidelines</div>
+                </span>
+              </span>
+              <span class="atlas-row-right">${(profile.blockedUserIds || []).length ? `<span class="badge">${profile.blockedUserIds.length} hidden</span>` : "→"}</span>
+            </button>
+          ` : ""}
+          <a class="atlas-list-row" href="./privacy-policy.html" target="_blank" rel="noopener">
+            <span class="atlas-list-row-left">
+              <span class="atlas-row-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </span>
+              <span>
+                <div class="atlas-row-title">Privacy Policy</div>
+                <div class="atlas-row-sub">How your data &amp; art are handled</div>
+              </span>
+            </span>
+            <span class="atlas-row-right">↗</span>
+          </a>
+          <a class="atlas-list-row" href="./child-safety.html" target="_blank" rel="noopener">
+            <span class="atlas-list-row-left">
+              <span class="atlas-row-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+              </span>
+              <span>
+                <div class="atlas-row-title">Child Safety Standards</div>
+                <div class="atlas-row-sub">Zero-tolerance CSAE/CSAM policy</div>
+              </span>
+            </span>
+            <span class="atlas-row-right">↗</span>
+          </a>
+        </div>
+
+        <div class="atlas-eyebrow">${state.user ? "Account" : "This Browser"}</div>
+        <div class="atlas-list-card">
+          ${state.user ? `
+            <button type="button" class="atlas-list-row" id="btn-sign-out">
+              <span class="atlas-list-row-left">
+                <span class="atlas-row-icon" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+                </span>
+                <span>
+                  <div class="atlas-row-title">Sign Out</div>
+                  <div class="atlas-row-sub">Keep viewing the live wall read-only</div>
+                </span>
+              </span>
+              <span class="atlas-row-right">→</span>
+            </button>
+            <button type="button" class="atlas-list-row" id="btn-delete-account">
+              <span class="atlas-list-row-left">
+                <span class="atlas-row-icon danger" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                </span>
+                <span>
+                  <div class="atlas-row-title danger">Delete Account &amp; Data</div>
+                  <div class="atlas-row-sub">Permanently remove profile &amp; strokes</div>
+                </span>
+              </span>
+              <span class="atlas-row-right">→</span>
+            </button>
+          ` : `
+            <button type="button" class="atlas-list-row" id="btn-clear-local">
+              <span class="atlas-list-row-left">
+                <span class="atlas-row-icon danger" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                </span>
+                <span>
+                  <div class="atlas-row-title danger">Clear Browser Cookie &amp; Local Strokes</div>
+                  <div class="atlas-row-sub">Erase local drafts, cookie &amp; unlocks</div>
+                </span>
+              </span>
+              <span class="atlas-row-right">→</span>
+            </button>
+          `}
+        </div>
       </div>
       <button type="button" class="shortcut-tip-bar" id="btn-open-shortcuts">
         <span>Tip: Press <kbd class="kbd-inline">?</kbd> anytime for keyboard shortcuts</span>
@@ -8932,46 +9033,6 @@ function renderModal(options = {}) {
           </span>
           <span class="atlas-row-right">→</span>
         </button>
-        <button type="button" class="atlas-list-row" id="atlas-shortcuts">
-          <span class="atlas-list-row-left">
-            <span class="atlas-row-icon" aria-hidden="true">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
-            </span>
-            <span>
-              <div class="atlas-row-title">Keyboard Shortcuts</div>
-              <div class="atlas-row-sub">Quick keys for tools &amp; navigation</div>
-            </span>
-          </span>
-          <span class="atlas-row-right"><kbd class="kbd-inline">?</kbd></span>
-        </button>
-        ${state.user ? `
-          <button type="button" class="atlas-list-row" id="atlas-safety">
-            <span class="atlas-list-row-left">
-              <span class="atlas-row-icon accent" aria-hidden="true">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-              </span>
-              <span>
-                <div class="atlas-row-title">Wall Safety &amp; Hidden Artists</div>
-                <div class="atlas-row-sub">Manage muted artists &amp; guidelines</div>
-              </span>
-            </span>
-            <span class="atlas-row-right">→</span>
-          </button>
-        ` : ""}
-        ${canModerate() ? `
-          <button type="button" class="atlas-list-row" id="atlas-admin">
-            <span class="atlas-list-row-left">
-              <span class="atlas-row-icon dark" aria-hidden="true">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14 13-7.5 7.5c-.83.83-2.17.83-3 0 0 0 0 0 0 0a2.12 2.12 0 0 1 0-3L11 10"/><path d="m16 16 6-6"/><path d="m8 8 6-6"/><path d="m9 7 8 8"/><path d="m21 11-8-8"/></svg>
-              </span>
-              <span>
-                <div class="atlas-row-title">Admin &amp; Mod Console</div>
-                <div class="atlas-row-sub">Reports, artists &amp; studio leases</div>
-              </span>
-            </span>
-            <span class="atlas-row-right">${state.adminReports.length ? `<span class="badge" style="background:var(--terracotta);color:#fff;">${state.adminReports.length}</span>` : "→"}</span>
-          </button>
-        ` : ""}
       </div>
     `;
   } else if (state.activeModal === "shortcuts") {
@@ -10200,13 +10261,6 @@ function renderModal(options = {}) {
     const archiveBtn = document.getElementById("btn-open-archive");
     if (archiveBtn) archiveBtn.onclick = () => openModal("archive");
 
-    const adminBtn = document.getElementById("btn-open-admin");
-    if (adminBtn) adminBtn.onclick = () => {
-      state.adminTab = state.adminReports.length > 0 ? "reports" : "artists";
-      if (isAdminUser()) refreshArtistAlertStatus();
-      openModal("admin");
-    };
-
     const safetyBtn = document.getElementById("btn-open-safety");
     if (safetyBtn) safetyBtn.onclick = () => openModal("safety");
 
@@ -10399,16 +10453,6 @@ function renderModal(options = {}) {
     if (postcardBtn) postcardBtn.onclick = () => { closeModal(); openPostcardStudio(); };
     const archiveBtn = document.getElementById("atlas-archive");
     if (archiveBtn) archiveBtn.onclick = () => openModal("archive");
-    const shortcutsBtn = document.getElementById("atlas-shortcuts");
-    if (shortcutsBtn) shortcutsBtn.onclick = () => openModal("shortcuts");
-    const atlasAdminBtn = document.getElementById("atlas-admin");
-    if (atlasAdminBtn) atlasAdminBtn.onclick = () => {
-      state.adminTab = state.adminReports.length > 0 ? "reports" : "artists";
-      if (isAdminUser()) refreshArtistAlertStatus();
-      openModal("admin");
-    };
-    const safetyBtn = document.getElementById("atlas-safety");
-    if (safetyBtn) safetyBtn.onclick = () => openModal("safety");
 
     const pinToggleBtn = document.getElementById("atlas-pin-toggle");
     if (pinToggleBtn) {
@@ -12104,6 +12148,14 @@ if (elReadonlyExportBtn) {
   elReadonlyExportBtn.onclick = openPostcardStudio;
 }
 elQuotaBtn.onclick = () => openModal("studio");
+if (elAdminTopBtn) {
+  elAdminTopBtn.onclick = () => {
+    if (!canModerate()) return;
+    state.adminTab = state.adminReports.length > 0 ? "reports" : "artists";
+    if (isAdminUser()) refreshArtistAlertStatus();
+    openModal("admin");
+  };
+}
 elAtlasBtn.onclick = () => {
   state.showPinComposer = false;
   state.showAtlasWarp = false;

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -1067,6 +1068,47 @@ fun WallScreen(
                                 },
                                 maxLines = 1
                             )
+                        }
+                    }
+
+                    if (uiState.staffRole.canModerate) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Surface(
+                                color = CharcoalPanel.copy(alpha = 0.94f),
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, OchreGold.copy(alpha = 0.55f)),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        isStrolling = false
+                                        if (uiState.staffRole.isAdmin) viewModel.refreshArtistAlertStatus()
+                                        showAdminSheet = true
+                                    }
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("top_admin_console_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = PubWallIcons.Gavel,
+                                        contentDescription = stringResource(R.string.admin_console_action),
+                                        tint = OchreGold,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                            if (uiState.adminReports.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = (-1).dp, y = 1.dp)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(TerracottaPrimary)
+                                        .border(1.5.dp, CharcoalPanel, CircleShape)
+                                )
+                            }
                         }
                     }
                 }
@@ -2482,14 +2524,6 @@ fun WallScreen(
             },
             onOpenSafety = { showSafetySheet = true },
             onOpenArchive = { showArchiveSheet = true },
-            onOpenAdminDashboard = if (uiState.staffRole.canModerate) {
-                {
-                    if (uiState.staffRole.isAdmin) viewModel.refreshArtistAlertStatus()
-                    showAdminSheet = true
-                }
-            } else {
-                null
-            },
             onOpenGuidelines = { showGuidelinesViewer = true },
             onOpenPrivacyPolicy = { showPrivacyPolicySheet = true },
             onRequestDeleteAccount = { showDeleteAccountDialog = true },
@@ -2560,18 +2594,7 @@ fun WallScreen(
                 showAtlasSheet = false
                 showPostcardSheet = true
             },
-            onOpenArchive = { showArchiveSheet = true },
-            onOpenShortcuts = { showShortcutsSheet = true },
-            onOpenSafety = { showSafetySheet = true },
-            openReportCount = uiState.adminReports.size,
-            onOpenAdminDashboard = if (uiState.staffRole.canModerate) {
-                {
-                    if (uiState.staffRole.isAdmin) viewModel.refreshArtistAlertStatus()
-                    showAdminSheet = true
-                }
-            } else {
-                null
-            }
+            onOpenArchive = { showArchiveSheet = true }
         )
     }
 

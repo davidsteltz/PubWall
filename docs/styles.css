@@ -253,6 +253,33 @@ html, body {
   cursor: default;
 }
 
+.circle-btn.admin-top-btn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  background: var(--espresso);
+  border-color: rgba(201, 142, 52, 0.55);
+  color: var(--ochre-soft);
+}
+
+.circle-btn.admin-top-btn:hover {
+  background: var(--charcoal-elevated);
+  border-color: var(--ochre);
+}
+
+.circle-btn.admin-top-btn.has-reports::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--terracotta);
+  border: 1.5px solid var(--espresso);
+  box-shadow: 0 0 0 1px rgba(181, 83, 47, 0.35);
+}
+
 @media (max-width: 680px) {
   .hud-row {
     display: flex;
@@ -283,6 +310,10 @@ html, body {
     padding: 0 10px;
     font-size: 12.5px;
     gap: 5px;
+  }
+  .hud-row .circle-btn.admin-top-btn {
+    width: 38px;
+    height: 38px;
   }
 }
 
@@ -4396,6 +4427,7 @@ textarea:focus-visible,
   color: var(--ink);
   font-family: inherit;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
   transition: background 130ms ease;
 }
@@ -4439,6 +4471,12 @@ textarea:focus-visible,
   background: rgba(184, 74, 50, 0.08);
 }
 
+.atlas-row-icon.danger {
+  color: var(--danger);
+  border-color: rgba(169, 46, 36, 0.28);
+  background: var(--danger-soft);
+}
+
 .atlas-row-icon.dark {
   background: var(--espresso);
   border-color: var(--espresso);
@@ -4450,6 +4488,10 @@ textarea:focus-visible,
   font-weight: 700;
   color: var(--ink);
   line-height: 1.25;
+}
+
+.atlas-row-title.danger {
+  color: var(--danger);
 }
 
 .atlas-row-sub {
@@ -4466,6 +4508,19 @@ textarea:focus-visible,
   color: var(--muted);
   font-size: 12px;
   font-weight: 700;
+}
+
+.studio-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.studio-menu-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 /* Tactile keycaps & Keyboard Shortcuts guide */
