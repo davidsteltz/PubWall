@@ -242,6 +242,170 @@ if (fs.existsSync(stylesCssPath)) {
   }
 }
 
+// 10. Web ES module import/export integrity & undefined bare function call check
+{
+  const webJsFiles = listFiles(path.join(ROOT, "docs"), [".js"]);
+  const exportMap = new Map();
+  for (const file of webJsFiles) {
+    const src = fs.readFileSync(file, "utf8");
+    const exps = new Set();
+    for (const m of src.matchAll(/\bexport\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/g)) {
+      exps.add(m[1]);
+    }
+    for (const m of src.matchAll(/\bexport\s*\{([^}]+)\}/g)) {
+      for (const part of m[1].split(",")) {
+        const clean = part.trim().split(/\s+as\s+/).pop().trim();
+        if (clean) exps.add(clean);
+      }
+    }
+    exportMap.set(path.basename(file), exps);
+  }
+  const importIssues = [];
+  for (const file of webJsFiles) {
+    const src = fs.readFileSync(file, "utf8");
+    for (const m of src.matchAll(/\bimport\s*\{([^}]+)\}\s*from\s*["']\.\/([^"'?]+)(?:\?[^"']*)?["']/g)) {
+      const target = m[2];
+      const exps = exportMap.get(target);
+      if (!exps) {
+        importIssues.push(`${path.basename(file)} imports missing ./${target}`);
+        continue;
+      }
+      for (const part of m[1].split(",")) {
+        const sym = part.trim().split(/\s+as\s+/)[0].trim();
+        if (sym && !exps.has(sym)) {
+          importIssues.push(`${path.basename(file)} imports missing ${sym} from ./${target}`);
+        }
+      }
+    }
+  }
+  if (importIssues.length > 0) {
+    fail("Broken ES module imports in docs/", importIssues.join("; "));
+  } else {
+    pass(`All ES module imports/exports resolve across ${webJsFiles.length} web module(s)`);
+  }
+
+  const BUILTIN_CALLS = new Set([
+    "Object","Array","String","Number","Boolean","Symbol","BigInt","Function","Math","Date","RegExp","Error","TypeError","RangeError","SyntaxError","ReferenceError","Map","Set","WeakMap","WeakSet","Promise","Proxy","Reflect","JSON","Intl","ArrayBuffer","SharedArrayBuffer","DataView","Int8Array","Uint8Array","Uint8ClampedArray","Int16Array","Uint16Array","Int32Array","Uint32Array","Float32Array","Float64Array",
+    "parseInt","parseFloat","isNaN","isFinite","encodeURI","decodeURI","encodeURIComponent","decodeURIComponent","structuredClone","atob","btoa","queueMicrotask","TextEncoder","TextDecoder",
+    "setTimeout","clearTimeout","setInterval","clearInterval","requestAnimationFrame","cancelAnimationFrame","requestIdleCallback","cancelIdleCallback",
+    "fetch","Headers","Request","Response","URL","URLSearchParams","Blob","File","FileReader","FormData","AbortController","AbortSignal",
+    "Image","Audio","AudioContext","webkitAudioContext","OfflineAudioContext","OffscreenCanvas","Path2D","ImageData","DOMMatrix","DOMRect","Event","CustomEvent","PointerEvent","MouseEvent","TouchEvent","KeyboardEvent","WheelEvent","ResizeObserver","IntersectionObserver","MutationObserver",
+    "getComputedStyle","matchMedia","alert","confirm","prompt","open","close","print","scrollTo","scrollBy","createImageBitmap","reportError","import","super"
+  ]);
+  const JS_KEYWORDS = new Set([
+    "if","else","for","while","do","switch","case","default","break","continue","return","throw","try","catch","finally",
+    "function","class","extends","new","delete","typeof","void","in","instanceof","of","await","yield","async","get","set","static","constructor"
+  ]);
+  const stripNonCode = (src) => {
+    let out = "";
+    let i = 0;
+    const n = src.length;
+    const tplStack = [];
+    while (i < n) {
+      const ch = src[i], next = src[i + 1];
+      if (ch === "/" && next === "/") { while (i < n && src[i] !== "\n") { out += " "; i++; } continue; }
+      if (ch === "/" && next === "*") {
+        out += "  "; i += 2;
+        while (i < n && !(src[i] === "*" && src[i + 1] === "/")) { out += src[i] === "\n" ? "\n" : " "; i++; }
+        if (i < n) { out += "  "; i += 2; }
+        continue;
+      }
+      if (ch === "\"" || ch === "'") {
+        const q = ch; out += " "; i++;
+        while (i < n && src[i] !== q) {
+          if (src[i] === "\\") { out += "  "; i += 2; continue; }
+          out += src[i] === "\n" ? "\n" : " "; i++;
+        }
+        if (i < n) { out += " "; i++; }
+        continue;
+      }
+      if (ch === "`") {
+        out += " "; i++;
+        while (i < n && src[i] !== "`") {
+          if (src[i] === "\\") { out += "  "; i += 2; continue; }
+          if (src[i] === "$" && src[i + 1] === "{") { out += "  "; i += 2; tplStack.push(0); break; }
+          out += src[i] === "\n" ? "\n" : " "; i++;
+        }
+        if (i < n && src[i] === "`") { out += " "; i++; }
+        continue;
+      }
+      if (tplStack.length > 0) {
+        if (ch === "{") tplStack[tplStack.length - 1]++;
+        else if (ch === "}") {
+          if (tplStack[tplStack.length - 1] === 0) {
+            tplStack.pop(); out += " "; i++;
+            while (i < n && src[i] !== "`") {
+              if (src[i] === "\\") { out += "  "; i += 2; continue; }
+              if (src[i] === "$" && src[i + 1] === "{") { out += "  "; i += 2; tplStack.push(0); break; }
+              out += src[i] === "\n" ? "\n" : " "; i++;
+            }
+            if (i < n && src[i] === "`") { out += " "; i++; }
+            continue;
+          } else tplStack[tplStack.length - 1]--;
+        }
+      }
+      if (ch === "/") {
+        const prev = out.trimEnd();
+        const lastChar = prev[prev.length - 1] || "";
+        const prevWord = (prev.match(/[A-Za-z_$][\w$]*$/) || [""])[0];
+        if (!lastChar || "(=,[!:?&|;{}~+-*%^<>".includes(lastChar) || ["return","case","throw","in","of","typeof","void","delete","await","yield"].includes(prevWord)) {
+          out += " "; i++;
+          let inClass = false;
+          while (i < n && (inClass || src[i] !== "/") && src[i] !== "\n") {
+            if (src[i] === "\\") { out += "  "; i += 2; continue; }
+            if (src[i] === "[") inClass = true;
+            else if (src[i] === "]") inClass = false;
+            out += " "; i++;
+          }
+          if (i < n && src[i] === "/") { out += " "; i++; while (i < n && /[a-z]/i.test(src[i])) { out += " "; i++; } }
+          continue;
+        }
+      }
+      out += ch; i++;
+    }
+    return out;
+  };
+  const undefCalls = [];
+  for (const file of webJsFiles) {
+    const clean = stripNonCode(fs.readFileSync(file, "utf8"));
+    const declared = new Set(BUILTIN_CALLS);
+    for (const m of clean.matchAll(/\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)/g)) declared.add(m[1]);
+    for (const m of clean.matchAll(/\bclass\s+([A-Za-z_$][\w$]*)/g)) declared.add(m[1]);
+    for (const m of clean.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*|\{[^;]*?\}|\[[^;]*?\])/g)) {
+      for (const id of m[1].matchAll(/[A-Za-z_$][\w$]*/g)) declared.add(id[0]);
+    }
+    for (const m of clean.matchAll(/\bimport\s+([\s\S]*?)\s+from\b/g)) {
+      for (const id of m[1].matchAll(/[A-Za-z_$][\w$]*/g)) declared.add(id[0]);
+    }
+    for (const m of clean.matchAll(/(?:\bfunction\s*\*?\s*[A-Za-z_$]?[\w$]*|^\s{2,4}(?:async\s+|static\s+|get\s+|set\s+)?[A-Za-z_$][\w$]*)\s*\(([^;\n{}]*)\)\s*\{/gm)) {
+      for (const id of m[1].matchAll(/[A-Za-z_$][\w$]*/g)) declared.add(id[0]);
+    }
+    for (const m of clean.matchAll(/\(([^()}{;\n]*)\)\s*=>/g)) {
+      for (const id of m[1].matchAll(/[A-Za-z_$][\w$]*/g)) declared.add(id[0]);
+    }
+    for (const m of clean.matchAll(/\b([A-Za-z_$][\w$]*)\s*=>/g)) declared.add(m[1]);
+
+    const lines = clean.split("\n");
+    for (let ln = 0; ln < lines.length; ln++) {
+      const line = lines[ln];
+      for (const m of line.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
+        const name = m[1];
+        if (JS_KEYWORDS.has(name) || declared.has(name)) continue;
+        const before = line.slice(0, m.index).trimEnd();
+        if (before.endsWith(".") || before.endsWith("?.") || /\b(?:function|async|get|set)\s*$/.test(before)) continue;
+        const after = line.slice(m.index + name.length);
+        if (/^\s*\([^;\n{}]*\)\s*\{/.test(after)) continue;
+        undefCalls.push(`${path.basename(file)}:${ln + 1} ${name}()`);
+      }
+    }
+  }
+  if (undefCalls.length > 0) {
+    fail("Undefined function call(s) in docs/", undefCalls.join(", "));
+  } else {
+    pass(`No undefined bare function calls across ${webJsFiles.length} web module(s)`);
+  }
+}
+
 console.log("");
 if (warnings.length > 0) {
   console.log(`Completed with ${warnings.length} warning(s).`);

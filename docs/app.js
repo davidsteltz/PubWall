@@ -6037,7 +6037,7 @@ if (elMinimapExpand) {
     elMinimapExpand.title = minimapView.expanded ? "Shrink minimap" : "Expand minimap";
     elMinimapExpand.setAttribute("aria-label", elMinimapExpand.title);
     setTimeout(() => {
-      ensureMinimapCardInViewport();
+      clampActiveMinimapPosition();
       renderCanvas();
     }, 200);
     renderCanvas();
@@ -8342,15 +8342,20 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
     const backdropAlpha = 0.44 - p * 0.30;
     const backdropBlur = Math.max(0.5, 6 * (1 - p * 0.85));
 
+    const useBlur = !document.body.classList.contains("no-frosted-blur");
     sheetEl.style.transform = `translateY(${clampedY}px)`;
     sheetEl.style.opacity = sheetOpacity.toFixed(3);
     sheetEl.style.backgroundColor = `rgba(251, 248, 242, ${sheetBgAlpha.toFixed(3)})`;
-    sheetEl.style.backdropFilter = `blur(${sheetBlur.toFixed(1)}px)`;
-    sheetEl.style.webkitBackdropFilter = `blur(${sheetBlur.toFixed(1)}px)`;
+    if (useBlur) {
+      sheetEl.style.backdropFilter = `blur(${sheetBlur.toFixed(1)}px)`;
+      sheetEl.style.webkitBackdropFilter = `blur(${sheetBlur.toFixed(1)}px)`;
+    }
 
     backdropEl.style.backgroundColor = `rgba(35, 29, 25, ${backdropAlpha.toFixed(3)})`;
-    backdropEl.style.backdropFilter = `blur(${backdropBlur.toFixed(2)}px)`;
-    backdropEl.style.webkitBackdropFilter = `blur(${backdropBlur.toFixed(2)}px)`;
+    if (useBlur) {
+      backdropEl.style.backdropFilter = `blur(${backdropBlur.toFixed(2)}px)`;
+      backdropEl.style.webkitBackdropFilter = `blur(${backdropBlur.toFixed(2)}px)`;
+    }
   };
 
   const resetVisuals = () => {
@@ -8378,6 +8383,8 @@ function attachSheetSwipeDismiss(backdropEl, sheetEl) {
     }
     tracking = false;
     dragging = false;
+    dismissing = false;
+    resetVisuals();
   };
 
   const finishDrag = () => {
@@ -12724,11 +12731,14 @@ function attachPigmentDrawerSwipeDismiss(drawerEl) {
     const opacity = 1 - p * 0.22;
     const bgAlpha = 0.83 - p * 0.16;
     const blurPx = 14 + p * 6;
+    const useBlur = !document.body.classList.contains("no-frosted-blur");
     drawerEl.style.transform = `translateY(${clampedY}px)`;
     drawerEl.style.opacity = opacity.toFixed(3);
     drawerEl.style.backgroundColor = `rgba(36, 32, 29, ${bgAlpha.toFixed(3)})`;
-    drawerEl.style.backdropFilter = `blur(${blurPx.toFixed(1)}px)`;
-    drawerEl.style.webkitBackdropFilter = `blur(${blurPx.toFixed(1)}px)`;
+    if (useBlur) {
+      drawerEl.style.backdropFilter = `blur(${blurPx.toFixed(1)}px)`;
+      drawerEl.style.webkitBackdropFilter = `blur(${blurPx.toFixed(1)}px)`;
+    }
   };
 
   const resetVisuals = () => {
