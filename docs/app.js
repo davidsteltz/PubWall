@@ -12775,11 +12775,11 @@ function attachPigmentDrawerSwipeDismiss(drawerEl) {
       dismissTimer = setTimeout(() => {
         dismissTimer = null;
         dismissing = false;
-        resetVisuals();
         if (state.showPigments) {
           state.showPigments = false;
-          updateHud();
+          renderHUD();
         }
+        resetVisuals();
       }, 160);
     } else {
       resetVisuals();
