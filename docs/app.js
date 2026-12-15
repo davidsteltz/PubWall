@@ -1,4 +1,4 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=49";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=50";
 import { prepareSelectionSvgDownload } from "./svg-export.js?v=3";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=27";
 import { StudioSoundEngine } from "./studio-audio.js?v=43";

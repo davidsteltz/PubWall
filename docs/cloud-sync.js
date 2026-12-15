@@ -1,4 +1,4 @@
-import { FIREBASE_WEB_CONFIG, isFirebaseWebConfigured } from "./firebase-web-config.js?v=40";
+import { FIREBASE_WEB_CONFIG, isFirebaseWebConfigured } from "./firebase-web-config.js?v=41";
 import {
   ATELIER_PIGMENTS,
   MAX_STROKES_PER_HOUR,

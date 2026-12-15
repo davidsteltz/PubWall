@@ -13,8 +13,7 @@
  */
 export const FIREBASE_WEB_CONFIG = {
   apiKey: "AIzaSyDtDS-1MupoUpxqOKQJQ2tSLSAZBuHWRyY",
-  // Switch to "auth.pubwall.art" once https://auth.pubwall.art/__/auth/handler returns 200 OK
-  authDomain: "gen-lang-client-0384334142.firebaseapp.com",
+  authDomain: "auth.pubwall.art",
   projectId: "gen-lang-client-0384334142",
   storageBucket: "gen-lang-client-0384334142.firebasestorage.app",
   messagingSenderId: "187518639724",
