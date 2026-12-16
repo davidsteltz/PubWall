@@ -1,3 +1,3 @@
 // Auto-synced from app/build.gradle.kts during Android builds (syncWebVersion task).
-export const APP_VERSION_NAME = "30.0";
-export const APP_VERSION_CODE = 30;
+export const APP_VERSION_NAME = "31.0";
+export const APP_VERSION_CODE = 31;

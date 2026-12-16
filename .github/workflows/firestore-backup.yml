@@ -1,0 +1,48 @@
+name: PubWall Nightly Firestore Backup
+
+on:
+  schedule:
+    # Runs automatically every day at 03:15 UTC (off-peak, well outside 4K snapshot runs)
+    - cron: "15 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pubwall-firestore-backup
+  cancel-in-progress: false
+
+jobs:
+  backup-firestore:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+
+      - name: Export & encrypt Firestore collections
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+          BACKUP_OUTPUT_DIR: backup-out
+        run: node scripts/backup-firestore.mjs
+
+      - name: Verify backup archive integrity (dry-run decrypt check)
+        env:
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          BACKUP_FILE="$(ls backup-out/pubwall-firestore-*.json.gz.enc | head -n 1)"
+          node scripts/restore-firestore-backup.mjs "$BACKUP_FILE"
+
+      - name: Upload encrypted backup artifact (90-day retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: pubwall-firestore-backup-${{ github.run_id }}
+          path: backup-out/
+          retention-days: 90
+          if-no-files-found: error
