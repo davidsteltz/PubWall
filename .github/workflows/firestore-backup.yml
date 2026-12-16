@@ -1,9 +1,9 @@
-name: PubWall Nightly Firestore Backup
+name: PubWall Firestore Backup
 
 on:
   schedule:
-    # Runs automatically every day at 03:15 UTC (off-peak, well outside 4K snapshot runs)
-    - cron: "15 3 * * *"
+    # Runs twice a week (Sunday & Wednesday at 03:15 UTC) to stay well within free-tier reads & 500 MB artifact cap
+    - cron: "15 3 * * 0,3"
   workflow_dispatch:
 
 permissions:
@@ -40,7 +40,7 @@ jobs:
           node scripts/restore-firestore-backup.mjs "$BACKUP_FILE"
 
       - name: Upload encrypted backup artifact (90-day retention)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pubwall-firestore-backup-${{ github.run_id }}
           path: backup-out/
