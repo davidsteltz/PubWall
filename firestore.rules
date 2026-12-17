@@ -786,5 +786,94 @@ service cloud.firestore {
         isValidInviteCode(inviteCode) && inviteCode != '' &&
         (existing().ownerId == request.auth.uid || isAdmin());
     }
+
+    // --- TV PAINTERS (WET-ON-WET STUDIO + GALLERY) ---
+    function isValidTvPainting(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.authorName is string &&
+             data.authorName.size() >= 1 && data.authorName.size() <= 40 &&
+             data.title is string &&
+             data.title.size() <= 60 &&
+             data.visibility == 'public' &&
+             data.aspectRatio in ['4:3', '16:9', '3:4', '1:1'] &&
+             data.width is int && data.width >= 200 && data.width <= 1600 &&
+             data.height is int && data.height >= 200 && data.height <= 1600 &&
+             data.primer in ['fluid_white', 'black_gesso', 'clear_medium'] &&
+             data.maskUsed in ['none', 'oval', 'circle', 'frame', 'horizon_sky', 'horizon_water', 'sun_disc'] &&
+             data.imageDataUrl is string &&
+             data.imageDataUrl.size() >= 64 && data.imageDataUrl.size() <= 650000 &&
+             data.imageDataUrl.matches('^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$');
+    }
+
+    function isValidTvPaintingAdmire(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.paintingId is string && isValidId(data.paintingId) &&
+             data.paintingAuthorId is string &&
+             data.paintingAuthorId.size() >= 1 && data.paintingAuthorId.size() <= 128 &&
+             data.paintingAuthorId != data.userId &&
+             data.visibility == 'public';
+    }
+
+    // --- COLLECTION: /tv_paintings/{paintingId} ---
+    // Anyone can browse the public TV Painters gallery; signed-in artists publish signed canvases.
+    match /tv_paintings/{paintingId} {
+      allow get: if isValidId(paintingId) &&
+        (existing().visibility == 'public' || (isSignedIn() && existing().userId == request.auth.uid));
+
+      allow list: if existing().visibility == 'public' ||
+        (isSignedIn() && existing().userId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+        isValidId(paintingId) &&
+        incoming().keys().hasAll([
+          'userId', 'authorName', 'title', 'visibility',
+          'aspectRatio', 'width', 'height', 'primer', 'maskUsed',
+          'imageDataUrl', 'createdAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'authorName', 'title', 'visibility',
+          'aspectRatio', 'width', 'height', 'primer', 'maskUsed',
+          'imageDataUrl', 'createdAt'
+        ]) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt is timestamp &&
+        incoming().createdAt <= request.time &&
+        isValidTvPainting(incoming());
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(paintingId) &&
+        (existing().userId == request.auth.uid || isModerator());
+    }
+
+    // --- COLLECTION: /tv_painting_admires/{admireId} ---
+    // Deterministic ID {paintingId}__{userId} enforces 1 admire per user per gallery painting.
+    match /tv_painting_admires/{admireId} {
+      allow get: if isValidId(admireId) &&
+        ((resource == null && isSignedIn()) ||
+         existing().visibility == 'public' ||
+         (isSignedIn() && existing().userId == request.auth.uid));
+
+      allow list: if existing().visibility == 'public' ||
+        (isSignedIn() && existing().userId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+        isValidId(admireId) &&
+        incoming().keys().hasAll(['userId', 'paintingId', 'paintingAuthorId', 'visibility', 'createdAt']) &&
+        incoming().keys().hasOnly(['userId', 'paintingId', 'paintingAuthorId', 'visibility', 'createdAt']) &&
+        incoming().userId == request.auth.uid &&
+        admireId == incoming().paintingId + '__' + request.auth.uid &&
+        incoming().createdAt is timestamp &&
+        incoming().createdAt <= request.time &&
+        isValidTvPaintingAdmire(incoming()) &&
+        exists(/databases/$(database)/documents/tv_paintings/$(incoming().paintingId)) &&
+        get(/databases/$(database)/documents/tv_paintings/$(incoming().paintingId)).data.userId == incoming().paintingAuthorId;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(admireId) && existing().userId == request.auth.uid;
+    }
   }
 }

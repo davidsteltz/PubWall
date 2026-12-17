@@ -43,7 +43,9 @@ export const CANONICAL_ROOT_COLLECTIONS = [
   "staff_roles",
   "wall_meta",
   "private_studios",
-  "studio_invites"
+  "studio_invites",
+  "tv_paintings",
+  "tv_painting_admires"
 ];
 
 export const KNOWN_SUBCOLLECTIONS = {

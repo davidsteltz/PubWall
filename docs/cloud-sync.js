@@ -1850,4 +1850,141 @@ export class CloudWallBridge {
       });
     }
   }
+
+  // --- TV Painters (Wet-on-Wet Studio + Gallery) ---
+  _mapTvPaintingDoc(docSnap) {
+    const d = docSnap.data() || {};
+    const createdAtMs =
+      d.createdAt && typeof d.createdAt.toMillis === "function"
+        ? d.createdAt.toMillis()
+        : Number(d.createdAtMs || 0);
+    return {
+      id: docSnap.id,
+      userId: String(d.userId || ""),
+      authorName: sanitizeCustomArtistName(d.authorName, "Wall Artist"),
+      title: String(d.title || "").trim().slice(0, 60),
+      aspectRatio: String(d.aspectRatio || "4:3"),
+      width: Math.max(200, Math.min(1600, Math.round(Number(d.width) || 960))),
+      height: Math.max(200, Math.min(1600, Math.round(Number(d.height) || 720))),
+      primer: String(d.primer || "fluid_white"),
+      maskUsed: String(d.maskUsed || "none"),
+      imageDataUrl: String(d.imageDataUrl || ""),
+      createdAtMs
+    };
+  }
+
+  async fetchTvPaintings({ maxDocs = 120 } = {}) {
+    if (!this.initialized || !this.db) return [];
+    const q = this.sdk.query(
+      this.sdk.collection(this.db, "tv_paintings"),
+      this.sdk.where("visibility", "==", "public"),
+      this.sdk.limit(Math.max(1, Math.min(200, maxDocs)))
+    );
+    const snap = await this.sdk.getDocs(q);
+    const list = [];
+    snap.forEach((docSnap) => {
+      const mapped = this._mapTvPaintingDoc(docSnap);
+      if (mapped.imageDataUrl) list.push(mapped);
+    });
+    list.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+    return list;
+  }
+
+  async fetchTvPaintingAdmires(currentUid = null) {
+    const byPainting = new Map();
+    if (!this.initialized || !this.db) return byPainting;
+    const q = this.sdk.query(
+      this.sdk.collection(this.db, "tv_painting_admires"),
+      this.sdk.where("visibility", "==", "public"),
+      this.sdk.limit(500)
+    );
+    const snap = await this.sdk.getDocs(q);
+    snap.forEach((docSnap) => {
+      const d = docSnap.data() || {};
+      const pid = String(d.paintingId || "");
+      if (!pid) return;
+      const entry = byPainting.get(pid) || { count: 0, admiredByMe: false };
+      entry.count += 1;
+      if (currentUid && d.userId === currentUid) {
+        entry.admiredByMe = true;
+      }
+      byPainting.set(pid, entry);
+    });
+    return byPainting;
+  }
+
+  async publishTvPainting(uid, authorName, payload) {
+    this._requireReady();
+    if (!uid) throw new Error("Sign in to publish your painting.");
+    const cleanName = sanitizeCustomArtistName(authorName, "Wall Artist");
+    const cleanTitle = String(payload?.title || "").trim().replace(/\s+/g, " ").slice(0, 60);
+    const allowedRatios = new Set(["4:3", "16:9", "3:4", "1:1"]);
+    const allowedPrimers = new Set(["fluid_white", "black_gesso", "clear_medium"]);
+    const allowedMasks = new Set(["none", "oval", "circle", "frame", "horizon_sky", "horizon_water", "sun_disc"]);
+    const aspectRatio = allowedRatios.has(payload?.aspectRatio) ? payload.aspectRatio : "4:3";
+    const primer = allowedPrimers.has(payload?.primer) ? payload.primer : "fluid_white";
+    const maskUsed = allowedMasks.has(payload?.maskUsed) ? payload.maskUsed : "none";
+    const width = Math.max(200, Math.min(1600, Math.round(Number(payload?.width) || 960)));
+    const height = Math.max(200, Math.min(1600, Math.round(Number(payload?.height) || 720)));
+    const imageDataUrl = String(payload?.imageDataUrl || "");
+    if (!/^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/.test(imageDataUrl)) {
+      throw new Error("Invalid painting image encoding.");
+    }
+    if (imageDataUrl.length > 650000) {
+      throw new Error("Painting image is too large to publish. Please try again.");
+    }
+    const id = `tvp_${Date.now()}_${Math.floor(10000 + Math.random() * 89999)}`;
+    await this.sdk.setDoc(this.sdk.doc(this.db, "tv_paintings", id), {
+      userId: uid,
+      authorName: cleanName,
+      title: cleanTitle,
+      visibility: "public",
+      aspectRatio,
+      width,
+      height,
+      primer,
+      maskUsed,
+      imageDataUrl,
+      createdAt: this.sdk.serverTimestamp()
+    });
+    return {
+      id,
+      userId: uid,
+      authorName: cleanName,
+      title: cleanTitle,
+      aspectRatio,
+      width,
+      height,
+      primer,
+      maskUsed,
+      imageDataUrl,
+      createdAtMs: Date.now()
+    };
+  }
+
+  async deleteTvPainting(paintingId) {
+    this._requireReady();
+    if (!paintingId) throw new Error("Painting ID is required.");
+    await this.sdk.deleteDoc(this.sdk.doc(this.db, "tv_paintings", paintingId));
+  }
+
+  async toggleTvPaintingAdmire(uid, paintingId, paintingAuthorId, currentlyAdmired) {
+    this._requireReady();
+    if (!uid || !paintingId) throw new Error("Sign in to admire paintings.");
+    if (uid === paintingAuthorId) throw new Error("You cannot admire your own painting.");
+    const admireId = `${paintingId}__${uid}`;
+    const ref = this.sdk.doc(this.db, "tv_painting_admires", admireId);
+    if (currentlyAdmired) {
+      await this.sdk.deleteDoc(ref);
+      return false;
+    }
+    await this.sdk.setDoc(ref, {
+      userId: uid,
+      paintingId,
+      paintingAuthorId,
+      visibility: "public",
+      createdAt: this.sdk.serverTimestamp()
+    });
+    return true;
+  }
 }

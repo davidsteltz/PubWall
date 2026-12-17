@@ -1,4 +1,5 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=51";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=52";
+import { createTvPaintersController } from "./tv-painters.js?v=1";
 import { prepareSelectionSvgDownload } from "./svg-export.js?v=3";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=27";
 import { StudioSoundEngine } from "./studio-audio.js?v=43";
@@ -934,6 +935,8 @@ function clampPublicSelectionIfNeeded() {
 }
 
 function enterPublicWall(announce = true) {
+  const wasTvPainters = tvPainters.isOpen();
+  if (wasTvPainters) tvPainters.close();
   if (state.activeSpace !== "public") {
     state.savedStudioCameras.set(state.activeSpace, { ...state.camera });
     cloud.detachStudioListeners();
@@ -953,6 +956,8 @@ function enterPublicWall(announce = true) {
     }
     syncWallSubscription();
     if (announce) showNotice("Returned to the Public Wall");
+  } else if (wasTvPainters && announce) {
+    showNotice("Returned to the Public Wall");
   }
   renderCanvas();
   renderHUD();
@@ -961,6 +966,7 @@ function enterPublicWall(announce = true) {
 function enterPrivateStudio(studioId, announce = true) {
   const studio = state.myStudios.find((s) => s.id === studioId);
   if (!studio) return;
+  if (tvPainters.isOpen()) tvPainters.close();
   flushPendingCloudPrefs();
   if (state.activeSpace === "public") {
     state.savedPublicCamera = { ...state.camera };
@@ -2002,6 +2008,26 @@ const hudFade = (() => {
 const elSpaceSwitcherBtn = document.getElementById("btn-space-switcher");
 const elSpaceToneDot = document.getElementById("space-tone-dot");
 const elSpaceSwitcherLabel = document.getElementById("space-switcher-label");
+const elTvPaintersWorld = document.getElementById("tv-painters-world");
+const tvPainters = createTvPaintersController({
+  rootEl: elTvPaintersWorld,
+  cloud,
+  getUser: () => state.user,
+  getArtistName: () => sanitizeCustomArtistName(activeProfile().artistName, "Wall Artist"),
+  canModerate: () => canModerate(),
+  onExitToPublic: () => {
+    tvPainters.close();
+    enterPublicWall(false);
+    renderHUD();
+  },
+  onOpenSpaceSwitcher: () => {
+    state.managingStudioId = null;
+    state.confirmDeleteStudioId = null;
+    openModal("private_studios");
+  },
+  onRequestSignIn: (reason) => openSignInModal(reason || "tv_painters"),
+  showNotice
+});
 const elStudioReadonlyBanner = document.getElementById("studio-readonly-banner");
 const elStudioReadonlyText = document.getElementById("studio-readonly-text");
 const elReadonlyExportBtn = document.getElementById("btn-readonly-export");
@@ -6185,11 +6211,12 @@ function renderHUD() {
   const sy = sectorCoord(state.camera.centerY);
 
   if (elSpaceSwitcherBtn && elSpaceSwitcherLabel && elSpaceToneDot) {
+    const inTv = tvPainters.isOpen();
     elSpaceSwitcherBtn.classList.toggle("is-private", inPrivate);
     elSpaceSwitcherBtn.setAttribute("aria-expanded", state.activeModal === "private_studios" ? "true" : "false");
-    elSpaceSwitcherLabel.textContent = inPrivate ? activeStudio.name : "Public Wall";
+    elSpaceSwitcherLabel.textContent = inTv ? "TV Painters" : (inPrivate ? activeStudio.name : "Public Wall");
     const toneMeta = studioSurfaceToneById(activeSurfaceTone());
-    elSpaceToneDot.style.background = toneMeta.bgHex;
+    elSpaceToneDot.style.background = inTv ? "#466B2F" : toneMeta.bgHex;
   }
   if (elAtlasBtn) {
     elAtlasBtn.setAttribute("aria-expanded", state.activeModal === "atlas" ? "true" : "false");
@@ -9873,6 +9900,7 @@ function renderModal(options = {}) {
         : "Join the Live Wall",
       admire: "Sign in to admire artwork",
       private_studios: "Sign in for Private Studios",
+      tv_painters: "Sign in for TV Painters Easel",
       studio_invite: "You're invited to a Private Studio",
       studio: "Sync your Artist Studio",
       default: unsynced > 0
@@ -9887,6 +9915,7 @@ function renderModal(options = {}) {
         ? `Leave quiet ♥ admires on the shared wall—plus we'll bring your ${unsynced} local stroke${unsynced === 1 ? "" : "s"} onto the live wall too.`
         : "Leave quiet ♥ admires on artwork, save corners across devices, and draw live with everyone.",
       private_studios: "Create your own invite-only infinite canvas or join a friend's studio with an invite code.",
+      tv_painters: "Anyone can browse the TV Painters Gallery. Sign in to set up your own wet-on-wet oil canvas, sign it, and hang it on the gallery wall.",
       studio_invite: "Sign in with Google or a quick PubWall account and we'll drop you straight into this invite-only studio.",
       studio: "Keep your strokes, unlocked tools, and daily streak synced across every browser and device.",
       default: unsynced > 0
@@ -10185,24 +10214,40 @@ function renderModal(options = {}) {
 
         <div class="ps-top-row">
           <div class="ps-space-list">
-            <div class="ps-space-card ${state.activeSpace === "public" ? "active" : ""}">
-              <button type="button" class="ps-space-main" id="btn-enter-public-wall" aria-current="${state.activeSpace === "public" ? "true" : "false"}">
+            <div class="ps-space-card ${state.activeSpace === "public" && !tvPainters.isOpen() ? "active" : ""}">
+              <button type="button" class="ps-space-main" id="btn-enter-public-wall" aria-current="${state.activeSpace === "public" && !tvPainters.isOpen() ? "true" : "false"}">
                 <div class="ps-space-left">
                   <span class="ps-tone-chip" style="background:#F4F1EA;" aria-hidden="true"></span>
                   <div class="ps-space-meta">
                     <div class="ps-space-title-row">
                       <span class="ps-space-title">Public Wall</span>
-                      ${state.activeSpace === "public" ? `<span class="badge sage">ACTIVE</span>` : ""}
+                      ${state.activeSpace === "public" && !tvPainters.isOpen() ? `<span class="badge sage">ACTIVE</span>` : ""}
                     </div>
                     <div class="ps-space-sub">Shared limestone wall · 30/hr pace</div>
                   </div>
                 </div>
-                <span style="font-size:12px;font-weight:700;color:var(--terracotta);">${state.activeSpace === "public" ? "HERE" : "ENTER →"}</span>
+                <span style="font-size:12px;font-weight:700;color:var(--terracotta);">${state.activeSpace === "public" && !tvPainters.isOpen() ? "HERE" : "ENTER →"}</span>
+              </button>
+            </div>
+
+            <div class="ps-space-card ${tvPainters.isOpen() ? "active" : ""}">
+              <button type="button" class="ps-space-main" id="btn-enter-tv-painters" aria-current="${tvPainters.isOpen() ? "true" : "false"}">
+                <div class="ps-space-left">
+                  <span class="ps-tone-chip" style="background:linear-gradient(135deg,#2B4D7E,#466B2F 60%,#C98E34);" aria-hidden="true"></span>
+                  <div class="ps-space-meta">
+                    <div class="ps-space-title-row">
+                      <span class="ps-space-title">TV Painters</span>
+                      ${tvPainters.isOpen() ? `<span class="badge sage">ACTIVE</span>` : `<span class="badge ochre">GALLERY</span>`}
+                    </div>
+                    <div class="ps-space-sub">Wet-on-Wet Studio + Gallery · Browse free, sign in to paint</div>
+                  </div>
+                </div>
+                <span style="font-size:12px;font-weight:700;color:var(--terracotta);">${tvPainters.isOpen() ? "HERE" : "ENTER →"}</span>
               </button>
             </div>
 
             ${state.myStudios.map((st) => {
-              const isActive = state.activeSpace === st.id;
+              const isActive = state.activeSpace === st.id && !tvPainters.isOpen();
               const toneMeta = studioSurfaceToneById(st.surfaceTone);
               const role = myStudioRole(st);
               const inGrace = isStudioGrace(st);
@@ -11674,6 +11719,15 @@ function renderModal(options = {}) {
         };
       }
 
+      const tvPaintersBtn = document.getElementById("btn-enter-tv-painters");
+      if (tvPaintersBtn) {
+        tvPaintersBtn.onclick = () => {
+          closeModal();
+          tvPainters.open({ startView: "gallery" });
+          renderHUD();
+        };
+      }
+
       modalRoot.querySelectorAll("[data-ps-enter]").forEach((btn) => {
         btn.onclick = () => {
           enterPrivateStudio(btn.dataset.psEnter, true);
@@ -12304,6 +12358,7 @@ async function initOptionalFirebase() {
         setCloudSessionHint(false);
         clearRestoringSession();
         resetSignedOutUserState();
+        tvPainters.onAuthChanged();
         if (state.pendingStudioInviteCode && !state.pendingStudioInvitePrompted) {
           state.pendingStudioInvitePrompted = true;
           openSignInModal("studio_invite");
@@ -12316,12 +12371,18 @@ async function initOptionalFirebase() {
         startRestoringSessionTimeout();
         renderHUD();
       }
+      const signedInForTvPainters = state.authModalReason === "tv_painters";
       if (state.activeModal === "local_signin_nudge" || state.activeModal === "auth") {
         closeModal();
       }
       state.authBusy = false;
       state.authPassword = "";
       state.sessionLocalStrokes = 0;
+      tvPainters.onAuthChanged();
+      if (signedInForTvPainters && tvPainters.isOpen()) {
+        state.authModalReason = "default";
+        tvPainters.openEaselOrSetup();
+      }
       try {
         await cloud.ensureProfile(user);
       } catch (err) {
@@ -12973,6 +13034,8 @@ window.addEventListener("keydown", (e) => {
     if (state.activeModal && state.activeModal !== "guidelines") {
       e.preventDefault();
       closeModal();
+    } else if (tvPainters.isOpen()) {
+      tvPainters.handleKeyDown(e);
     } else if (state.showPigments) {
       e.preventDefault();
       state.showPigments = false;
@@ -12983,6 +13046,11 @@ window.addEventListener("keydown", (e) => {
       renderCanvas();
       renderHUD();
     }
+    return;
+  }
+
+  if (tvPainters.isOpen() && !state.activeModal) {
+    tvPainters.handleKeyDown(e);
     return;
   }
 
