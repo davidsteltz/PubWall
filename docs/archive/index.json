@@ -1,8 +1,21 @@
 {
-  "updatedAt": "2026-12-17T04:15:29.160Z",
+  "updatedAt": "2026-12-17T17:31:06.687Z",
   "intervalHours": 12,
   "resolution": "3840x2160",
   "snapshots": [
+    {
+      "id": "wall_20261217_1731Z",
+      "capturedAt": "2026-12-17T17:31:06.687Z",
+      "strokeCount": 13751,
+      "artistCount": 16,
+      "width": 3840,
+      "height": 2160,
+      "fingerprint": "ce3cb81a27c3acbc",
+      "latestStrokeId": "w_1797525867333_35580",
+      "latestCreatedAtMs": 1797525867448,
+      "imagePath": "archive/snapshots/wall_20261217_1731Z.png",
+      "thumbPath": "archive/thumbs/wall_20261217_1731Z.jpg"
+    },
     {
       "id": "wall_20261217_0415Z",
       "capturedAt": "2026-12-17T04:15:29.160Z",
