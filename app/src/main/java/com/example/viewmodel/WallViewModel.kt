@@ -2549,7 +2549,12 @@ class WallViewModel(
             )
             res.onSuccess {
                 val totalCap = MAX_STROKES_PER_HOUR + clamped.toInt()
-                showNotice("$displayName hourly quota set to $totalCap/hr (+$clamped bonus).")
+                val msg = if (clamped > 0L) {
+                    "$displayName hourly quota set to $totalCap/hr (+$clamped bonus)."
+                } else {
+                    "$displayName hourly quota reset to base ($MAX_STROKES_PER_HOUR/hr)."
+                }
+                showNotice(msg)
             }.onFailure { err ->
                 showNotice(err.localizedMessage ?: "Unable to update quota.")
             }

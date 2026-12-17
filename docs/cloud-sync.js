@@ -1224,15 +1224,36 @@ export class CloudWallBridge {
 
   async adminUpdateUserQuota(targetUid, { extraHourlyQuota = null, resetCurrentHour = false } = {}) {
     if (!targetUid) throw new Error("Target artist UID is required.");
+    const userRef = this.sdk.doc(this.db, "users", targetUid);
     const patch = { updatedAt: this.sdk.serverTimestamp() };
+    const currentBucket = Math.floor(Date.now() / 3600000);
+    let nextExtra = null;
     if (extraHourlyQuota !== null && extraHourlyQuota !== undefined) {
-      patch.extraHourlyQuota = Math.max(0, Math.min(MAX_EXTRA_HOURLY_QUOTA, Math.floor(Number(extraHourlyQuota) || 0)));
+      nextExtra = Math.max(0, Math.min(MAX_EXTRA_HOURLY_QUOTA, Math.floor(Number(extraHourlyQuota) || 0)));
+      patch.extraHourlyQuota = nextExtra;
     }
     if (resetCurrentHour) {
-      patch.hourBucket = Math.floor(Date.now() / 3600000);
+      patch.hourBucket = currentBucket;
       patch.strokesThisHour = 0;
+    } else if (nextExtra !== null) {
+      // Firestore rules enforce strokesThisHour <= 30 + extraHourlyQuota on every update.
+      // When lowering a boosted quota (e.g. "Base (30)"), roll over stale hours to 0 or clamp
+      // the current hour's counter to the new cap so the update always succeeds cleanly.
+      const snap = await this.sdk.getDoc(userRef);
+      if (snap.exists()) {
+        const data = snap.data() || {};
+        const nextCap = MAX_STROKES_PER_HOUR + nextExtra;
+        const storedBucket = Math.floor(Number(data.hourBucket || 0));
+        const storedUsed = Math.max(0, Math.floor(Number(data.strokesThisHour || 0)));
+        if (storedBucket !== currentBucket && storedUsed > nextCap) {
+          patch.hourBucket = currentBucket;
+          patch.strokesThisHour = 0;
+        } else if (storedUsed > nextCap) {
+          patch.strokesThisHour = nextCap;
+        }
+      }
     }
-    await this.sdk.updateDoc(this.sdk.doc(this.db, "users", targetUid), patch);
+    await this.sdk.updateDoc(userRef, patch);
   }
 
   async adminSetStaffRole(adminUid, targetUid, artistName, role) {

@@ -1,4 +1,4 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=50";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=51";
 import { prepareSelectionSvgDownload } from "./svg-export.js?v=3";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=27";
 import { StudioSoundEngine } from "./studio-audio.js?v=43";
@@ -7590,7 +7590,11 @@ async function handleAdminAdjustQuota(targetUid, nextExtraQuota, artistName) {
   const safeName = sanitizeCustomArtistName(artistName, "Wall Artist");
   try {
     await cloud.adminUpdateUserQuota(targetUid, { extraHourlyQuota: clamped, resetCurrentHour: false });
-    showNotice(`${safeName} hourly quota set to ${MAX_STROKES_PER_HOUR + clamped}/hr (+${clamped} bonus).`);
+    showNotice(
+      clamped > 0
+        ? `${safeName} hourly quota set to ${MAX_STROKES_PER_HOUR + clamped}/hr (+${clamped} bonus).`
+        : `${safeName} hourly quota reset to base (${MAX_STROKES_PER_HOUR}/hr).`
+    );
   } catch (err) {
     showNotice(err?.message || "Unable to update hourly quota.");
   }

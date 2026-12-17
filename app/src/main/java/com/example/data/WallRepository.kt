@@ -1321,17 +1321,35 @@ class WallRepository(
         return try {
             requireUserId()
             require(targetUserId.isNotBlank()) { "Target user ID is required." }
+            val userRef = db.collection("users").document(targetUserId)
+            val currentBucket = QuotaClock.currentHourBucket()
             val updates = mutableMapOf<String, Any>(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (extraHourlyQuota != null) {
-                updates["extraHourlyQuota"] = extraHourlyQuota.coerceIn(0L, MAX_EXTRA_HOURLY_QUOTA.toLong())
+            val clampedExtra = extraHourlyQuota?.coerceIn(0L, MAX_EXTRA_HOURLY_QUOTA.toLong())
+            if (clampedExtra != null) {
+                updates["extraHourlyQuota"] = clampedExtra
             }
             if (resetCurrentHour) {
-                updates["hourBucket"] = QuotaClock.currentHourBucket()
+                updates["hourBucket"] = currentBucket
                 updates["strokesThisHour"] = 0L
+            } else if (clampedExtra != null) {
+                // Firestore rules enforce strokesThisHour <= 30 + extraHourlyQuota on every update.
+                // Roll over stale hours to 0 or clamp the active hour to the new cap when lowering quota.
+                val snap = userRef.get().await()
+                if (snap.exists()) {
+                    val nextCap = MAX_STROKES_PER_HOUR.toLong() + clampedExtra
+                    val storedBucket = snap.getLong("hourBucket") ?: 0L
+                    val storedUsed = (snap.getLong("strokesThisHour") ?: 0L).coerceAtLeast(0L)
+                    if (storedBucket != currentBucket && storedUsed > nextCap) {
+                        updates["hourBucket"] = currentBucket
+                        updates["strokesThisHour"] = 0L
+                    } else if (storedUsed > nextCap) {
+                        updates["strokesThisHour"] = nextCap
+                    }
+                }
             }
-            db.collection("users").document(targetUserId).update(updates).await()
+            userRef.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
