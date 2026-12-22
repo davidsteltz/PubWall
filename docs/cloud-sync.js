@@ -143,6 +143,34 @@ export class CloudWallBridge {
     this.studioSubGeneration = 0;
     this.unsubStudioBookmarks = null;
     this._pointsPRejectedByRules = false;
+    this.stats = {
+      reads: 0,
+      writes: 0,
+      snapshots: 0,
+      pendingOps: 0,
+      abortedFetches: 0
+    };
+  }
+
+  getStats() {
+    let listeners = 0;
+    if (this.unsubProfile) listeners += 1;
+    if (this.unsubWall) listeners += 1;
+    if (this.unsubSector) listeners += 1;
+    if (this.unsubBookmarks) listeners += 1;
+    if (this.unsubAdmires) listeners += 1;
+    if (this.unsubStaffRole) listeners += 1;
+    if (this.unsubAllReports) listeners += 1;
+    if (this.unsubAllUsers) listeners += 1;
+    if (this.unsubStaffMembers) listeners += 1;
+    if (this.unsubMyStudios) listeners += 1;
+    if (this.unsubAllStudios) listeners += 1;
+    if (this.unsubStudioStrokes) listeners += 1;
+    if (this.unsubStudioBookmarks) listeners += 1;
+    return {
+      ...this.stats,
+      listeners
+    };
   }
 
   async init(onAuthStateChange, onRedirectError) {
@@ -617,6 +645,8 @@ export class CloudWallBridge {
         deltaQuery,
         (qs) => {
           if (gen !== this.wallSubGeneration) return;
+          this.stats.snapshots += 1;
+          this.stats.reads += (qs.docChanges ? qs.docChanges().length : (qs.docs ? qs.docs.length : 0));
           const removedIds = [];
           if (typeof qs.docChanges === "function") {
             for (const change of qs.docChanges()) {
@@ -697,6 +727,7 @@ export class CloudWallBridge {
       constraints.push(this.sdk.limit(limitCount));
       const deltaQuery = this.sdk.query(this.sdk.collection(this.db, "wall_strokes"), ...constraints);
       const qs = await this.sdk.getDocs(deltaQuery);
+      this.stats.reads += Math.max(1, qs.docs ? qs.docs.length : 0);
       const mapped = this._mapStrokeSnapshot(qs, forUid);
       for (const s of mapped) {
         if (s && s.id) allById.set(s.id, s);
@@ -720,6 +751,7 @@ export class CloudWallBridge {
       this.sdk.limit(limitCount)
     );
     const qs = await this.sdk.getDocs(wallQuery);
+    this.stats.reads += Math.max(1, qs.docs ? qs.docs.length : 0);
     const list = [];
     qs.forEach((docSnap) => {
       const data = docSnap.data() || {};
@@ -779,8 +811,14 @@ export class CloudWallBridge {
       this.sdk.where("chunkId", "==", chunkId),
       this.sdk.limit(limitCount)
     );
-    const qs = await this.sdk.getDocs(sectorQuery);
-    return this._mapStrokeSnapshot(qs, forUid);
+    this.stats.pendingOps += 1;
+    try {
+      const qs = await this.sdk.getDocs(sectorQuery);
+      this.stats.reads += Math.max(1, qs.docs ? qs.docs.length : 0);
+      return this._mapStrokeSnapshot(qs, forUid);
+    } finally {
+      this.stats.pendingOps = Math.max(0, this.stats.pendingOps - 1);
+    }
   }
 
   /**
@@ -886,7 +924,7 @@ export class CloudWallBridge {
     }
   }
 
-  async commitStroke(uid, profile, strokeData, hourBucket, todayUtc, yesterdayUtc) {
+  async commitStroke(uid, profile, strokeData, hourBucket, todayUtc, yesterdayUtc, clientStrokeId = null) {
     const usedThisHour = profile.hourBucket === hourBucket ? Number(profile.strokesThisHour || 0) : 0;
     const extraQuota = Math.max(0, Math.min(MAX_EXTRA_HOURLY_QUOTA, Math.floor(Number(profile.extraHourlyQuota || 0))));
     const maxHourly = MAX_STROKES_PER_HOUR + extraQuota;
@@ -894,7 +932,9 @@ export class CloudWallBridge {
       throw new Error(`Hourly limit reached (${maxHourly}/${maxHourly}).`);
     }
 
-    const strokeId = `w_${Date.now()}_${Math.floor(10000 + Math.random() * 89999)}`;
+    const strokeId = (typeof clientStrokeId === "string" && /^w_[A-Za-z0-9_]{6,64}$/.test(clientStrokeId))
+      ? clientStrokeId
+      : `w_${Date.now()}_${Math.floor(10000 + Math.random() * 89999)}`;
     const strokeRef = this.sdk.doc(this.db, "wall_strokes", strokeId);
     const userRef = this.sdk.doc(this.db, "users", uid);
 
@@ -963,17 +1003,22 @@ export class CloudWallBridge {
       await batch.commit();
     };
 
+    this.stats.pendingOps += 1;
     try {
       await commitWithPayload(strokePayload);
+      this.stats.writes += 2;
     } catch (err) {
       if (strokePayload.pointsP && err?.code === "permission-denied") {
         this._pointsPRejectedByRules = true;
         const fallbackPayload = { ...strokePayload };
         delete fallbackPayload.pointsP;
         await commitWithPayload(fallbackPayload);
+        this.stats.writes += 2;
       } else {
         throw err;
       }
+    } finally {
+      this.stats.pendingOps = Math.max(0, this.stats.pendingOps - 1);
     }
     return strokeId;
   }
@@ -992,7 +1037,13 @@ export class CloudWallBridge {
       strokesThisHour: refunded,
       updatedAt: this.sdk.serverTimestamp()
     });
-    await batch.commit();
+    this.stats.pendingOps += 1;
+    try {
+      await batch.commit();
+      this.stats.writes += 2;
+    } finally {
+      this.stats.pendingOps = Math.max(0, this.stats.pendingOps - 1);
+    }
   }
 
   async syncPreferences(uid, patch) {
@@ -1001,10 +1052,16 @@ export class CloudWallBridge {
     if (typeof sanitizedPatch.artistName === "string") {
       sanitizedPatch.artistName = sanitizeCustomArtistName(sanitizedPatch.artistName, "Wall Artist");
     }
-    await this.sdk.updateDoc(userRef, {
-      ...sanitizedPatch,
-      updatedAt: this.sdk.serverTimestamp()
-    });
+    this.stats.pendingOps += 1;
+    try {
+      await this.sdk.updateDoc(userRef, {
+        ...sanitizedPatch,
+        updatedAt: this.sdk.serverTimestamp()
+      });
+      this.stats.writes += 1;
+    } finally {
+      this.stats.pendingOps = Math.max(0, this.stats.pendingOps - 1);
+    }
   }
 
   async updateSafety(uid, patch) {
@@ -1703,8 +1760,10 @@ export class CloudWallBridge {
     await this.sdk.deleteDoc(this.sdk.doc(this.db, "private_studios", studio.id));
   }
 
-  async commitPrivateStroke(studioId, uid, authorName, strokeData) {
-    const strokeId = `ps_${Date.now()}_${Math.floor(10000 + Math.random() * 89999)}`;
+  async commitPrivateStroke(studioId, uid, authorName, strokeData, clientStrokeId = null) {
+    const strokeId = (typeof clientStrokeId === "string" && /^ps_[A-Za-z0-9_]{6,64}$/.test(clientStrokeId))
+      ? clientStrokeId
+      : `ps_${Date.now()}_${Math.floor(10000 + Math.random() * 89999)}`;
     const strokeRef = this.sdk.doc(this.db, "private_studios", studioId, "strokes", strokeId);
     const safeBlend = ["normal", "multiply", "screen", "overlay"].includes(strokeData.blendMode)
       ? strokeData.blendMode
@@ -1741,17 +1800,22 @@ export class CloudWallBridge {
         invert: Boolean(strokeData.stencil.invert)
       };
     }
+    this.stats.pendingOps += 1;
     try {
       await this.sdk.setDoc(strokeRef, payload);
+      this.stats.writes += 1;
     } catch (err) {
       if (payload.pointsP && err?.code === "permission-denied") {
         this._pointsPRejectedByRules = true;
         const fallbackPayload = { ...payload };
         delete fallbackPayload.pointsP;
         await this.sdk.setDoc(strokeRef, fallbackPayload);
+        this.stats.writes += 1;
         return { id: strokeId, ...fallbackPayload, createdAtMs: Date.now() };
       }
       throw err;
+    } finally {
+      this.stats.pendingOps = Math.max(0, this.stats.pendingOps - 1);
     }
     return { id: strokeId, ...payload, createdAtMs: Date.now() };
   }

@@ -384,6 +384,9 @@ export class SpatialStrokeIndex {
     this.strokes = strokes;
     this.sectors = new Map();
     this.sectorSigs = new Map();
+    this._sectorQueryCache = new Map();
+    this._visitMarks = null;
+    this._visitGen = 0;
     this.oversized = [];
     this.oversizedSig = 0;
     this._indexed = strokes.length > SMALL_WALL_THRESHOLD;
@@ -393,6 +396,14 @@ export class SpatialStrokeIndex {
     for (let i = 0; i < strokes.length; i++) {
       this._indexStrokeAt(i, strokes[i]);
     }
+  }
+
+  getStats() {
+    return {
+      totalStrokes: this.strokes ? this.strokes.length : 0,
+      indexedSectors: this.sectors.size,
+      oversizedStrokes: this.oversized.length
+    };
   }
 
   _hashStrokeId(id, idx) {
@@ -470,33 +481,66 @@ export class SpatialStrokeIndex {
   querySector(sx, sy) {
     if (!this._indexed) return this.strokes;
     const key = `${sx}_${sy}`;
-    const bucket = this.sectors.get(key);
-    if (!bucket && this.oversized.length === 0) return [];
-    if (!bucket) return this.oversized.map((idx) => this.strokes[idx]);
-    if (this.oversized.length === 0) return bucket.map((idx) => this.strokes[idx]);
-
-    // Merge two sorted index arrays in O(n)
-    const out = [];
-    let bi = 0;
-    let oi = 0;
-    while (bi < bucket.length && oi < this.oversized.length) {
-      const a = bucket[bi];
-      const b = this.oversized[oi];
-      if (a < b) {
-        out.push(this.strokes[a]);
-        bi++;
-      } else if (b < a) {
-        out.push(this.strokes[b]);
-        oi++;
-      } else {
-        out.push(this.strokes[a]);
-        bi++;
-        oi++;
-      }
+    const sig = this.sectorSignature(sx, sy);
+    const cached = this._sectorQueryCache.get(key);
+    if (cached && cached.sig === sig) {
+      return cached.list;
     }
-    while (bi < bucket.length) out.push(this.strokes[bucket[bi++]]);
-    while (oi < this.oversized.length) out.push(this.strokes[this.oversized[oi++]]);
+
+    const bucket = this.sectors.get(key);
+    let out;
+    if (!bucket && this.oversized.length === 0) {
+      out = [];
+    } else if (!bucket) {
+      out = this.oversized.map((idx) => this.strokes[idx]);
+    } else if (this.oversized.length === 0) {
+      out = new Array(bucket.length);
+      for (let i = 0; i < bucket.length; i++) out[i] = this.strokes[bucket[i]];
+    } else {
+      // Merge two sorted index arrays in O(n)
+      out = [];
+      let bi = 0;
+      let oi = 0;
+      while (bi < bucket.length && oi < this.oversized.length) {
+        const a = bucket[bi];
+        const b = this.oversized[oi];
+        if (a < b) {
+          out.push(this.strokes[a]);
+          bi++;
+        } else if (b < a) {
+          out.push(this.strokes[b]);
+          oi++;
+        } else {
+          out.push(this.strokes[a]);
+          bi++;
+          oi++;
+        }
+      }
+      while (bi < bucket.length) out.push(this.strokes[bucket[bi++]]);
+      while (oi < this.oversized.length) out.push(this.strokes[this.oversized[oi++]]);
+    }
+
+    if (this._sectorQueryCache.size > 192) {
+      const oldest = this._sectorQueryCache.keys().next().value;
+      if (oldest !== undefined) this._sectorQueryCache.delete(oldest);
+    }
+    this._sectorQueryCache.set(key, { sig, list: out });
     return out;
+  }
+
+  _ensureVisitBuffer(total) {
+    if (!this._visitMarks || this._visitMarks.length < total) {
+      const nextCap = Math.max(total, this._visitMarks ? this._visitMarks.length * 2 : 1024);
+      this._visitMarks = new Uint32Array(nextCap);
+      this._visitGen = 1;
+      return this._visitMarks;
+    }
+    this._visitGen = (this._visitGen + 1) >>> 0;
+    if (this._visitGen === 0) {
+      this._visitMarks.fill(0);
+      this._visitGen = 1;
+    }
+    return this._visitMarks;
   }
 
   queryVisible(worldLeft, worldTop, worldRight, worldBottom) {
@@ -512,13 +556,14 @@ export class SpatialStrokeIndex {
       return this.strokes;
     }
 
-    const visited = new Uint8Array(total);
+    const visited = this._ensureVisitBuffer(total);
+    const gen = this._visitGen;
     const matchedIndices = [];
 
     for (let i = 0; i < this.oversized.length; i++) {
       const idx = this.oversized[i];
-      if (!visited[idx]) {
-        visited[idx] = 1;
+      if (visited[idx] !== gen) {
+        visited[idx] = gen;
         matchedIndices.push(idx);
       }
     }
@@ -529,8 +574,8 @@ export class SpatialStrokeIndex {
         if (!bucket) continue;
         for (let b = 0; b < bucket.length; b++) {
           const idx = bucket[b];
-          if (!visited[idx]) {
-            visited[idx] = 1;
+          if (visited[idx] !== gen) {
+            visited[idx] = gen;
             matchedIndices.push(idx);
           }
         }
@@ -1459,16 +1504,71 @@ function drawSprayAerosol(ctx, pts, toolId, colorArgb, sw, opacity, rand, zoom, 
  * an offscreen tile canvas so panning and flinging across huge murals blits 4–9 tiles/frame.
  */
 export class WallTileCache {
-  constructor(maxTiles = 48) {
+  constructor(maxTiles = 48, maxBytes = 96 * 1024 * 1024) {
     this.maxTiles = maxTiles;
+    this.maxBytes = maxBytes;
+    this.bytesUsed = 0;
     this.tiles = new Map();
+    this.hits = 0;
+    this.misses = 0;
+    this.evictions = 0;
+    this.bakedTotal = 0;
+    this.lastVisibleStrokes = 0;
+    this.lastActiveSectors = 0;
+  }
+
+  setBudgets(opts = null) {
+    if (!opts) return;
+    if (Number.isFinite(opts.maxTiles) && opts.maxTiles >= 8) {
+      this.maxTiles = Math.floor(opts.maxTiles);
+    }
+    if (Number.isFinite(opts.maxBytes) && opts.maxBytes >= 8 * 1024 * 1024) {
+      this.maxBytes = Math.floor(opts.maxBytes);
+    }
+    this._evictIfOverBudget();
+  }
+
+  getStats() {
+    return {
+      cachedTiles: this.tiles.size,
+      maxTiles: this.maxTiles,
+      bytesUsed: this.bytesUsed,
+      maxBytes: this.maxBytes,
+      hits: this.hits,
+      misses: this.misses,
+      evictions: this.evictions,
+      bakedTotal: this.bakedTotal,
+      lastVisibleStrokes: this.lastVisibleStrokes,
+      lastActiveSectors: this.lastActiveSectors
+    };
   }
 
   _releaseEntryCanvas(entry) {
+    if (entry && entry.bytes) {
+      this.bytesUsed = Math.max(0, this.bytesUsed - entry.bytes);
+      entry.bytes = 0;
+    }
     if (entry && entry.canvas) {
       entry.canvas.width = 0;
       entry.canvas.height = 0;
       entry.canvas = null;
+    }
+  }
+
+  _evictIfOverBudget(protectKey = null) {
+    while (this.tiles.size > this.maxTiles || (this.bytesUsed > this.maxBytes && this.tiles.size > 4)) {
+      let oldestKey = undefined;
+      for (const k of this.tiles.keys()) {
+        if (k !== protectKey) {
+          oldestKey = k;
+          break;
+        }
+      }
+      if (oldestKey === undefined) break;
+      const evicted = this.tiles.get(oldestKey);
+      this.tiles.delete(oldestKey);
+      this._releaseEntryCanvas(evicted);
+      this.evictions += 1;
     }
   }
 
@@ -1477,20 +1577,22 @@ export class WallTileCache {
       this._releaseEntryCanvas(entry);
     }
     this.tiles.clear();
+    this.bytesUsed = 0;
   }
 
-  _quantizeTilePx(zoom, dpr) {
+  _quantizeTilePx(zoom, dpr, maxTilePx = 896) {
     const raw = WALL_SECTOR_SIZE * zoom * Math.min(2, dpr || 1);
+    const cap = Math.max(384, Math.min(896, Number(maxTilePx) || 896));
     if (raw <= 384) return 384;
-    if (raw <= 640) return 640;
-    return 896;
+    if (raw <= 640) return Math.min(640, cap);
+    return cap;
   }
 
   /**
    * Renders all visible sectors using cached tile bitmaps. Returns true if handled via tiles,
    * or false if direct vector rendering is preferable (small wall, very high zoom, or many sectors).
    */
-  renderVisibleSectors(ctx, spatialIndex, viewW, viewH, camera, dpr, richGrain, highlightedIds) {
+  renderVisibleSectors(ctx, spatialIndex, viewW, viewH, camera, dpr, richGrain, highlightedIds, opts = null) {
     if (typeof document === "undefined" || !spatialIndex) return false;
     const total = spatialIndex.strokes ? spatialIndex.strokes.length : 0;
     if (total < 48 || camera.zoom > 2.2 || camera.zoom < 0.12) return false;
@@ -1510,12 +1612,16 @@ export class WallTileCache {
     const sectorCount = (maxSx - minSx + 1) * (maxSy - minSy + 1);
     if (sectorCount <= 0 || sectorCount > 28) return false;
 
-    const tilePx = this._quantizeTilePx(zoom, dpr);
+    const maxTilePx = opts?.maxTilePx || 896;
+    const bakeBudgetMs = Number.isFinite(opts?.bakeBudgetMs) ? opts.bakeBudgetMs : 7.0;
+    const tilePx = this._quantizeTilePx(zoom, dpr, maxTilePx);
     const tileZoom = tilePx / WALL_SECTOR_SIZE;
     const hasHighlights = Boolean(highlightedIds && highlightedIds.size > 0);
     const screenSectorSize = WALL_SECTOR_SIZE * zoom;
     const frameStartMs = typeof performance !== "undefined" ? performance.now() : Date.now();
     let bakedThisFrame = 0;
+    let visStrokeTotal = 0;
+    this.lastActiveSectors = sectorCount;
 
     for (let sx = minSx; sx <= maxSx; sx++) {
       for (let sy = minSy; sy <= maxSy; sy++) {
@@ -1528,7 +1634,7 @@ export class WallTileCache {
         if (hasHighlights) {
           sectorStrokes = spatialIndex.querySector(sx, sy);
           if (sectorStrokes.some((s) => highlightedIds.has(s.id))) {
-            // Render highlighted sector directly clipped so halo sits cleanly behind stroke
+            visStrokeTotal += sectorStrokes.length;
             const screenX = halfW + (sx * WALL_SECTOR_SIZE - camera.centerX) * zoom;
             const screenY = halfH + (sy * WALL_SECTOR_SIZE - camera.centerY) * zoom;
             ctx.save();
@@ -1545,10 +1651,12 @@ export class WallTileCache {
         }
 
         if (!entry || entry.sig !== sig) {
-          // 7ms frame bake budget (always bake at least 1 unseen tile per frame) to avoid pan hitches
+          this.misses += 1;
+          // Adaptive frame bake budget (always bake at least 1 unseen tile per frame when budget > 0)
           const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
-          if (bakedThisFrame >= 1 && nowMs - frameStartMs > 7.0) {
+          if (bakeBudgetMs <= 0 || (bakedThisFrame >= 1 && nowMs - frameStartMs > bakeBudgetMs)) {
             if (!sectorStrokes) sectorStrokes = spatialIndex.querySector(sx, sy);
+            visStrokeTotal += sectorStrokes.length;
             if (sectorStrokes.length > 0) {
               const screenX = halfW + (sx * WALL_SECTOR_SIZE - camera.centerX) * zoom;
               const screenY = halfH + (sy * WALL_SECTOR_SIZE - camera.centerY) * zoom;
@@ -1566,21 +1674,19 @@ export class WallTileCache {
           entry = this._bakeSectorEntry(sx, sy, tilePx, tileZoom, richGrain, sig, entry, spatialIndex, sectorStrokes);
           if (this.tiles.has(key)) this.tiles.delete(key);
           this.tiles.set(key, entry);
-          if (this.tiles.size > this.maxTiles) {
-            const oldestKey = this.tiles.keys().next().value;
-            if (oldestKey !== undefined) {
-              const evicted = this.tiles.get(oldestKey);
-              this.tiles.delete(oldestKey);
-              this._releaseEntryCanvas(evicted);
-            }
+          this._evictIfOverBudget(key);
+          if (!entry.empty && !entry.direct) {
+            bakedThisFrame += 1;
+            this.bakedTotal += 1;
           }
-          if (!entry.empty && !entry.direct) bakedThisFrame += 1;
         } else {
+          this.hits += 1;
           // LRU touch
           this.tiles.delete(key);
           this.tiles.set(key, entry);
         }
 
+        visStrokeTotal += entry.strokeCount || 0;
         if (entry.empty) continue;
 
         const screenX = halfW + (sx * WALL_SECTOR_SIZE - camera.centerX) * zoom;
@@ -1600,6 +1706,7 @@ export class WallTileCache {
         }
       }
     }
+    this.lastVisibleStrokes = visStrokeTotal;
     return true;
   }
 
@@ -1607,18 +1714,21 @@ export class WallTileCache {
     const sectorStrokes = preQueriedStrokes || spatialIndex.querySector(sx, sy);
     if (sectorStrokes.length === 0) {
       this._releaseEntryCanvas(existingEntry);
-      return { sig, empty: true, direct: false, canvas: null };
+      return { sig, empty: true, direct: false, canvas: null, bytes: 0, strokeCount: 0 };
     }
     const hasSpecialBlend = sectorStrokes.some((s) => s.blendMode && s.blendMode !== "normal");
     if (hasSpecialBlend) {
       this._releaseEntryCanvas(existingEntry);
-      return { sig, empty: false, direct: true, canvas: null };
+      return { sig, empty: false, direct: true, canvas: null, bytes: 0, strokeCount: sectorStrokes.length };
     }
+    const prevBytes = existingEntry?.bytes || 0;
+    const nextBytes = tilePx * tilePx * 4;
     const tileCanvas = existingEntry?.canvas || document.createElement("canvas");
     if (tileCanvas.width !== tilePx || tileCanvas.height !== tilePx) {
       tileCanvas.width = tilePx;
       tileCanvas.height = tilePx;
     }
+    this.bytesUsed = Math.max(0, this.bytesUsed - prevBytes) + nextBytes;
     const tctx = tileCanvas.getContext("2d");
     if (tctx) {
       tctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1632,15 +1742,15 @@ export class WallTileCache {
         drawStrokeTactile(tctx, s, tilePx, tilePx, tileCam, 1.2, richGrain);
       }
     }
-    return { sig, empty: false, direct: false, canvas: tileCanvas };
+    return { sig, empty: false, direct: false, canvas: tileCanvas, bytes: nextBytes, strokeCount: sectorStrokes.length };
   }
 
   /**
-   * Pre-warms up to maxTilesToBake non-empty sectors in the 1-sector ring around the viewport
-   * during idle slices so panning into nearby murals hits cached bitmaps immediately.
+   * Predictively pre-warms up to maxTilesToBake non-empty sectors around the viewport,
+   * prioritizing sectors aligned with the current camera navigation velocity vector.
    */
-  prewarmNeighborSectors(spatialIndex, viewW, viewH, camera, dpr, richGrain, maxTilesToBake = 2) {
-    if (typeof document === "undefined" || !spatialIndex) return 0;
+  prewarmNeighborSectors(spatialIndex, viewW, viewH, camera, dpr, richGrain, maxTilesToBake = 2, velX = 0, velY = 0, maxTilePx = 896) {
+    if (typeof document === "undefined" || !spatialIndex || maxTilesToBake <= 0) return 0;
     const total = spatialIndex.strokes ? spatialIndex.strokes.length : 0;
     if (total < 48 || camera.zoom > 2.2 || camera.zoom < 0.12) return 0;
     const halfW = viewW * 0.5;
@@ -1653,32 +1763,49 @@ export class WallTileCache {
     const sectorCount = (maxSx - minSx + 1) * (maxSy - minSy + 1);
     if (sectorCount <= 0 || sectorCount > 28) return 0;
 
-    const tilePx = this._quantizeTilePx(zoom, dpr);
+    const tilePx = this._quantizeTilePx(zoom, dpr, maxTilePx);
     const tileZoom = tilePx / WALL_SECTOR_SIZE;
-    let baked = 0;
+    const speed = Math.hypot(velX, velY);
+    const dirX = speed > 60 ? velX / speed : 0;
+    const dirY = speed > 60 ? velY / speed : 0;
+    const lookAhead = speed > 450 ? 2 : 1;
+    const centerSx = (minSx + maxSx) * 0.5;
+    const centerSy = (minSy + maxSy) * 0.5;
 
-    for (let sx = minSx - 1; sx <= maxSx + 1; sx++) {
-      for (let sy = minSy - 1; sy <= maxSy + 1; sy++) {
+    const candidates = [];
+    for (let sx = minSx - lookAhead; sx <= maxSx + lookAhead; sx++) {
+      for (let sy = minSy - lookAhead; sy <= maxSy + lookAhead; sy++) {
         if (sx >= minSx && sx <= maxSx && sy >= minSy && sy <= maxSy) continue;
+        const dx = sx - centerSx;
+        const dy = sy - centerSy;
+        const ringDist = Math.max(
+          sx < minSx ? minSx - sx : sx > maxSx ? sx - maxSx : 0,
+          sy < minSy ? minSy - sy : sy > maxSy ? sy - maxSy : 0
+        );
+        const dot = dirX !== 0 || dirY !== 0 ? (dx * dirX + dy * dirY) / Math.max(1, Math.hypot(dx, dy)) : 0;
+        // Ring 2 only considered if moving strongly in that direction
+        if (ringDist >= 2 && dot < 0.45) continue;
         const sig = spatialIndex.sectorSignature(sx, sy);
         const key = `${sx}_${sy}_${tilePx}_${richGrain ? 1 : 0}`;
         const existing = this.tiles.get(key);
         if (existing && existing.sig === sig) continue;
-        const entry = this._bakeSectorEntry(sx, sy, tilePx, tileZoom, richGrain, sig, existing, spatialIndex, null);
-        if (this.tiles.has(key)) this.tiles.delete(key);
-        this.tiles.set(key, entry);
-        if (this.tiles.size > this.maxTiles) {
-          const oldestKey = this.tiles.keys().next().value;
-          if (oldestKey !== undefined) {
-            const evicted = this.tiles.get(oldestKey);
-            this.tiles.delete(oldestKey);
-            this._releaseEntryCanvas(evicted);
-          }
-        }
-        if (!entry.empty && !entry.direct) {
-          baked += 1;
-          if (baked >= maxTilesToBake) return baked;
-        }
+        const score = (ringDist === 1 ? 10 : 2) + dot * 8 - Math.hypot(dx, dy) * 0.25;
+        candidates.push({ sx, sy, key, sig, existing, score });
+      }
+    }
+    if (candidates.length === 0) return 0;
+    candidates.sort((a, b) => b.score - a.score);
+
+    let baked = 0;
+    for (const c of candidates) {
+      const entry = this._bakeSectorEntry(c.sx, c.sy, tilePx, tileZoom, richGrain, c.sig, c.existing, spatialIndex, null);
+      if (this.tiles.has(c.key)) this.tiles.delete(c.key);
+      this.tiles.set(c.key, entry);
+      this._evictIfOverBudget(c.key);
+      if (!entry.empty && !entry.direct) {
+        baked += 1;
+        this.bakedTotal += 1;
+        if (baked >= maxTilesToBake) return baked;
       }
     }
     return baked;

@@ -1,5 +1,6 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=52";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=53";
 import { createTvPaintersController } from "./tv-painters.js?v=1";
+import { AdaptiveFidelityController, PerfDiagnostics } from "./perf-engine.js?v=1";
 import { prepareSelectionSvgDownload } from "./svg-export.js?v=3";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=27";
 import { StudioSoundEngine } from "./studio-audio.js?v=43";
@@ -1395,7 +1396,22 @@ function saveStrokeCacheNow() {
 
 function scheduleSaveStrokeCache() {
   if (state.wallCacheSaveTimer) clearTimeout(state.wallCacheSaveTimer);
-  state.wallCacheSaveTimer = setTimeout(saveStrokeCacheNow, 1200);
+  const delayMs = drawingActive ? 3500 : 1200;
+  state.wallCacheSaveTimer = setTimeout(() => {
+    state.wallCacheSaveTimer = null;
+    if (drawingActive) {
+      scheduleSaveStrokeCache();
+      return;
+    }
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(() => {
+        if (!drawingActive) saveStrokeCacheNow();
+        else scheduleSaveStrokeCache();
+      }, { timeout: 1500 });
+    } else {
+      saveStrokeCacheNow();
+    }
+  }, delayMs);
 }
 
 async function fetchArchiveIndexMeta(cacheBucket) {
@@ -1580,6 +1596,8 @@ function syncActiveSectorSubscription() {
   }
 }
 
+let sectorFetchGeneration = 0;
+
 async function fetchVisibleSectorsNow(forceRefresh = false) {
   if (!cloud.configured || !cloud.initialized) return;
   // Strictly skip per-sector fetches unless the fallback cold bootstrap hit WALL_GLOBAL_LIMIT
@@ -1592,11 +1610,17 @@ async function fetchVisibleSectorsNow(forceRefresh = false) {
   });
   if (targets.length === 0) return;
 
+  const myGen = ++sectorFetchGeneration;
+  const visibleSet = new Set(visibleIds);
   for (const id of targets) state.pendingSectorFetches.add(id);
   try {
     const results = await Promise.all(
       targets.map(async (chunkId) => {
         try {
+          if (myGen !== sectorFetchGeneration && !visibleSet.has(chunkId)) {
+            cloud.stats.abortedFetches += 1;
+            return null;
+          }
           const strokes = await cloud.fetchSectorStrokes(chunkId, uid);
           return [chunkId, strokes];
         } catch {
@@ -1612,9 +1636,11 @@ async function fetchVisibleSectorsNow(forceRefresh = false) {
     }
     if (updated) {
       rebuildMergedCloudStrokes();
-      renderCanvas();
-      renderHUD();
-      if (state.activeModal === "atlas") renderModal();
+      if (myGen === sectorFetchGeneration || results.some((e) => e && computeVisibleSectorIds(5).includes(e[0]))) {
+        renderCanvas();
+        renderHUD();
+        if (state.activeModal === "atlas") renderModal();
+      }
     }
   } finally {
     for (const id of targets) state.pendingSectorFetches.delete(id);
@@ -1624,6 +1650,7 @@ async function fetchVisibleSectorsNow(forceRefresh = false) {
 function scheduleViewportSectorLoad() {
   if (!cloud.configured || !cloud.initialized || state.listenersSleeping || !state.wallIsCapped) return;
   if (state.sectorLoadTimer) clearTimeout(state.sectorLoadTimer);
+  sectorFetchGeneration += 1;
   state.sectorLoadTimer = setTimeout(() => {
     state.sectorLoadTimer = null;
     if (state.listenersSleeping || !state.wallIsCapped) return;
@@ -1631,24 +1658,121 @@ function scheduleViewportSectorLoad() {
   }, 550);
 }
 
+// Optimistic local strokes drawn immediately before Firestore ACK
+let optimisticPublicStrokes = [];
+let optimisticStudioStrokes = [];
+let optimisticStrokeCommitChain = Promise.resolve();
+let activeStrokesCache = { key: "", list: [] };
+let hasMyStrokeCache = { ref: null, len: -1, lastId: "", myId: "", value: false };
+let lastSpatialVisibleCount = 0;
+
 function activeStrokes() {
   if (isInPrivateStudio()) {
-    return state.studioStrokes;
+    const base = state.studioStrokes;
+    const activeId = state.activeSpace;
+    const opt = optimisticStudioStrokes;
+    if (opt.length === 0) return base;
+    const baseLen = base.length;
+    const baseLast = baseLen > 0 ? base[baseLen - 1]?.id || "" : "";
+    const optLast = opt[opt.length - 1]?.id || "";
+    const cacheKey = `st|${activeId}|${baseLen}|${baseLast}|${opt.length}|${optLast}`;
+    if (activeStrokesCache.key === cacheKey) return activeStrokesCache.list;
+    const pendingForStudio = opt.filter((s) => s._studioId === activeId);
+    if (pendingForStudio.length === 0) {
+      activeStrokesCache = { key: cacheKey, list: base };
+      return base;
+    }
+    const existingIds = new Set();
+    for (let i = Math.max(0, baseLen - 200); i < baseLen; i++) existingIds.add(base[i]?.id);
+    const merged = base.concat(pendingForStudio.filter((s) => !existingIds.has(s.id)));
+    activeStrokesCache = { key: cacheKey, list: merged };
+    return merged;
   }
+
   const cloudCombined = state.mergedCloudStrokes;
+  const cloudLen = cloudCombined.length;
+  const cloudLast = cloudLen > 0 ? cloudCombined[cloudLen - 1]?.id || "" : "";
+  const opt = optimisticPublicStrokes;
+  const optKey = opt.length > 0 ? `${opt.length}:${opt[opt.length - 1]?.id || ""}` : "0";
+
   if (state.user) {
-    const blocked = new Set(activeProfile().blockedUserIds || []);
-    return blocked.size ? cloudCombined.filter((s) => !blocked.has(s.userId)) : cloudCombined;
+    const blockedArr = activeProfile().blockedUserIds || [];
+    const blockedKey = blockedArr.length > 0 ? blockedArr.join(",") : "";
+    if (blockedArr.length === 0 && opt.length === 0) return cloudCombined;
+    const cacheKey = `u|${state.user.uid}|${cloudLen}|${cloudLast}|${blockedKey}|${optKey}`;
+    if (activeStrokesCache.key === cacheKey) return activeStrokesCache.list;
+    let base = cloudCombined;
+    if (blockedArr.length > 0) {
+      const blocked = new Set(blockedArr);
+      base = cloudCombined.filter((s) => !blocked.has(s.userId));
+    }
+    if (opt.length > 0) {
+      const existingIds = new Set();
+      for (let i = Math.max(0, base.length - 200); i < base.length; i++) existingIds.add(base[i]?.id);
+      base = base.concat(opt.filter((s) => !existingIds.has(s.id)));
+    }
+    activeStrokesCache = { key: cacheKey, list: base };
+    return base;
   }
+
   if (state.wallGazer) {
-    return cloudCombined.length ? cloudCombined : localStore.strokes;
+    return cloudLen ? cloudCombined : localStore.strokes;
   }
-  const publishedSet = new Set(localStore.publishedIds || []);
-  const pendingLocal = localStore.strokes.filter((s) => !publishedSet.has(s.id));
-  return cloudCombined.length ? [...cloudCombined, ...pendingLocal] : localStore.strokes;
+
+  const loc = localStore.strokes;
+  const pubIds = localStore.publishedIds || [];
+  const locLast = loc.length > 0 ? loc[loc.length - 1]?.id || "" : "";
+  const cacheKey = `g|${cloudLen}|${cloudLast}|${loc.length}|${locLast}|${pubIds.length}`;
+  if (activeStrokesCache.key === cacheKey) return activeStrokesCache.list;
+  let result;
+  if (!cloudLen) {
+    result = loc;
+  } else if (loc.length === 0) {
+    result = cloudCombined;
+  } else {
+    const publishedSet = new Set(pubIds);
+    const pendingLocal = loc.filter((s) => !publishedSet.has(s.id));
+    result = pendingLocal.length > 0 ? cloudCombined.concat(pendingLocal) : cloudCombined;
+  }
+  activeStrokesCache = { key: cacheKey, list: result };
+  return result;
 }
 
-const wallTileCache = new WallTileCache(48);
+const adaptiveFidelity = new AdaptiveFidelityController();
+const wallTileCache = new WallTileCache(
+  adaptiveFidelity.hardware.maxTiles,
+  adaptiveFidelity.hardware.maxTileBytes
+);
+const perfSparkScratch = [];
+const perfDiagnostics = new PerfDiagnostics(() => {
+  const tileStats = wallTileCache.getStats();
+  const dbStats = cloud.getStats();
+  const pct = adaptiveFidelity.getPercentiles();
+  const strokes = activeStrokes();
+  return {
+    p50Ms: pct.p50Ms,
+    p95Ms: pct.p95Ms,
+    p99Ms: pct.p99Ms,
+    inputLatencyMs: adaptiveFidelity.getAverageInputLatency(),
+    tier: adaptiveFidelity.tier,
+    phase: adaptiveFidelity.phase,
+    visibleStrokes: lastSpatialVisibleCount || tileStats.lastVisibleStrokes,
+    totalStrokes: strokes.length,
+    activeSectors: tileStats.lastActiveSectors,
+    cachedTiles: tileStats.cachedTiles,
+    tileHits: tileStats.hits,
+    tileMisses: tileStats.misses,
+    tileEvictions: tileStats.evictions,
+    tileBytes: tileStats.bytesUsed,
+    maxTileBytes: tileStats.maxBytes,
+    pendingOps: dbStats.pendingOps + optimisticPublicStrokes.length + optimisticStudioStrokes.length,
+    listeners: dbStats.listeners,
+    dbReads: dbStats.reads,
+    dbWrites: dbStats.writes,
+    snapshots: dbStats.snapshots,
+    sparkline: adaptiveFidelity.getRecentSparkline(perfSparkScratch)
+  };
+});
 let spatialIndexCache = { len: -1, firstId: "", lastId: "", midId: "", index: null };
 function getSpatialIndex(strokes) {
   const len = strokes.length;
@@ -1696,12 +1820,24 @@ function strokesRemaining(p = activeProfile()) {
   return Math.max(0, maxStrokesPerHour(p) - effectiveStrokesThisHour(p));
 }
 
+let unpublishedLocalCache = { strokesLen: -1, lastId: "", pubLen: -1, count: 0 };
 function countUnpublishedLocalStrokes() {
-  const publishedSet = new Set(localStore.publishedIds || []);
-  let count = 0;
-  for (const s of localStore.strokes || []) {
-    if (!publishedSet.has(s.id)) count += 1;
+  const list = localStore.strokes || [];
+  const pub = localStore.publishedIds || [];
+  const lastId = list.length > 0 ? list[list.length - 1]?.id || "" : "";
+  if (
+    unpublishedLocalCache.strokesLen === list.length &&
+    unpublishedLocalCache.lastId === lastId &&
+    unpublishedLocalCache.pubLen === pub.length
+  ) {
+    return unpublishedLocalCache.count;
   }
+  const publishedSet = new Set(pub);
+  let count = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (!publishedSet.has(list[i].id)) count += 1;
+  }
+  unpublishedLocalCache = { strokesLen: list.length, lastId, pubLen: pub.length, count };
   return count;
 }
 
@@ -1736,10 +1872,11 @@ function showNotice(msg, options = {}) {
   renderHUD();
 }
 
-let populatedSectorCache = { strokesRef: null, len: -1, lastId: "", map: new Map() };
+let populatedSectorCache = { strokesRef: null, len: -1, firstId: "", lastId: "", map: new Map() };
 
 function getPopulatedSectorMap(strokes = activeStrokes()) {
   const len = Array.isArray(strokes) ? strokes.length : 0;
+  const firstId = len > 0 ? String(strokes[0]?.id || "") : "";
   const lastId = len > 0 ? String(strokes[len - 1]?.id || "") : "";
   if (
     populatedSectorCache.strokesRef === strokes &&
@@ -1748,9 +1885,9 @@ function getPopulatedSectorMap(strokes = activeStrokes()) {
   ) {
     return populatedSectorCache.map;
   }
-  const sectors = new Map();
-  for (const s of strokes) {
-    if (!s) continue;
+
+  const addStrokeToMap = (sectors, s) => {
+    if (!s) return;
     const hasBounds = Number.isFinite(Number(s.minX)) && Number.isFinite(Number(s.maxX)) &&
       Number.isFinite(Number(s.minY)) && Number.isFinite(Number(s.maxY));
     const cx = hasBounds
@@ -1771,8 +1908,28 @@ function getPopulatedSectorMap(strokes = activeStrokes()) {
     rec.sumX += cx;
     rec.sumY += cy;
     rec.count += 1;
+  };
+
+  // O(k) incremental tail append when new strokes arrive at the end
+  if (
+    populatedSectorCache.len > 0 &&
+    len > populatedSectorCache.len &&
+    firstId === populatedSectorCache.firstId &&
+    String(strokes[populatedSectorCache.len - 1]?.id || "") === populatedSectorCache.lastId
+  ) {
+    const sectors = populatedSectorCache.map;
+    for (let i = populatedSectorCache.len; i < len; i++) {
+      addStrokeToMap(sectors, strokes[i]);
+    }
+    populatedSectorCache = { strokesRef: strokes, len, firstId, lastId, map: sectors };
+    return sectors;
   }
-  populatedSectorCache = { strokesRef: strokes, len, lastId, map: sectors };
+
+  const sectors = new Map();
+  for (let i = 0; i < len; i++) {
+    addStrokeToMap(sectors, strokes[i]);
+  }
+  populatedSectorCache = { strokesRef: strokes, len, firstId, lastId, map: sectors };
   return sectors;
 }
 
@@ -2851,13 +3008,16 @@ function cancelIdleTilePrewarm() {
 
 function scheduleIdleTilePrewarm() {
   cancelIdleTilePrewarm();
-  if (state.draftPoints.length > 0 || state.selectionBox || state.zoomBox) return;
+  if (document.hidden || state.draftPoints.length > 0 || state.selectionBox || state.zoomBox) return;
   const run = () => {
     idlePrewarmHandle = null;
     idlePrewarmUsingRic = false;
-    if (state.draftPoints.length > 0 || state.selectionBox || state.zoomBox) return;
+    if (document.hidden || state.draftPoints.length > 0 || state.selectionBox || state.zoomBox) return;
+    const profile = adaptiveFidelity.getRenderProfile(perfSettings().richSurfaceGrain, perfSettings().frostedOverlays !== false);
+    if (profile.prewarmBudget <= 0) return;
     const strokes = activeStrokes();
     if (strokes.length < 48) return;
+    adaptiveFidelity.decayVelocity(performance.now());
     const spatialIndex = getSpatialIndex(strokes);
     const baked = wallTileCache.prewarmNeighborSectors(
       spatialIndex,
@@ -2865,8 +3025,11 @@ function scheduleIdleTilePrewarm() {
       viewH,
       state.camera,
       viewDpr,
-      perfSettings().richSurfaceGrain,
-      2
+      profile.richGrain,
+      profile.prewarmBudget,
+      adaptiveFidelity.velX,
+      adaptiveFidelity.velY,
+      profile.maxTilePx
     );
     if (baked > 0) {
       scheduleIdleTilePrewarm();
@@ -2962,7 +3125,32 @@ function getHighlightedStrokeIds(strokes, spatialIndex = null) {
   return ids;
 }
 
+let pendingInputLatencyStartMs = 0;
+
 function renderCanvas(options = null) {
+  const frameStartMs = performance.now();
+  const isNavigating = Boolean(
+    panInertiaRaf !== null ||
+    wheelZoomRaf !== null ||
+    state.cameraGlideRaf !== null ||
+    activeStencilHandle ||
+    activeGuideHandle ||
+    (activePointers.size > 0 && !drawingActive)
+  );
+  adaptiveFidelity.setPhase(
+    document.hidden
+      ? "hidden"
+      : drawingActive || state.draftPoints.length > 0
+        ? "drawing"
+        : isNavigating
+          ? "navigating"
+          : state.wallGazer
+            ? "gazing"
+            : "idle"
+  );
+  adaptiveFidelity.recordCameraSample(state.camera.centerX, state.camera.centerY, frameStartMs);
+  const fidelity = adaptiveFidelity.getRenderProfile(perfSettings().richSurfaceGrain, perfSettings().frostedOverlays !== false);
+
   const skipMinimap = Boolean(options?.skipMinimap);
   if (renderRafId !== null) {
     cancelAnimationFrame(renderRafId);
@@ -2971,7 +3159,7 @@ function renderCanvas(options = null) {
     pendingRenderMinimap = false;
   }
 
-  const richGrain = perfSettings().richSurfaceGrain;
+  const richGrain = fidelity.richGrain;
   const surfaceTone = activeSurfaceTone();
   const strokes = activeStrokes();
   const lastStrokeId = strokes.length > 0 ? (strokes[strokes.length - 1]?.id || "") : "";
@@ -3030,7 +3218,8 @@ function renderCanvas(options = null) {
       state.camera,
       viewDpr,
       richGrain,
-      highlightedIds
+      highlightedIds,
+      { bakeBudgetMs: fidelity.tileBakeBudgetMs, maxTilePx: fidelity.maxTilePx }
     );
 
     if (!renderedViaTiles) {
@@ -3043,6 +3232,7 @@ function renderCanvas(options = null) {
         state.camera.centerX + halfWorldW + worldPad,
         state.camera.centerY + halfWorldH + worldPad
       );
+      lastSpatialVisibleCount = visibleStrokes.length;
 
       if (highlightedIds && highlightedIds.size > 0) {
         drawHighlightHalo(targetCtx, visibleStrokes, highlightedIds, viewW, viewH, state.camera);
@@ -3051,6 +3241,8 @@ function renderCanvas(options = null) {
       for (const s of visibleStrokes) {
         drawStrokeTactile(targetCtx, s, viewW, viewH, state.camera, 1.2, richGrain);
       }
+    } else {
+      lastSpatialVisibleCount = wallTileCache.lastVisibleStrokes;
     }
 
     if (canUseStaticCache) {
@@ -3253,15 +3445,7 @@ function renderCanvas(options = null) {
 
   const overlayBlurOpts = {
     frostedBlur: perfSettings().frostedOverlays !== false,
-    fastBlur: Boolean(
-      activeStencilHandle ||
-      activeGuideHandle ||
-      drawingActive ||
-      activePointers.size > 0 ||
-      panInertiaRaf !== null ||
-      wheelZoomRaf !== null ||
-      state.cameraGlideRaf !== null
-    )
+    fastBlur: Boolean(fidelity.fastBackdropBlur)
   };
   if (!state.wallGazer && state.activeStencil) {
     drawActiveStencilOverlay(ctx, state.activeStencil, viewW, viewH, state.camera, overlayBlurOpts);
@@ -3390,6 +3574,13 @@ function renderCanvas(options = null) {
 
   if (draftCount === 0 && strokes.length >= 48) {
     scheduleIdleTilePrewarm();
+  }
+
+  const frameEndMs = performance.now();
+  adaptiveFidelity.recordFrame(frameEndMs - frameStartMs, frameEndMs);
+  if (pendingInputLatencyStartMs > 0) {
+    adaptiveFidelity.recordInputLatency(frameEndMs - pendingInputLatencyStartMs);
+    pendingInputLatencyStartMs = 0;
   }
 }
 
@@ -3613,6 +3804,7 @@ function startPanInertia(vxPxPerSec, vyPxPerSec) {
   let vy = vyPxPerSec * clampScale;
   let lastTs = performance.now();
 
+  let lastHudSyncMs = 0;
   const step = (now) => {
     const dt = Math.min(0.05, Math.max(0.004, (now - lastTs) / 1000));
     lastTs = now;
@@ -3623,12 +3815,16 @@ function startPanInertia(vxPxPerSec, vyPxPerSec) {
     state.camera.centerY = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, state.camera.centerY - dy / state.camera.zoom));
     vx *= decay;
     vy *= decay;
-    renderCanvas();
-    renderHUD();
+    renderCanvas({ skipMinimap: now - lastHudSyncMs < 48 });
+    if (now - lastHudSyncMs >= 48) {
+      lastHudSyncMs = now;
+      renderHUD();
+    }
     if (Math.hypot(vx, vy) > 14) {
       panInertiaRaf = requestAnimationFrame(step);
     } else {
       panInertiaRaf = null;
+      renderHUD();
       scheduleViewportSave();
       if (state.activeGuide || state.activeStencil) renderCanvas();
     }
@@ -4234,59 +4430,108 @@ async function finishDraftStroke() {
       );
       return;
     }
-    try {
-      const authorName = sanitizeCustomArtistName(profile.artistName, "Wall Artist");
-      const created = await cloud.commitPrivateStroke(activeStudio.id, state.user.uid, authorName, payload);
-      clearUnlockCelebrationIfUsed(strokeUnlockUse);
-      recordRecentMark(markCenterX, markCenterY, state.camera.zoom, payload.toolId);
-      if (!state.studioStrokes.some((s) => s.id === created.id)) {
-        state.studioStrokes = [...state.studioStrokes, created];
-        state.studioWatermarkMs = computeWatermarkMs(state.studioStrokes, state.studioWatermarkMs);
-        saveStudioCache(activeStudio.id, state.studioStrokes, state.studioWatermarkMs);
-      }
-    } catch (err) {
-      if (!handlePotentialServerQuotaError(err)) {
-        showNotice(err?.message || "Could not save stroke to private studio.");
-      }
-    }
+    const studioId = activeStudio.id;
+    const authorName = sanitizeCustomArtistName(profile.artistName, "Wall Artist");
+    const optId = `ps_${Date.now()}_${Math.floor(10000 + Math.random() * 89999)}`;
+    const optStroke = {
+      id: optId,
+      userId: state.user.uid,
+      authorName,
+      visibility: "private",
+      chunkId: chunkIdFor(xs[0], ys[0]),
+      createdAtMs: Date.now(),
+      _studioId: studioId,
+      ...payload
+    };
+    optimisticStudioStrokes = [...optimisticStudioStrokes, optStroke];
+    clearUnlockCelebrationIfUsed(strokeUnlockUse);
+    recordRecentMark(markCenterX, markCenterY, state.camera.zoom, payload.toolId);
     renderCanvas();
     renderHUD();
+
+    optimisticStrokeCommitChain = optimisticStrokeCommitChain.then(async () => {
+      try {
+        const created = await cloud.commitPrivateStroke(studioId, state.user.uid, authorName, payload, optId);
+        optimisticStudioStrokes = optimisticStudioStrokes.filter((s) => s.id !== optId);
+        if (state.activeSpace === studioId && !state.studioStrokes.some((s) => s.id === created.id)) {
+          state.studioStrokes = [...state.studioStrokes, created];
+          state.studioWatermarkMs = computeWatermarkMs(state.studioStrokes, state.studioWatermarkMs);
+          saveStudioCache(studioId, state.studioStrokes, state.studioWatermarkMs);
+        }
+      } catch (err) {
+        optimisticStudioStrokes = optimisticStudioStrokes.filter((s) => s.id !== optId);
+        if (!handlePotentialServerQuotaError(err)) {
+          showNotice(err?.message || "Could not save stroke to private studio.");
+        }
+        renderCanvas();
+        renderHUD();
+      }
+    });
     return;
   }
 
   if (state.user && state.cloudProfile) {
-    try {
-      const createdId = await cloud.commitStroke(state.user.uid, state.cloudProfile, payload, bucket, todayUtc, yesterdayUtc);
-      clearUnlockCelebrationIfUsed(strokeUnlockUse);
-      recordRecentMark(markCenterX, markCenterY, state.camera.zoom, payload.toolId);
-      if (!perfSettings().liveWallStream) {
-        state.cloudStrokes = [
-          ...state.cloudStrokes,
-          {
-            id: createdId,
-            userId: state.user.uid,
-            authorName: sanitizeCustomArtistName(state.cloudProfile.artistName, "Wall Artist"),
-            visibility: "public",
-            chunkId: chunkIdFor(xs[0], ys[0]),
-            ...payload
+    const uid = state.user.uid;
+    const authorName = sanitizeCustomArtistName(state.cloudProfile.artistName, "Wall Artist");
+    const optId = `w_${Date.now()}_${Math.floor(10000 + Math.random() * 89999)}`;
+    const optStroke = {
+      id: optId,
+      userId: uid,
+      authorName,
+      visibility: "public",
+      chunkId: chunkIdFor(xs[0], ys[0]),
+      createdAtMs: Date.now(),
+      ...payload
+    };
+    // Optimistically draw immediately without waiting for Firestore network ACK
+    optimisticPublicStrokes = [...optimisticPublicStrokes, optStroke];
+    clearUnlockCelebrationIfUsed(strokeUnlockUse);
+    recordRecentMark(markCenterX, markCenterY, state.camera.zoom, payload.toolId);
+    const estNextTotal = Number(state.cloudProfile.totalStrokes || 0) + optimisticPublicStrokes.length;
+    const estNextDays = state.cloudProfile.lastActiveDay !== todayUtc
+      ? Number(state.cloudProfile.activeDays || 0) + 1
+      : Number(state.cloudProfile.activeDays || 0);
+    const unlockedNow = DRAWING_TOOLS.find((t) => !prevUnlocked.has(t.id) && isToolUnlocked(t, estNextTotal, estNextDays));
+    const unlockedMasterNow = !prevMasterUnlocked && isMasterPaletteUnlocked(estNextTotal, estNextDays);
+    if (unlockedNow) state.newlyUnlockedTool = unlockedNow;
+    if (unlockedMasterNow) state.newlyUnlockedMasterPigments = true;
+    renderCanvas();
+    renderHUD();
+
+    // Serialize Firestore writes FIFO so rapid consecutive strokes never collide on profile counters
+    optimisticStrokeCommitChain = optimisticStrokeCommitChain.then(async () => {
+      try {
+        const liveProfile = state.cloudProfile || profile;
+        const createdId = await cloud.commitStroke(uid, liveProfile, payload, bucket, todayUtc, yesterdayUtc, optId);
+        optimisticPublicStrokes = optimisticPublicStrokes.filter((s) => s.id !== optId);
+        if (!perfSettings().liveWallStream) {
+          if (!state.cloudStrokes.some((s) => s.id === createdId)) {
+            state.cloudStrokes = [...state.cloudStrokes, { ...optStroke, id: createdId }];
+            rebuildMergedCloudStrokes();
           }
-        ];
-        rebuildMergedCloudStrokes();
+        } else if (state.cloudProfile) {
+          // Keep optimistic profile counters advancing cleanly before snapshot arrives
+          const curUsed = state.cloudProfile.hourBucket === bucket ? Number(state.cloudProfile.strokesThisHour || 0) : 0;
+          state.cloudProfile = {
+            ...state.cloudProfile,
+            totalStrokes: Number(state.cloudProfile.totalStrokes || 0) + 1,
+            hourBucket: bucket,
+            strokesThisHour: curUsed + 1,
+            lastActiveDay: todayUtc
+          };
+        }
+        renderHUD();
+      } catch (err) {
+        optimisticPublicStrokes = optimisticPublicStrokes.filter((s) => s.id !== optId);
+        if (!handlePotentialServerQuotaError(err)) {
+          showNotice(err?.message || "Could not sync stroke.");
+        }
+        renderCanvas();
+        renderHUD();
       }
-      const nextTotal = Number(state.cloudProfile.totalStrokes || 0) + 1;
-      const nextDays = state.cloudProfile.lastActiveDay !== todayUtc
-        ? Number(state.cloudProfile.activeDays || 0) + 1
-        : Number(state.cloudProfile.activeDays || 0);
-      const unlockedNow = DRAWING_TOOLS.find((t) => !prevUnlocked.has(t.id) && isToolUnlocked(t, nextTotal, nextDays));
-      const unlockedMasterNow = !prevMasterUnlocked && isMasterPaletteUnlocked(nextTotal, nextDays);
-      if (unlockedNow) state.newlyUnlockedTool = unlockedNow;
-      if (unlockedMasterNow) state.newlyUnlockedMasterPigments = true;
-    } catch (err) {
-      if (!handlePotentialServerQuotaError(err)) {
-        showNotice(err?.message || "Could not sync stroke.");
-      }
-    }
-  } else {
+    });
+    return;
+  }
     const used = effectiveStrokesThisHour();
     const maxHr = maxStrokesPerHour();
     if (used >= maxHr) {
@@ -4348,7 +4593,6 @@ async function finishDraftStroke() {
       dismissLocalSignInNudge(nowMs);
       openModal("local_signin_nudge");
     }
-  }
 
   renderCanvas();
   renderHUD();
@@ -5064,7 +5308,10 @@ if (window.PointerEvent) {
       if (state.selectedTool?.isSprayTool) {
         sprayHoldAnchor = screenToWorld(e.clientX, e.clientY);
       }
-      if (added) scheduleRender({ hud: false, minimap: false });
+      if (added) {
+        if (pendingInputLatencyStartMs === 0) pendingInputLatencyStartMs = performance.now();
+        scheduleRender({ hud: false, minimap: false });
+      }
     } else if (effectiveMode === "pan") {
       const nowTs = performance.now();
       const dt = Math.max(0.004, (nowTs - panLastMoveTs) / 1000);
@@ -6277,7 +6524,24 @@ function renderHUD() {
   }
 
   const myId = state.user ? state.user.uid : localStore.deviceId;
-  const hasMyStroke = activeStrokes().some((s) => s.userId === myId);
+  const curStrokes = activeStrokes();
+  const curLastId = curStrokes.length > 0 ? curStrokes[curStrokes.length - 1]?.id || "" : "";
+  if (
+    hasMyStrokeCache.ref !== curStrokes ||
+    hasMyStrokeCache.len !== curStrokes.length ||
+    hasMyStrokeCache.lastId !== curLastId ||
+    hasMyStrokeCache.myId !== myId
+  ) {
+    let found = false;
+    for (let i = curStrokes.length - 1; i >= 0; i--) {
+      if (curStrokes[i]?.userId === myId) {
+        found = true;
+        break;
+      }
+    }
+    hasMyStrokeCache = { ref: curStrokes, len: curStrokes.length, lastId: curLastId, myId, value: found };
+  }
+  const hasMyStroke = hasMyStrokeCache.value;
   elUndoBtn.classList.toggle("hidden", state.wallGazer);
   elUndoBtn.disabled = !hasMyStroke || readOnlySpace || restoring || undoInFlight || redoInFlight;
   if (elRedoBtn) {
@@ -12221,6 +12485,10 @@ function resetSignedOutUserState() {
   state.studioStrokes = [];
   state.studioBookmarks = [];
   state.studioWatermarkMs = 0;
+  optimisticPublicStrokes = [];
+  optimisticStudioStrokes = [];
+  activeStrokesCache = { key: "", list: [] };
+  hasMyStrokeCache = { ref: null, len: -1, lastId: "", myId: "", value: false };
   state.redoStack = [];
   state.managingStudioId = null;
   state.confirmDeleteStudioId = null;
@@ -12270,7 +12538,9 @@ function resumeForegroundResources() {
 }
 
 document.addEventListener("visibilitychange", () => {
+  perfDiagnostics.onVisibilityChange(document.hidden);
   if (document.hidden) {
+    adaptiveFidelity.setPhase("hidden");
     if (state.galleryStroll) {
       stopGalleryStroll(false);
     }
@@ -12298,6 +12568,7 @@ document.addEventListener("visibilitychange", () => {
       }, BG_TAB_LISTENER_SLEEP_MS);
     }
   } else {
+    adaptiveFidelity.setPhase(state.wallGazer ? "gazing" : "idle");
     resumeForegroundResources();
   }
 });
@@ -13085,6 +13356,15 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (!e.repeat && !state.wallGazer) {
       undoLastStroke();
+    }
+    return;
+  }
+
+  // Alt+Shift+P -> Hidden developer-only performance diagnostics overlay
+  if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && (e.code === "KeyP" || e.key.toLowerCase() === "p")) {
+    e.preventDefault();
+    if (!e.repeat) {
+      perfDiagnostics.toggle();
     }
     return;
   }
