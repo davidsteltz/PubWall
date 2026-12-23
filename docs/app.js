@@ -9367,6 +9367,7 @@ function renderModal(options = {}) {
         <span>${escapeHtml(formatWebVersionLabel())}</span>
         <span class="studio-version-hint" id="studio-version-hint">Tap to copy support info</span>
       </button>
+      <div class="studio-colophon">PubWall.art by <a href="https://steltzdesign.com" target="_blank" rel="noopener noreferrer">Steltz Design</a></div>
     `;
   } else if (state.activeModal === "atlas") {
     const strokes = activeStrokes();

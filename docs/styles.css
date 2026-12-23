@@ -2558,7 +2558,9 @@ body.stroke-live .hud-right *,
 body.stroke-live .hud-bottom,
 body.stroke-live .hud-bottom *,
 body.stroke-live .minimap-card,
-body.stroke-live .minimap-card * {
+body.stroke-live .minimap-card *,
+body.stroke-live .wall-colophon,
+body.stroke-live .wall-colophon * {
   pointer-events: none !important;
 }
 
@@ -2566,7 +2568,8 @@ body.stroke-live .minimap-card * {
 body.hud-flow-dim .hud-top,
 body.hud-flow-dim .hud-right,
 body.hud-flow-dim .hud-bottom,
-body.hud-flow-dim .minimap-card {
+body.hud-flow-dim .minimap-card,
+body.hud-flow-dim .wall-colophon {
   opacity: 0.22;
 }
 
@@ -2723,6 +2726,62 @@ body.stroke-live .minimap-card.hud-edge-hide {
   font-weight: 500;
   letter-spacing: 0.01em;
   color: var(--muted);
+}
+
+.studio-colophon {
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 2px 8px 4px;
+}
+
+.studio-colophon a {
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1px solid rgba(35, 29, 25, 0.22);
+}
+
+.studio-colophon a:hover,
+.studio-colophon a:focus-visible {
+  color: var(--espresso);
+  border-bottom-color: currentColor;
+}
+
+.wall-colophon {
+  position: fixed;
+  left: 14px;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  z-index: 12;
+  font-size: 11px;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  color: rgba(35, 29, 25, 0.56);
+  background: rgba(251, 248, 242, 0.55);
+  padding: 4px 9px;
+  border-radius: 999px;
+  transition: opacity 0.22s ease, color 0.16s ease, background 0.16s ease;
+}
+
+.wall-colophon a {
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1px solid rgba(35, 29, 25, 0.24);
+}
+
+.wall-colophon:hover {
+  color: rgba(35, 29, 25, 0.88);
+  background: rgba(251, 248, 242, 0.84);
+}
+
+.wall-colophon a:hover,
+.wall-colophon a:focus-visible {
+  border-bottom-color: currentColor;
+}
+
+@media (max-width: 999px) {
+  .wall-colophon {
+    display: none;
+  }
 }
 
 .refresh-btn {
@@ -5281,6 +5340,7 @@ body.tv-painters-active #empty-whisper,
 body.tv-painters-active #minimap-card,
 body.tv-painters-active .hud-right,
 body.tv-painters-active .hud-bottom,
+body.tv-painters-active .wall-colophon,
 body.tv-painters-active #brush-cursor-ring,
 body.tv-painters-active #brush-wheel-hud,
 body.tv-painters-active .hud-top .hud-row,
