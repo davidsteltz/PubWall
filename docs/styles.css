@@ -56,9 +56,9 @@ html, body {
   -webkit-touch-callout: none;
   display: block;
 
-  /* Baseline canvas cursor fallback (never default arrow) */
+  /* Active canvas cursor dynamically routed by mode, tool, and interaction */
   cursor: crosshair;
-  cursor: var(--cursor-nib);
+  cursor: var(--canvas-cursor-active);
 
   /* Bespoke Artisan SVG Cursors (viewBox="0 0 32 32", width="32" height="32", charcoal #1f1c18, parchment halo #f6f1e6, brass #b68d40) */
   --cursor-svg-select: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 3v15l4.5-3.5 3.5 7.5 2.8-1.4-3.6-7.2 5.3 0z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpath d='M3 3v15l4.5-3.5z' fill='%231f1c18'/%3E%3Cpath d='M3 3l4.5 11.5 7.5-0.1z' fill='%2338322a'/%3E%3Cpath d='M7.5 14.5l3.5 7.5 2.8-1.4-3.6-7.2z' fill='%231f1c18'/%3E%3Cpolygon points='7.5,14.5 10.2,13.4 9.1,16.2' fill='%23b68d40'/%3E%3C/svg%3E");
@@ -89,166 +89,172 @@ html, body {
   --canvas-cursor-active: var(--cursor-nib);
 }
 
-@media (pointer: fine), (any-pointer: fine) {
+/* Default Draw mode -> Dip Nib / Fine Brush */
+#wall-canvas[data-mode="draw"] {
+  cursor: crosshair;
+  cursor: var(--cursor-nib);
+  --canvas-cursor-active: var(--cursor-nib);
+}
+
+/* Atelier: 2B Graphite & Sumi Brush -> Dip Nib / Fine Brush */
+#wall-canvas[data-mode="draw"][data-tool="graphite_pencil"],
+#wall-canvas[data-mode="draw"][data-tool="sumi_brush"] {
+  cursor: crosshair;
+  cursor: var(--cursor-nib);
+  --canvas-cursor-active: var(--cursor-nib);
+}
+
+/* Atelier: Stone Scratch -> Sharp incised stylus groove */
+#wall-canvas[data-mode="draw"][data-tool="stone_scratch"] {
+  cursor: crosshair;
+  cursor: var(--cursor-drafting);
+  --canvas-cursor-active: var(--cursor-drafting);
+}
+
+/* Atelier: Flat Brush / Wash / Broad Medium (Gouache & Vine Charcoal) */
+#wall-canvas[data-mode="draw"][data-tool="gouache_paint"],
+#wall-canvas[data-mode="draw"][data-tool="vine_charcoal"] {
+  cursor: crosshair;
+  cursor: var(--cursor-flat-brush);
+  --canvas-cursor-active: var(--cursor-flat-brush);
+}
+
+/* Street Kit: Chisel Marker */
+#wall-canvas[data-mode="draw"][data-tool="felt_marker"],
+#wall-canvas[data-mode="draw"][data-tool="chisel_marker"],
+#wall-canvas[data-mode="draw"][data-tool="marker"] {
+  cursor: crosshair;
+  cursor: var(--cursor-marker);
+  --canvas-cursor-active: var(--cursor-marker);
+}
+
+/* Drafting Kit: Technical Fineliner & Chalk */
+#wall-canvas[data-mode="draw"][data-tool="technical_pen"],
+#wall-canvas[data-mode="draw"][data-tool="blueprint_chalk"] {
+  cursor: crosshair;
+  cursor: var(--cursor-drafting);
+  --canvas-cursor-active: var(--cursor-drafting);
+}
+
+/* Drafting Guides (Ruler, Protractor, Compass): Compass Ring technical crosshair */
+#wall-canvas[data-mode="draw"][data-guide]:not([data-guide=""]),
+#wall-canvas[data-mode="draw"][data-guide="ruler"],
+#wall-canvas[data-mode="draw"][data-guide="protractor"],
+#wall-canvas[data-mode="draw"][data-guide="compass"] {
+  cursor: crosshair;
+  cursor: var(--cursor-drafting-guide);
+  --canvas-cursor-active: var(--cursor-drafting-guide);
+}
+
+/* Street Kit: Spray Tools */
+#wall-canvas[data-mode="draw"][data-tool="spray_fine"],
+#wall-canvas[data-mode="draw"][data-tool="spray_mist"],
+#wall-canvas[data-mode="draw"][data-tool="spray_fat"] {
+  cursor: crosshair;
+  cursor: var(--cursor-spray);
+  --canvas-cursor-active: var(--cursor-spray);
+}
+
+/* Hold-and-Spray Stencils */
+#wall-canvas[data-mode="draw"][data-stencil]:not([data-stencil=""]) {
+  cursor: crosshair;
+  cursor: var(--cursor-spray);
+  --canvas-cursor-active: var(--cursor-spray);
+}
+
+/* Eraser */
+#wall-canvas[data-mode="draw"][data-eraser="true"],
+#wall-canvas[data-mode="draw"][data-tool="eraser"] {
+  cursor: cell;
+  cursor: var(--cursor-eraser);
+  --canvas-cursor-active: var(--cursor-eraser);
+}
+
+/* Select Mode (idle -> artisan drafting arrow) */
+#wall-canvas[data-mode="select"] {
+  cursor: default;
+  cursor: var(--cursor-select);
+  --canvas-cursor-active: var(--cursor-select);
+}
+
+/* Select Mode hover over art -> pointer */
+#wall-canvas[data-mode="select"][data-hover="art"] {
+  cursor: pointer;
+  --canvas-cursor-active: pointer;
+}
+
+/* Select Mode active drag box -> grabbing */
+#wall-canvas[data-mode="select"][data-interaction="selecting"] {
+  cursor: grabbing;
+  --canvas-cursor-active: grabbing;
+}
+
+/* Pan, Spacebar-hold, and Gallery Stroll -> native grab */
+#wall-canvas[data-mode="pan"],
+#wall-canvas[data-mode="stroll"],
+#wall-canvas[data-space-pan="true"] {
+  cursor: grab;
+  --canvas-cursor-active: grab;
+}
+
+/* Active Panning Drag -> native grabbing */
+#wall-canvas[data-mode="pan"][data-interaction="panning"],
+#wall-canvas[data-mode="stroll"][data-interaction="panning"],
+#wall-canvas[data-space-pan="true"][data-interaction="panning"] {
+  cursor: grabbing;
+  --canvas-cursor-active: grabbing;
+}
+
+/* Wall Gazer / Stroll hover over art -> pointer */
+#wall-canvas[data-mode="pan"][data-gazer="true"][data-hover="art"],
+#wall-canvas[data-mode="stroll"][data-hover="art"] {
+  cursor: pointer;
+  --canvas-cursor-active: pointer;
+}
+
+/* Zoom Box Mode -> native zoom-in */
+#wall-canvas[data-mode="zoom"] {
+  cursor: zoom-in;
+  --canvas-cursor-active: zoom-in;
+}
+
+/* Zoom Box dragging rectangle -> crosshair */
+#wall-canvas[data-mode="zoom"][data-interaction="zooming"] {
+  cursor: crosshair;
+  --canvas-cursor-active: crosshair;
+}
+
+/* Direct manipulation handles */
+#wall-canvas[data-hover="handle-move"] {
+  cursor: move;
+  --canvas-cursor-active: move;
+}
+
+#wall-canvas[data-hover="handle-rotate"] {
+  cursor: grab;
+  --canvas-cursor-active: grab;
+}
+
+#wall-canvas[data-hover="handle-resize"] {
+  cursor: nwse-resize;
+  --canvas-cursor-active: nwse-resize;
+}
+
+#wall-canvas[data-interaction="handle-move"],
+#wall-canvas[data-interaction="handle-rotate"] {
+  cursor: grabbing;
+  --canvas-cursor-active: grabbing;
+}
+
+#wall-canvas[data-interaction="handle-resize"] {
+  cursor: nwse-resize;
+  --canvas-cursor-active: nwse-resize;
+}
+
+/* Touch-only screens without a pointing device stay on default browser touch behavior */
+@media (hover: none) and (pointer: coarse) {
   #wall-canvas {
-    cursor: crosshair;
-    cursor: var(--canvas-cursor-active);
-  }
-
-  /* Default Draw mode -> Dip Nib / Fine Brush */
-  #wall-canvas[data-mode="draw"] {
-    cursor: crosshair;
-    cursor: var(--cursor-nib);
-    --canvas-cursor-active: var(--cursor-nib);
-  }
-
-  /* Atelier: Dip Nib / Pen / Fine Brush */
-  #wall-canvas[data-mode="draw"][data-tool="graphite_pencil"],
-  #wall-canvas[data-mode="draw"][data-tool="stone_scratch"],
-  #wall-canvas[data-mode="draw"][data-tool="sumi_brush"] {
-    cursor: crosshair;
-    cursor: var(--cursor-nib);
-    --canvas-cursor-active: var(--cursor-nib);
-  }
-
-  /* Atelier: Flat Brush / Wash / Broad Medium */
-  #wall-canvas[data-mode="draw"][data-tool="gouache_paint"],
-  #wall-canvas[data-mode="draw"][data-tool="vine_charcoal"] {
-    cursor: crosshair;
-    cursor: var(--cursor-flat-brush);
-    --canvas-cursor-active: var(--cursor-flat-brush);
-  }
-
-  /* Street Kit: Chisel Marker */
-  #wall-canvas[data-mode="draw"][data-tool="felt_marker"],
-  #wall-canvas[data-mode="draw"][data-tool="chisel_marker"],
-  #wall-canvas[data-mode="draw"][data-tool="marker"] {
-    cursor: crosshair;
-    cursor: var(--cursor-marker);
-    --canvas-cursor-active: var(--cursor-marker);
-  }
-
-  /* Drafting Kit: Technical Fineliner & Chalk */
-  #wall-canvas[data-mode="draw"][data-tool="technical_pen"],
-  #wall-canvas[data-mode="draw"][data-tool="blueprint_chalk"] {
-    cursor: crosshair;
-    cursor: var(--cursor-drafting);
-    --canvas-cursor-active: var(--cursor-drafting);
-  }
-
-  /* Drafting Guides (Ruler, Protractor, Compass): Compass Ring technical crosshair */
-  #wall-canvas[data-mode="draw"][data-guide]:not([data-guide=""]),
-  #wall-canvas[data-mode="draw"][data-guide="ruler"],
-  #wall-canvas[data-mode="draw"][data-guide="protractor"],
-  #wall-canvas[data-mode="draw"][data-guide="compass"] {
-    cursor: crosshair;
-    cursor: var(--cursor-drafting-guide);
-    --canvas-cursor-active: var(--cursor-drafting-guide);
-  }
-
-  /* Street Kit: Spray Tools */
-  #wall-canvas[data-mode="draw"][data-tool="spray_fine"],
-  #wall-canvas[data-mode="draw"][data-tool="spray_mist"],
-  #wall-canvas[data-mode="draw"][data-tool="spray_fat"] {
-    cursor: crosshair;
-    cursor: var(--cursor-spray);
-    --canvas-cursor-active: var(--cursor-spray);
-  }
-
-  /* Hold-and-Spray Stencils */
-  #wall-canvas[data-mode="draw"][data-stencil]:not([data-stencil=""]) {
-    cursor: crosshair;
-    cursor: var(--cursor-spray);
-    --canvas-cursor-active: var(--cursor-spray);
-  }
-
-  /* Eraser */
-  #wall-canvas[data-mode="draw"][data-eraser="true"],
-  #wall-canvas[data-mode="draw"][data-tool="eraser"] {
-    cursor: cell;
-    cursor: var(--cursor-eraser);
-    --canvas-cursor-active: var(--cursor-eraser);
-  }
-
-  /* Select Mode (idle -> artisan drafting arrow) */
-  #wall-canvas[data-mode="select"] {
-    cursor: default;
-    cursor: var(--cursor-select);
-    --canvas-cursor-active: var(--cursor-select);
-  }
-
-  /* Select Mode hover over art -> pointer */
-  #wall-canvas[data-mode="select"][data-hover="art"] {
-    cursor: pointer;
-    --canvas-cursor-active: pointer;
-  }
-
-  /* Select Mode active drag box -> grabbing */
-  #wall-canvas[data-mode="select"][data-interaction="selecting"] {
-    cursor: grabbing;
-    --canvas-cursor-active: grabbing;
-  }
-
-  /* Pan, Spacebar-hold, and Gallery Stroll -> native grab */
-  #wall-canvas[data-mode="pan"],
-  #wall-canvas[data-mode="stroll"],
-  #wall-canvas[data-space-pan="true"] {
-    cursor: grab;
-    --canvas-cursor-active: grab;
-  }
-
-  /* Active Panning Drag -> native grabbing */
-  #wall-canvas[data-mode="pan"][data-interaction="panning"],
-  #wall-canvas[data-mode="stroll"][data-interaction="panning"],
-  #wall-canvas[data-space-pan="true"][data-interaction="panning"] {
-    cursor: grabbing;
-    --canvas-cursor-active: grabbing;
-  }
-
-  /* Wall Gazer / Stroll hover over art -> pointer */
-  #wall-canvas[data-mode="pan"][data-gazer="true"][data-hover="art"],
-  #wall-canvas[data-mode="stroll"][data-hover="art"] {
-    cursor: pointer;
-    --canvas-cursor-active: pointer;
-  }
-
-  /* Zoom Box Mode -> native zoom-in */
-  #wall-canvas[data-mode="zoom"] {
-    cursor: zoom-in;
-    --canvas-cursor-active: zoom-in;
-  }
-
-  /* Zoom Box dragging rectangle -> crosshair */
-  #wall-canvas[data-mode="zoom"][data-interaction="zooming"] {
-    cursor: crosshair;
-    --canvas-cursor-active: crosshair;
-  }
-
-  /* Direct manipulation handles */
-  #wall-canvas[data-hover="handle-move"] {
-    cursor: move;
-    --canvas-cursor-active: move;
-  }
-
-  #wall-canvas[data-hover="handle-rotate"] {
-    cursor: grab;
-    --canvas-cursor-active: grab;
-  }
-
-  #wall-canvas[data-hover="handle-resize"] {
-    cursor: nwse-resize;
-    --canvas-cursor-active: nwse-resize;
-  }
-
-  #wall-canvas[data-interaction="handle-move"],
-  #wall-canvas[data-interaction="handle-rotate"] {
-    cursor: grabbing;
-    --canvas-cursor-active: grabbing;
-  }
-
-  #wall-canvas[data-interaction="handle-resize"] {
-    cursor: nwse-resize;
-    --canvas-cursor-active: nwse-resize;
+    cursor: auto;
   }
 }
 
