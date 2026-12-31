@@ -2,7 +2,8 @@
   "firestore": [
     {
       "database": "ai-studio-android-etchwall-7acc4a28-caf0-477b-b0d7-505b6af0ca7b",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
     }
   ],
   "emulators": {

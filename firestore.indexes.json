@@ -1,0 +1,93 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "wall_strokes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "visibility",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "wall_strokes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "visibility",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "chunkId",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "wall_strokes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "visibility",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "userId",
+          "order": "ASCENDING"
+        }
+      ]
+    }
+  ],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "wall_strokes",
+      "fieldPath": "pointsX",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "wall_strokes",
+      "fieldPath": "pointsY",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "wall_strokes",
+      "fieldPath": "pointsP",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "wall_strokes",
+      "fieldPath": "stencil",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "strokes",
+      "fieldPath": "pointsX",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "strokes",
+      "fieldPath": "pointsY",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "strokes",
+      "fieldPath": "pointsP",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "strokes",
+      "fieldPath": "stencil",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "tv_paintings",
+      "fieldPath": "imageDataUrl",
+      "indexes": []
+    }
+  ]
+}

@@ -78,8 +78,12 @@ const RECENT_MARKS_KEY = "pubwall_recent_marks_v1";
 const WALL_SEED_URL = "./archive/wall-seed.json";
 const WALL_ARCHIVE_INDEX_URL = "./archive/index.json";
 const WALL_CACHE_IDB_NAME = "pubwall_wall_cache_v1";
-const WALL_CACHE_IDB_STORE = "snapshots";
+const WALL_CACHE_IDB_VERSION = 2;
+const WALL_CACHE_IDB_LEGACY_STORE = "snapshots";
+const WALL_CACHE_IDB_STROKES_STORE = "strokes";
+const WALL_CACHE_IDB_META_STORE = "meta";
 const WALL_CACHE_IDB_KEY = "public_wall";
+const WALL_CACHE_META_VERSION = 3;
 const WALL_SEED_CHECK_COOLDOWN_MS = 5 * 60 * 1000;
 const WALL_SEED_REFRESH_MS = 4 * 60 * 60 * 1000;
 const ADMIRES_REFRESH_MS = 5 * 60 * 1000;
@@ -1334,18 +1338,108 @@ function computeWatermarkMs(strokes, floorMs = 0) {
 
 let wallCacheIdbPromise = null;
 let wallCacheDb = null;
+let wallCacheWriteQueue = Promise.resolve();
+const wallCacheDirty = {
+  upserts: new Map(), // strokeId -> stroke record
+  deletes: new Set(), // confirmed deleted strokeId
+  metaDirty: false,
+  fullReplace: false,
+  legacyCleanupNeeded: false
+};
+
+function markWallCacheDirty(opts) {
+  const o = opts || {};
+  if (o.legacyCleanup) {
+    wallCacheDirty.legacyCleanupNeeded = true;
+  }
+  if (o.fullReplace) {
+    wallCacheDirty.fullReplace = true;
+    wallCacheDirty.upserts.clear();
+    wallCacheDirty.deletes.clear();
+    wallCacheDirty.metaDirty = true;
+    return;
+  }
+  let changed = false;
+  if (Array.isArray(o.upserts) && o.upserts.length > 0) {
+    for (const s of o.upserts) {
+      if (s && s.id) {
+        wallCacheDirty.deletes.delete(s.id);
+        wallCacheDirty.upserts.set(s.id, s);
+        changed = true;
+      }
+    }
+  }
+  if (Array.isArray(o.deletes) && o.deletes.length > 0) {
+    for (const id of o.deletes) {
+      if (id) {
+        wallCacheDirty.upserts.delete(id);
+        wallCacheDirty.deletes.add(id);
+        changed = true;
+      }
+    }
+  }
+  if (o.metaOnly || changed) {
+    wallCacheDirty.metaDirty = true;
+  }
+}
+
+function hasWallCachePendingChanges() {
+  return (
+    wallCacheDirty.fullReplace ||
+    wallCacheDirty.metaDirty ||
+    wallCacheDirty.upserts.size > 0 ||
+    wallCacheDirty.deletes.size > 0 ||
+    wallCacheDirty.legacyCleanupNeeded
+  );
+}
+
+function restoreFailedWallCacheBatch(batch) {
+  if (!batch) return;
+  if (batch.legacyCleanupNeeded) {
+    wallCacheDirty.legacyCleanupNeeded = true;
+  }
+  if (batch.fullReplace) {
+    wallCacheDirty.fullReplace = true;
+    wallCacheDirty.upserts.clear();
+    wallCacheDirty.deletes.clear();
+    wallCacheDirty.metaDirty = true;
+    return;
+  }
+  if (!wallCacheDirty.fullReplace) {
+    for (const s of batch.upserts || []) {
+      if (s && s.id && !wallCacheDirty.deletes.has(s.id) && !wallCacheDirty.upserts.has(s.id)) {
+        wallCacheDirty.upserts.set(s.id, s);
+      }
+    }
+    for (const id of batch.deletes || []) {
+      if (id && !wallCacheDirty.upserts.has(id)) {
+        wallCacheDirty.deletes.add(id);
+      }
+    }
+  }
+  if (batch.metaDirty) {
+    wallCacheDirty.metaDirty = true;
+  }
+}
+
 function openWallCacheDb() {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
   if (wallCacheDb) return Promise.resolve(wallCacheDb);
   if (wallCacheIdbPromise) return wallCacheIdbPromise;
   wallCacheIdbPromise = new Promise((resolve) => {
     try {
-      const req = indexedDB.open(WALL_CACHE_IDB_NAME, 1);
+      const req = indexedDB.open(WALL_CACHE_IDB_NAME, WALL_CACHE_IDB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
-        if (!db.objectStoreNames.contains(WALL_CACHE_IDB_STORE)) {
-          db.createObjectStore(WALL_CACHE_IDB_STORE);
+        if (!db.objectStoreNames.contains(WALL_CACHE_IDB_STROKES_STORE)) {
+          const strokesStore = db.createObjectStore(WALL_CACHE_IDB_STROKES_STORE, { keyPath: "id" });
+          strokesStore.createIndex("by_chunk", "chunkId", { unique: false });
         }
+        if (!db.objectStoreNames.contains(WALL_CACHE_IDB_META_STORE)) {
+          db.createObjectStore(WALL_CACHE_IDB_META_STORE);
+        }
+        // Keep legacy "snapshots" store intact during upgrade so loadStrokeCacheFromStorage()
+        // can run a clean one-time migration and delete the monolithic entry afterward.
       };
       req.onsuccess = () => {
         const db = req.result;
@@ -1380,11 +1474,62 @@ function openWallCacheDb() {
 async function readWallCacheFromIdb() {
   const db = await openWallCacheDb();
   if (!db) return null;
+  const hasV2Stores =
+    db.objectStoreNames.contains(WALL_CACHE_IDB_STROKES_STORE) &&
+    db.objectStoreNames.contains(WALL_CACHE_IDB_META_STORE);
+  const hasLegacyStore = db.objectStoreNames.contains(WALL_CACHE_IDB_LEGACY_STORE);
+
+  if (hasV2Stores) {
+    const v2Result = await new Promise((resolve) => {
+      try {
+        const tx = db.transaction([WALL_CACHE_IDB_META_STORE, WALL_CACHE_IDB_STROKES_STORE], "readonly");
+        const metaReq = tx.objectStore(WALL_CACHE_IDB_META_STORE).get(WALL_CACHE_IDB_KEY);
+        const strokesReq = tx.objectStore(WALL_CACHE_IDB_STROKES_STORE).getAll();
+        let meta = null;
+        let strokes = null;
+        metaReq.onsuccess = () => { meta = metaReq.result || null; };
+        strokesReq.onsuccess = () => { strokes = Array.isArray(strokesReq.result) ? strokesReq.result : []; };
+        tx.oncomplete = () => {
+          if (meta && Array.isArray(strokes) && strokes.length > 0) {
+            resolve({
+              version: Number(meta.version || WALL_CACHE_META_VERSION),
+              savedAtMs: Number(meta.savedAtMs || 0),
+              seedGeneratedAt: String(meta.seedGeneratedAt || ""),
+              seedStrokeCount: Number(meta.seedStrokeCount || 0),
+              seedCheckedAtMs: Number(meta.seedCheckedAtMs || 0),
+              watermarkMs: Number(meta.watermarkMs || 0),
+              strokes,
+              source: "idb_v2"
+            });
+          } else {
+            resolve(null);
+          }
+        };
+        tx.onerror = () => resolve(null);
+        tx.onabort = () => resolve(null);
+      } catch {
+        wallCacheDb = null;
+        wallCacheIdbPromise = null;
+        resolve(null);
+      }
+    });
+    if (v2Result) return v2Result;
+  }
+
+  // Fallback / one-time migration read from legacy v1 monolithic "snapshots" store
+  if (!hasLegacyStore) return null;
   return new Promise((resolve) => {
     try {
-      const tx = db.transaction(WALL_CACHE_IDB_STORE, "readonly");
-      const req = tx.objectStore(WALL_CACHE_IDB_STORE).get(WALL_CACHE_IDB_KEY);
-      req.onsuccess = () => resolve(req.result || null);
+      const tx = db.transaction(WALL_CACHE_IDB_LEGACY_STORE, "readonly");
+      const req = tx.objectStore(WALL_CACHE_IDB_LEGACY_STORE).get(WALL_CACHE_IDB_KEY);
+      req.onsuccess = () => {
+        const legacy = req.result || null;
+        if (legacy && Array.isArray(legacy.strokes) && legacy.strokes.length > 0) {
+          resolve({ ...legacy, source: "idb_legacy_v1" });
+        } else {
+          resolve(null);
+        }
+      };
       req.onerror = () => resolve(null);
       tx.onabort = () => resolve(null);
     } catch {
@@ -1395,20 +1540,60 @@ async function readWallCacheFromIdb() {
   });
 }
 
-async function writeWallCacheToIdb(payload) {
+async function writeWallCacheBatchToIdb(batch, metaRecord) {
   const db = await openWallCacheDb();
-  if (!db) return false;
+  if (!db) return { ok: false, idbUnavailable: true };
+  if (
+    !db.objectStoreNames.contains(WALL_CACHE_IDB_STROKES_STORE) ||
+    !db.objectStoreNames.contains(WALL_CACHE_IDB_META_STORE)
+  ) {
+    return { ok: false, idbUnavailable: true };
+  }
+  const shouldCleanLegacy =
+    Boolean(batch.legacyCleanupNeeded) &&
+    db.objectStoreNames.contains(WALL_CACHE_IDB_LEGACY_STORE);
+  const touchesStrokes =
+    Boolean(batch.fullReplace) ||
+    (Array.isArray(batch.upserts) && batch.upserts.length > 0) ||
+    (Array.isArray(batch.deletes) && batch.deletes.length > 0);
+
+  const storeNames = [];
+  if (touchesStrokes) storeNames.push(WALL_CACHE_IDB_STROKES_STORE);
+  storeNames.push(WALL_CACHE_IDB_META_STORE);
+  if (shouldCleanLegacy) storeNames.push(WALL_CACHE_IDB_LEGACY_STORE);
+
   return new Promise((resolve) => {
     try {
-      const tx = db.transaction(WALL_CACHE_IDB_STORE, "readwrite");
-      tx.objectStore(WALL_CACHE_IDB_STORE).put(payload, WALL_CACHE_IDB_KEY);
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-      tx.onabort = () => resolve(false);
+      const tx = db.transaction(storeNames, "readwrite");
+      if (touchesStrokes) {
+        const strokesStore = tx.objectStore(WALL_CACHE_IDB_STROKES_STORE);
+        if (batch.fullReplace) {
+          strokesStore.clear();
+          for (const s of batch.fullStrokes || []) {
+            const serialized = serializeStrokeForCache(s);
+            if (serialized.id) strokesStore.put(serialized);
+          }
+        } else {
+          for (const s of batch.upserts || []) {
+            const serialized = serializeStrokeForCache(s);
+            if (serialized.id) strokesStore.put(serialized);
+          }
+          for (const id of batch.deletes || []) {
+            if (id) strokesStore.delete(id);
+          }
+        }
+      }
+      tx.objectStore(WALL_CACHE_IDB_META_STORE).put(metaRecord, WALL_CACHE_IDB_KEY);
+      if (shouldCleanLegacy) {
+        tx.objectStore(WALL_CACHE_IDB_LEGACY_STORE).delete(WALL_CACHE_IDB_KEY);
+      }
+      tx.oncomplete = () => resolve({ ok: true, idbUnavailable: false });
+      tx.onerror = () => resolve({ ok: false, idbUnavailable: false });
+      tx.onabort = () => resolve({ ok: false, idbUnavailable: false });
     } catch {
       wallCacheDb = null;
       wallCacheIdbPromise = null;
-      resolve(false);
+      resolve({ ok: false, idbUnavailable: false });
     }
   });
 }
@@ -1417,6 +1602,7 @@ async function loadStrokeCacheFromStorage() {
   try {
     let parsed = await readWallCacheFromIdb();
     let loadedFromLegacyLocalStorage = false;
+    let loadedFromLegacyIdbV1 = Boolean(parsed && parsed.source === "idb_legacy_v1");
     if (!parsed) {
       const raw = localStorage.getItem(STROKE_CACHE_KEY);
       if (raw) {
@@ -1442,6 +1628,12 @@ async function loadStrokeCacheFromStorage() {
     state.knownCloudIds = new Set(strokes.map((s) => s.id));
     state.wallIsCapped = false;
     rebuildMergedCloudStrokes();
+
+    // One-time background migration from monolithic v1 IndexedDB entry or legacy localStorage
+    if (loadedFromLegacyIdbV1 || loadedFromLegacyLocalStorage) {
+      markWallCacheDirty({ fullReplace: true, legacyCleanup: true });
+      scheduleSaveStrokeCache();
+    }
     return true;
   } catch {
     return false;
@@ -1453,36 +1645,78 @@ function saveStrokeCacheNow() {
     clearTimeout(state.wallCacheSaveTimer);
     state.wallCacheSaveTimer = null;
   }
-  if (!state.cloudStrokes.length) return;
-  const payload = {
-    version: 2,
+  if (!hasWallCachePendingChanges()) return;
+  if (wallCacheDirty.fullReplace && state.cloudStrokes.length === 0) {
+    wallCacheDirty.fullReplace = false;
+    wallCacheDirty.metaDirty = false;
+    return;
+  }
+
+  // Drain dirty queue before async IDB transaction so new live strokes accumulate cleanly
+  const batch = {
+    fullReplace: wallCacheDirty.fullReplace,
+    fullStrokes: wallCacheDirty.fullReplace ? state.cloudStrokes.slice() : null,
+    upserts: wallCacheDirty.fullReplace ? [] : Array.from(wallCacheDirty.upserts.values()),
+    deletes: wallCacheDirty.fullReplace ? [] : Array.from(wallCacheDirty.deletes),
+    metaDirty: wallCacheDirty.metaDirty,
+    legacyCleanupNeeded: wallCacheDirty.legacyCleanupNeeded
+  };
+  wallCacheDirty.fullReplace = false;
+  wallCacheDirty.upserts.clear();
+  wallCacheDirty.deletes.clear();
+  wallCacheDirty.metaDirty = false;
+  wallCacheDirty.legacyCleanupNeeded = false;
+
+  const metaRecord = {
+    version: WALL_CACHE_META_VERSION,
     savedAtMs: Date.now(),
     seedGeneratedAt: state.wallSeedGeneratedAt || "",
     seedStrokeCount: state.wallSeedStrokeCount || 0,
     seedCheckedAtMs: state.wallSeedCheckedAtMs || 0,
     watermarkMs: computeWatermarkMs(state.cloudStrokes, state.wallWatermarkMs),
-    strokes: state.cloudStrokes.map(serializeStrokeForCache)
+    strokeCount: state.cloudStrokes.length
   };
-  writeWallCacheToIdb(payload).then((ok) => {
-    if (ok) {
-      // Remove legacy bloated localStorage stroke cache once IndexedDB holds the full wall
-      try {
-        localStorage.removeItem(STROKE_CACHE_KEY);
-      } catch {
-        // Ignore storage errors
+
+  wallCacheWriteQueue = wallCacheWriteQueue
+    .then(() => writeWallCacheBatchToIdb(batch, metaRecord))
+    .then((result) => {
+      if (result && result.ok) {
+        // Remove legacy bloated localStorage stroke cache once IndexedDB v2 is persisted
+        try {
+          localStorage.removeItem(STROKE_CACHE_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+      } else if (result && result.idbUnavailable) {
+        // Only fall back to localStorage when IndexedDB is unavailable — never silently truncate
+        if (state.cloudStrokes.length > 0) {
+          try {
+            const legacyPayload = {
+              version: 2,
+              savedAtMs: metaRecord.savedAtMs,
+              seedGeneratedAt: metaRecord.seedGeneratedAt,
+              seedStrokeCount: metaRecord.seedStrokeCount,
+              seedCheckedAtMs: metaRecord.seedCheckedAtMs,
+              watermarkMs: metaRecord.watermarkMs,
+              strokes: state.cloudStrokes.map(serializeStrokeForCache)
+            };
+            localStorage.setItem(STROKE_CACHE_KEY, JSON.stringify(legacyPayload));
+          } catch {
+            // Leave localStorage untouched so next boot fetches the full zero-read CDN seed cleanly
+          }
+        }
+      } else {
+        // Transient IDB failure: re-queue failed mutations so the next flush retries
+        restoreFailedWallCacheBatch(batch);
       }
-    } else {
-      // Only fall back to localStorage if the FULL list fits — never silently truncate
-      try {
-        localStorage.setItem(STROKE_CACHE_KEY, JSON.stringify(payload));
-      } catch {
-        // Leave localStorage untouched so next boot fetches the full zero-read CDN seed cleanly
-      }
-    }
-  });
+    })
+    .catch(() => {
+      restoreFailedWallCacheBatch(batch);
+    });
 }
 
 function scheduleSaveStrokeCache() {
+  if (!hasWallCachePendingChanges()) return;
   if (state.wallCacheSaveTimer) clearTimeout(state.wallCacheSaveTimer);
   const delayMs = drawingActive ? 3500 : 1200;
   state.wallCacheSaveTimer = setTimeout(() => {
@@ -1544,6 +1778,7 @@ async function fetchCdnWallSeedIfNeeded(force = false) {
           state.wallSeedCheckedAtMs = now;
           state.wallSeedStrokeCount = meta.strokeCount;
           state.needsSeedReconcile = false;
+          markWallCacheDirty({ metaOnly: true });
           scheduleSaveStrokeCache();
           return false;
         }
@@ -1569,6 +1804,7 @@ async function fetchCdnWallSeedIfNeeded(force = false) {
       state.cloudStrokes.length > 0
     ) {
       state.wallSeedStrokeCount = seedStrokeCount;
+      markWallCacheDirty({ metaOnly: true });
       scheduleSaveStrokeCache();
       return false;
     }
@@ -1603,6 +1839,7 @@ async function fetchCdnWallSeedIfNeeded(force = false) {
     state.knownCloudIds = new Set(merged.map((s) => s.id));
     rebuildMergedCloudStrokes();
     tryApplyPendingFrontierSpawn(merged);
+    markWallCacheDirty({ fullReplace: true });
     scheduleSaveStrokeCache();
     renderCanvas();
     renderHUD();
@@ -4822,6 +5059,12 @@ function ingestCloudStrokeDelta({ addedOrModified = [], removedIds = [], isBoots
   rebuildMergedCloudStrokes();
   tryApplyPendingFrontierSpawn(nextList);
   if (addedOrModified.length > 0 || removedSet.size > 0 || isBootstrap) {
+    if (isBootstrap) {
+      markWallCacheDirty({ fullReplace: true });
+    } else {
+      const upserts = addedOrModified.filter((s) => s && s.id && !removedSet.has(s.id));
+      markWallCacheDirty({ upserts, deletes: Array.from(removedSet) });
+    }
     scheduleSaveStrokeCache();
   }
 
@@ -4991,8 +5234,11 @@ async function finishDraftStroke() {
         optimisticPublicStrokes = optimisticPublicStrokes.filter((s) => s.id !== optId);
         if (!perfSettings().liveWallStream) {
           if (!state.cloudStrokes.some((s) => s.id === createdId)) {
-            state.cloudStrokes = [...state.cloudStrokes, { ...optStroke, id: createdId }];
+            const committedStroke = { ...optStroke, id: createdId };
+            state.cloudStrokes = [...state.cloudStrokes, committedStroke];
             rebuildMergedCloudStrokes();
+            markWallCacheDirty({ upserts: [committedStroke] });
+            scheduleSaveStrokeCache();
           }
         } else if (state.cloudProfile) {
           // Keep optimistic profile counters advancing cleanly before snapshot arrives
@@ -5131,6 +5377,7 @@ async function undoLastStroke() {
         state.activeSectorStrokes = state.activeSectorStrokes.filter((s) => s.id !== myLatest.id);
         state.cloudStrokes = state.cloudStrokes.filter((s) => s.id !== myLatest.id);
         rebuildMergedCloudStrokes();
+        markWallCacheDirty({ deletes: [myLatest.id] });
         scheduleSaveStrokeCache();
         pushRedoSnapshot(myLatest);
         showNotice("Undid last stroke and refunded quota.");
@@ -5226,18 +5473,19 @@ async function redoLastStroke() {
       }
       const createdId = await cloud.commitStroke(state.user.uid, state.cloudProfile, payload, bucket, todayUtc, yesterdayUtc);
       if (!perfSettings().liveWallStream) {
-        state.cloudStrokes = [
-          ...state.cloudStrokes,
-          {
-            id: createdId,
-            userId: state.user.uid,
-            authorName: sanitizeCustomArtistName(state.cloudProfile.artistName, "Wall Artist"),
-            visibility: "public",
-            chunkId: chunkIdFor(xs[0], ys[0]),
-            ...payload
-          }
-        ];
+        const restoredCloudStroke = {
+          id: createdId,
+          userId: state.user.uid,
+          authorName: sanitizeCustomArtistName(state.cloudProfile.artistName, "Wall Artist"),
+          visibility: "public",
+          chunkId: chunkIdFor(xs[0], ys[0]),
+          createdAtMs: Date.now(),
+          ...payload
+        };
+        state.cloudStrokes = [...state.cloudStrokes, restoredCloudStroke];
         rebuildMergedCloudStrokes();
+        markWallCacheDirty({ upserts: [restoredCloudStroke] });
+        scheduleSaveStrokeCache();
       }
       showNotice("Redid stroke.");
     } else {
@@ -8273,6 +8521,8 @@ function purgeStrokeIdsFromLocalWallCache(ids) {
   state.cloudStrokes = state.cloudStrokes.filter((s) => !state.deletedCloudStrokeIds.has(s.id));
   state.activeSectorStrokes = state.activeSectorStrokes.filter((s) => !state.deletedCloudStrokeIds.has(s.id));
   rebuildMergedCloudStrokes();
+  markWallCacheDirty({ deletes: Array.from(ids) });
+  scheduleSaveStrokeCache();
   renderCanvas();
   renderHUD();
 }

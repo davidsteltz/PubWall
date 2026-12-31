@@ -47,42 +47,122 @@ data class WallStrokeDeltaBatch(
  * saving thousands of wall strokes stays O(1) in temporary memory (never building an in-memory
  * `org.json` DOM tree or multi-megabyte `StringBuilder`).
  *
- * Cuts daily Firestore reads by ~99%:
- * 1. Hydrates instantly from `filesDir/pubwall_stroke_cache_v1.json` (0 Firestore reads).
- * 2. Refreshes historical baseline from `https://pubwall.art/archive/wall-seed.json` at most
- *    every 4 hours (0 Firestore reads, served from GitHub Pages CDN).
- * 3. Firestore only streams live deltas where `createdAt > watermarkMs - 5s`.
+ * Storage layout (`filesDir/pubwall_wall_cache_v2/`):
+ * - `meta.json`: tiny (~250 B) wall metadata record (seed generation, check timestamp, watermark).
+ * - `sectors/<chunkId>.json`: per-sector JSON arrays of strokes keyed by `chunkId`.
+ *
+ * Incremental persistence:
+ * - Tracks persisted stroke signatures by ID -> `(chunkId, signature)` in memory.
+ * - On live stroke additions, edits, undos, or moderator deletions, rewrites ONLY the affected
+ *   sector file(s) plus `meta.json` (and deletes emptied sector files).
+ * - On metadata-only refreshes (e.g., unchanged CDN index checks), writes ONLY `meta.json`.
+ * - Automatically migrates legacy monolithic `filesDir/pubwall_stroke_cache_v1.json` once on boot.
  */
 class WallStrokeCacheStore(context: Context) {
     private val appContext = context.applicationContext
     private val writeMutex = Mutex()
-    private val cacheFile: File
-        get() = File(appContext.filesDir, CACHE_FILE_NAME)
+    private val legacyCacheFile: File
+        get() = File(appContext.filesDir, LEGACY_CACHE_FILE_NAME)
+    private val v2RootDir: File
+        get() = File(appContext.filesDir, CACHE_V2_DIR_NAME)
+    private val v2SectorsDir: File
+        get() = File(v2RootDir, CACHE_V2_SECTORS_DIR)
+    private val v2MetaFile: File
+        get() = File(v2RootDir, CACHE_V2_META_FILE)
+
+    private data class PersistedStrokeKey(
+        val chunkId: String,
+        val signature: Long
+    )
+
+    private data class PersistedWallMeta(
+        val seedGeneratedAt: String,
+        val seedStrokeCount: Int,
+        val seedCheckedAtMs: Long,
+        val watermarkMs: Long,
+        val strokeCount: Int
+    )
+
+    private var isV2Initialized = false
+    private val persistedStrokeKeys = HashMap<String, PersistedStrokeKey>()
+    private var persistedMetaSnapshot: PersistedWallMeta? = null
 
     suspend fun loadCache(): CachedWallSnapshot? = withContext(Dispatchers.IO) {
-        val file = cacheFile
-        if (!file.exists()) return@withContext null
-        try {
-            FileInputStream(file).use { fis ->
-                streamReadWallPayload(fis, isSeedFormat = false)?.let { parsed ->
-                    if (parsed.strokes.isEmpty()) return@withContext null
-                    val watermark = computeWatermarkMs(parsed.strokes, parsed.watermarkMs)
-                    val needsReconcile = parsed.seedStrokeCount <= 0 || parsed.strokes.size < parsed.seedStrokeCount
-                    CachedWallSnapshot(
-                        seedGeneratedAt = parsed.seedGeneratedAt,
-                        seedStrokeCount = parsed.seedStrokeCount,
-                        seedCheckedAtMs = parsed.seedCheckedAtMs,
-                        watermarkMs = watermark,
-                        strokes = parsed.strokes,
-                        needsSeedReconcile = needsReconcile
-                    )
+        writeMutex.withLock {
+            try {
+                // 1. Fast path: incremental v2 per-sector store (`pubwall_wall_cache_v2/`)
+                loadV2CacheLocked()?.let { return@withLock it }
+
+                // 2. One-time migration fallback from legacy monolithic `pubwall_stroke_cache_v1.json`
+                val legacy = legacyCacheFile
+                if (!legacy.exists()) return@withLock null
+                val parsed = FileInputStream(legacy).use { fis ->
+                    streamReadWallPayload(fis, isSeedFormat = false)
+                } ?: return@withLock null
+                if (parsed.strokes.isEmpty()) return@withLock null
+
+                val watermark = computeWatermarkMs(parsed.strokes, parsed.watermarkMs)
+                val needsReconcile = parsed.seedStrokeCount <= 0 || parsed.strokes.size < parsed.seedStrokeCount
+                val nextMeta = PersistedWallMeta(
+                    seedGeneratedAt = parsed.seedGeneratedAt,
+                    seedStrokeCount = parsed.seedStrokeCount,
+                    seedCheckedAtMs = parsed.seedCheckedAtMs,
+                    watermarkMs = watermark,
+                    strokeCount = parsed.strokes.size
+                )
+                try {
+                    writeFullV2Locked(nextMeta, parsed.strokes)
+                    legacy.delete()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    // Keep legacy file intact if migration fails so next boot can retry safely
+                    Log.w(TAG, "Deferred v1->v2 wall cache migration; keeping legacy fallback", t)
                 }
+
+                CachedWallSnapshot(
+                    seedGeneratedAt = parsed.seedGeneratedAt,
+                    seedStrokeCount = parsed.seedStrokeCount,
+                    seedCheckedAtMs = parsed.seedCheckedAtMs,
+                    watermarkMs = watermark,
+                    strokes = parsed.strokes,
+                    needsSeedReconcile = needsReconcile
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to read local wall stroke cache", t)
+                null
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed to read local wall stroke cache", t)
-            null
+        }
+    }
+
+    suspend fun saveMetadataOnly(
+        seedGeneratedAt: String,
+        seedCheckedAtMs: Long,
+        watermarkMs: Long,
+        seedStrokeCount: Int = 0,
+        strokeCount: Int = 0
+    ) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            if (!isV2Initialized) return@withLock
+            val resolvedCount = if (strokeCount > 0) strokeCount else persistedStrokeKeys.size
+            val nextMeta = PersistedWallMeta(
+                seedGeneratedAt = seedGeneratedAt,
+                seedStrokeCount = seedStrokeCount,
+                seedCheckedAtMs = seedCheckedAtMs,
+                watermarkMs = watermarkMs,
+                strokeCount = resolvedCount
+            )
+            if (persistedMetaSnapshot == nextMeta) return@withLock
+            try {
+                writeV2MetaAtomic(nextMeta)
+                persistedMetaSnapshot = nextMeta
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to persist wall cache metadata", t)
+            }
         }
     }
 
@@ -93,44 +173,324 @@ class WallStrokeCacheStore(context: Context) {
         strokes: List<WallStroke>,
         seedStrokeCount: Int = 0
     ) = withContext(Dispatchers.IO) {
-        if (strokes.isEmpty()) return@withContext
+        if (strokes.isEmpty() && persistedStrokeKeys.isEmpty()) return@withContext
         writeMutex.withLock {
-            val tmpFile = File(appContext.filesDir, "$CACHE_FILE_NAME.tmp")
             try {
-            val capped = if (strokes.size > MAX_CACHED_STROKES) {
-                strokes.takeLast(MAX_CACHED_STROKES)
-            } else {
-                strokes
+                val capped = if (strokes.size > MAX_CACHED_STROKES) {
+                    strokes.takeLast(MAX_CACHED_STROKES)
+                } else {
+                    strokes
+                }
+                val computedWatermark = computeWatermarkMs(capped, watermarkMs)
+                val nextMeta = PersistedWallMeta(
+                    seedGeneratedAt = seedGeneratedAt,
+                    seedStrokeCount = seedStrokeCount,
+                    seedCheckedAtMs = seedCheckedAtMs,
+                    watermarkMs = computedWatermark,
+                    strokeCount = capped.size
+                )
+
+                if (!isV2Initialized) {
+                    if (capped.isEmpty()) return@withLock
+                    writeFullV2Locked(nextMeta, capped)
+                    legacyCacheFile.delete()
+                    return@withLock
+                }
+
+                // Diff incoming strokes against persisted index to touch ONLY dirty sectors
+                val incomingKeys = HashMap<String, PersistedStrokeKey>((capped.size * 4 / 3) + 16)
+                val dirtyChunks = HashSet<String>()
+                for (s in capped) {
+                    if (s.id.isBlank()) continue
+                    val chunk = normalizedChunkId(s)
+                    val key = PersistedStrokeKey(chunk, strokeSignature(s))
+                    incomingKeys[s.id] = key
+                    val prev = persistedStrokeKeys[s.id]
+                    if (prev == null) {
+                        dirtyChunks.add(chunk)
+                    } else if (prev != key) {
+                        dirtyChunks.add(chunk)
+                        if (prev.chunkId != chunk) {
+                            dirtyChunks.add(prev.chunkId)
+                        }
+                    }
+                }
+                for ((id, prev) in persistedStrokeKeys) {
+                    if (id !in incomingKeys) {
+                        dirtyChunks.add(prev.chunkId)
+                    }
+                }
+
+                val metaChanged = persistedMetaSnapshot != nextMeta
+                if (dirtyChunks.isEmpty() && !metaChanged) {
+                    return@withLock
+                }
+
+                if (dirtyChunks.isNotEmpty()) {
+                    ensureV2Dirs()
+                    val strokesByDirtyChunk = HashMap<String, ArrayList<WallStroke>>(dirtyChunks.size * 2)
+                    for (chunk in dirtyChunks) {
+                        strokesByDirtyChunk[chunk] = ArrayList()
+                    }
+                    for (s in capped) {
+                        if (s.id.isBlank()) continue
+                        val chunk = normalizedChunkId(s)
+                        strokesByDirtyChunk[chunk]?.add(s)
+                    }
+                    for ((chunk, chunkStrokes) in strokesByDirtyChunk) {
+                        if (chunkStrokes.isEmpty()) {
+                            sectorFileFor(chunk).delete()
+                        } else {
+                            writeSectorFileAtomic(chunk, chunkStrokes)
+                        }
+                    }
+                    persistedStrokeKeys.clear()
+                    persistedStrokeKeys.putAll(incomingKeys)
+                }
+
+                writeV2MetaAtomic(nextMeta)
+                persistedMetaSnapshot = nextMeta
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to persist incremental wall stroke cache", t)
             }
-            val computedWatermark = computeWatermarkMs(capped, watermarkMs)
+        }
+    }
+
+    private fun ensureV2Dirs() {
+        if (!v2RootDir.exists()) v2RootDir.mkdirs()
+        if (!v2SectorsDir.exists()) v2SectorsDir.mkdirs()
+    }
+
+    private fun normalizedChunkId(s: WallStroke): String {
+        val raw = s.chunkId.trim()
+        if (raw.isNotEmpty()) return raw
+        return if (s.pointsX.isNotEmpty() && s.pointsY.isNotEmpty()) {
+            WallSectorMath.chunkIdFor(s.pointsX[0].toFloat(), s.pointsY[0].toFloat())
+        } else {
+            "c_0_0"
+        }
+    }
+
+    private fun sectorFileName(chunkId: String): String {
+        val safe = chunkId.ifBlank { "c_0_0" }.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(64)
+        return "$safe.json"
+    }
+
+    private fun sectorFileFor(chunkId: String): File = File(v2SectorsDir, sectorFileName(chunkId))
+
+    private fun strokeSignature(s: WallStroke): Long {
+        var h = 1125899906842597L
+        h = h * 31L + strokeTimestampMs(s)
+        h = h * 31L + s.chunkId.hashCode()
+        h = h * 31L + s.toolId.hashCode()
+        h = h * 31L + s.colorArgb
+        h = h * 31L + round1(s.strokeWidth).toBits()
+        h = h * 31L + round3(s.opacity).toBits()
+        h = h * 31L + s.blendMode.hashCode()
+        h = h * 31L + s.seed
+        h = h * 31L + s.pointsX.size
+        h = h * 31L + s.pointsY.size
+        h = h * 31L + s.pointsP.size
+        h = h * 31L + round1(s.minX).toBits()
+        h = h * 31L + round1(s.minY).toBits()
+        h = h * 31L + round1(s.maxX).toBits()
+        h = h * 31L + round1(s.maxY).toBits()
+        val st = s.stencil
+        if (st != null) {
+            h = h * 31L + st.shape.hashCode()
+            h = h * 31L + round1(st.cx).toBits()
+            h = h * 31L + round1(st.cy).toBits()
+            h = h * 31L + round1(st.size).toBits()
+            h = h * 31L + round1(st.rotation).toBits()
+            h = h * 31L + if (st.invert) 1231L else 1237L
+        }
+        return h
+    }
+
+    private fun loadV2CacheLocked(): CachedWallSnapshot? {
+        val metaFile = v2MetaFile
+        val sectorsDir = v2SectorsDir
+        if (!metaFile.exists() || !sectorsDir.isDirectory) return null
+        val meta = readV2MetaFile(metaFile) ?: return null
+        val sectorFiles = sectorsDir.listFiles { f ->
+            f.isFile && f.name.endsWith(".json")
+        } ?: return null
+
+        val byId = LinkedHashMap<String, WallStroke>(meta.strokeCount.coerceIn(64, MAX_CACHED_STROKES))
+        for (sectorFile in sectorFiles) {
+            try {
+                FileInputStream(sectorFile).use { fis ->
+                    BufferedReader(InputStreamReader(fis, Charsets.UTF_8), STREAM_BUFFER_BYTES).use { buffered ->
+                        JsonReader(buffered).use { reader ->
+                            val list = readStrokeArray(reader, expectedCount = 32)
+                            for (s in list) {
+                                if (s.id.isNotBlank()) byId[s.id] = s
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Skipping corrupt sector cache file ${sectorFile.name}", t)
+            }
+        }
+        if (byId.isEmpty()) return null
+
+        val strokes = byId.values.sortedBy { strokeTimestampMs(it) }
+        persistedStrokeKeys.clear()
+        for (s in strokes) {
+            persistedStrokeKeys[s.id] = PersistedStrokeKey(normalizedChunkId(s), strokeSignature(s))
+        }
+        val watermark = computeWatermarkMs(strokes, meta.watermarkMs)
+        persistedMetaSnapshot = meta.copy(watermarkMs = watermark, strokeCount = strokes.size)
+        isV2Initialized = true
+
+        // Clean up any leftover legacy v1 monolithic file once v2 is confirmed readable
+        if (legacyCacheFile.exists()) {
+            legacyCacheFile.delete()
+        }
+
+        val needsReconcile = meta.seedStrokeCount <= 0 || strokes.size < meta.seedStrokeCount
+        return CachedWallSnapshot(
+            seedGeneratedAt = meta.seedGeneratedAt,
+            seedStrokeCount = meta.seedStrokeCount,
+            seedCheckedAtMs = meta.seedCheckedAtMs,
+            watermarkMs = watermark,
+            strokes = strokes,
+            needsSeedReconcile = needsReconcile
+        )
+    }
+
+    private fun writeFullV2Locked(meta: PersistedWallMeta, strokes: List<WallStroke>) {
+        ensureV2Dirs()
+        val grouped = HashMap<String, ArrayList<WallStroke>>()
+        val nextKeys = HashMap<String, PersistedStrokeKey>((strokes.size * 4 / 3) + 16)
+        for (s in strokes) {
+            if (s.id.isBlank()) continue
+            val chunk = normalizedChunkId(s)
+            grouped.getOrPut(chunk) { ArrayList() }.add(s)
+            nextKeys[s.id] = PersistedStrokeKey(chunk, strokeSignature(s))
+        }
+
+        val activeFileNames = HashSet<String>(grouped.size * 2)
+        for ((chunk, list) in grouped) {
+            val fileName = sectorFileName(chunk)
+            activeFileNames.add(fileName)
+            writeSectorFileAtomic(chunk, list)
+        }
+        // Remove any orphaned sector files from prior baselines
+        v2SectorsDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name !in activeFileNames) {
+                f.delete()
+            }
+        }
+        writeV2MetaAtomic(meta)
+        persistedStrokeKeys.clear()
+        persistedStrokeKeys.putAll(nextKeys)
+        persistedMetaSnapshot = meta
+        isV2Initialized = true
+    }
+
+    private fun writeSectorFileAtomic(chunkId: String, strokes: List<WallStroke>) {
+        val target = sectorFileFor(chunkId)
+        val tmpFile = File(v2SectorsDir, "${target.name}.tmp")
+        try {
             BufferedWriter(
                 OutputStreamWriter(FileOutputStream(tmpFile), Charsets.UTF_8),
                 STREAM_BUFFER_BYTES
             ).use { buffered ->
                 JsonWriter(buffered).use { writer ->
+                    writeStrokeArray(writer, strokes)
+                }
+            }
+            if (!tmpFile.renameTo(target)) {
+                tmpFile.copyTo(target, overwrite = true)
+                tmpFile.delete()
+            }
+        } catch (e: CancellationException) {
+            tmpFile.delete()
+            throw e
+        } catch (t: Throwable) {
+            tmpFile.delete()
+            throw t
+        }
+    }
+
+    private fun readV2MetaFile(file: File): PersistedWallMeta? {
+        return try {
+            FileInputStream(file).use { fis ->
+                BufferedReader(InputStreamReader(fis, Charsets.UTF_8), 4096).use { buffered ->
+                    JsonReader(buffered).use { reader ->
+                        if (reader.peek() != JsonToken.BEGIN_OBJECT) return null
+                        var seedGeneratedAt = ""
+                        var seedStrokeCount = 0
+                        var seedCheckedAtMs = 0L
+                        var watermarkMs = 0L
+                        var strokeCount = 0
+                        reader.beginObject()
+                        while (reader.hasNext()) {
+                            when (reader.nextName()) {
+                                "seedGeneratedAt" -> seedGeneratedAt = readStringOrEmpty(reader)
+                                "seedStrokeCount" -> seedStrokeCount = readIntOrDefault(reader, 0)
+                                "seedCheckedAtMs" -> seedCheckedAtMs = readLongOrDefault(reader, 0L)
+                                "watermarkMs" -> watermarkMs = readLongOrDefault(reader, 0L)
+                                "strokeCount" -> strokeCount = readIntOrDefault(reader, 0)
+                                else -> reader.skipValue()
+                            }
+                        }
+                        reader.endObject()
+                        PersistedWallMeta(
+                            seedGeneratedAt = seedGeneratedAt,
+                            seedStrokeCount = seedStrokeCount,
+                            seedCheckedAtMs = seedCheckedAtMs,
+                            watermarkMs = watermarkMs,
+                            strokeCount = strokeCount
+                        )
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to read wall cache v2 meta.json", t)
+            null
+        }
+    }
+
+    private fun writeV2MetaAtomic(meta: PersistedWallMeta) {
+        ensureV2Dirs()
+        val target = v2MetaFile
+        val tmpFile = File(v2RootDir, "${target.name}.tmp")
+        try {
+            BufferedWriter(
+                OutputStreamWriter(FileOutputStream(tmpFile), Charsets.UTF_8),
+                4096
+            ).use { buffered ->
+                JsonWriter(buffered).use { writer ->
                     writer.beginObject()
-                    writer.name("version").value(2)
+                    writer.name("version").value(CACHE_V2_META_VERSION)
                     writer.name("savedAtMs").value(System.currentTimeMillis())
-                    writer.name("seedGeneratedAt").value(seedGeneratedAt)
-                    writer.name("seedStrokeCount").value(seedStrokeCount)
-                    writer.name("seedCheckedAtMs").value(seedCheckedAtMs)
-                    writer.name("watermarkMs").value(computedWatermark)
-                    writer.name("strokes")
-                    writeStrokeArray(writer, capped)
+                    writer.name("seedGeneratedAt").value(meta.seedGeneratedAt)
+                    writer.name("seedStrokeCount").value(meta.seedStrokeCount)
+                    writer.name("seedCheckedAtMs").value(meta.seedCheckedAtMs)
+                    writer.name("watermarkMs").value(meta.watermarkMs)
+                    writer.name("strokeCount").value(meta.strokeCount)
                     writer.endObject()
                 }
             }
-            if (!tmpFile.renameTo(cacheFile)) {
-                tmpFile.copyTo(cacheFile, overwrite = true)
+            if (!tmpFile.renameTo(target)) {
+                tmpFile.copyTo(target, overwrite = true)
                 tmpFile.delete()
             }
-            } catch (e: CancellationException) {
-                tmpFile.delete()
-                throw e
-            } catch (t: Throwable) {
-                tmpFile.delete()
-                Log.w(TAG, "Failed to persist local wall stroke cache", t)
-            }
+        } catch (e: CancellationException) {
+            tmpFile.delete()
+            throw e
+        } catch (t: Throwable) {
+            tmpFile.delete()
+            throw t
         }
     }
 
@@ -784,7 +1144,11 @@ class WallStrokeCacheStore(context: Context) {
 
     companion object {
         private const val TAG = "WallStrokeCacheStore"
-        private const val CACHE_FILE_NAME = "pubwall_stroke_cache_v1.json"
+        private const val LEGACY_CACHE_FILE_NAME = "pubwall_stroke_cache_v1.json"
+        private const val CACHE_V2_DIR_NAME = "pubwall_wall_cache_v2"
+        private const val CACHE_V2_SECTORS_DIR = "sectors"
+        private const val CACHE_V2_META_FILE = "meta.json"
+        private const val CACHE_V2_META_VERSION = 3
         private const val WALL_SEED_URL = "https://pubwall.art/archive/wall-seed.json"
         private const val WALL_ARCHIVE_INDEX_URL = "https://pubwall.art/archive/index.json"
         private const val SEED_CHECK_COOLDOWN_MS = 5L * 60L * 1000L
