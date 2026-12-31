@@ -1,18 +1,18 @@
 {
   "version": 1,
   "seedFile": "wall-seed.json",
-  "updatedAt": "2026-12-31T04:41:56.317Z",
-  "lastFullReconcileAt": "2026-12-31T04:41:56.305Z",
-  "strokeCount": 19283,
-  "fingerprint": "34266ec225d703d7",
+  "updatedAt": "2026-12-31T19:23:47.988Z",
+  "lastFullReconcileAt": "2026-12-31T19:23:47.975Z",
+  "strokeCount": 19368,
+  "fingerprint": "10756415f034a540",
   "strokeCursor": {
-    "timestamp": "2026-12-29T16:10:09.272Z",
-    "createdAtMs": 1798560609272,
-    "strokeId": "w_1798560608692_47133"
+    "timestamp": "2026-12-31T19:23:28.570Z",
+    "createdAtMs": 1798745008570,
+    "strokeId": "w_1798745008367_43421"
   },
   "deletionCursor": {
-    "timestamp": "2026-12-31T04:41:37.548Z",
-    "sec": 1798692097,
-    "ns": 548000000
+    "timestamp": "2026-12-31T19:23:17.364Z",
+    "sec": 1798744997,
+    "ns": 364000000
   }
 }
