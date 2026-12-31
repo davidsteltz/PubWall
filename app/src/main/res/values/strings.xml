@@ -24,7 +24,8 @@
     <string name="action_zoom_in">Zoom in</string>
     <string name="action_zoom_out">Zoom out</string>
     <string name="action_reset_zoom">Reset zoom</string>
-    <string name="action_open_studio">Open artist studio and progression</string>
+    <string name="action_open_studio">Strokes remaining · Open Artist\'s Studio</string>
+    <string name="studio_pill_prefix">Studio ·</string>
     <string name="action_open_compass">Open infinite wall explorer</string>
     <string name="action_sign_out">Sign out</string>
     <string name="action_close">Close</string>
@@ -230,7 +231,8 @@
 
     <!-- Navigation Tip & Artist Signature Hints -->
     <string name="nav_tip_title">Toolbox &amp; Navigation</string>
-    <string name="nav_tip_body">Use the bottom toolbox to Draw, Pan, or Select strokes—tap the brush pill for tools &amp; pigments. On a keyboard, press ? anytime for shortcuts.</string>
+    <string name="nav_tip_body">Use the bottom toolbox to Draw, Pan, or Select strokes—tap the brush pill for tools &amp; pigments.</string>
+    <string name="nav_tip_body_keyboard">Use the bottom toolbox to Draw, Pan, or Select strokes—tap the brush pill for tools &amp; pigments. On a keyboard, press ? anytime for shortcuts.</string>
     <string name="nav_tip_try_pan">Try Select</string>
     <string name="nav_tip_got_it">Got it</string>
     <string name="studio_handle_hint_cloud">Starts as First Name + Last Initial. Customize freely.</string>

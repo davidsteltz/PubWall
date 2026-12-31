@@ -539,6 +539,13 @@ object PubWallIcons {
         )
     }
 
+    val KeyboardArrowDown: ImageVector by lazy {
+        icon(
+            "KeyboardArrowDown",
+            "M7.41,8.59L12,13.17l4.59,-4.58L18,10l-6,6 -6,-6 1.41,-1.41z"
+        )
+    }
+
     val StencilOff: ImageVector by lazy {
         icon(
             "StencilOff",

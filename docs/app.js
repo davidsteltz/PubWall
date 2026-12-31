@@ -3574,6 +3574,189 @@ const elBrushWheelHud = document.getElementById("brush-wheel-hud");
 const elBrushWheelSwatch = document.getElementById("brush-wheel-swatch");
 const elBrushWheelValue = document.getElementById("brush-wheel-value");
 const elShortcutsKbdBtn = document.getElementById("btn-shortcuts-kbd");
+const elHudTooltip = document.getElementById("hud-tooltip");
+
+function setHudTooltip(el, text) {
+  if (!el) return;
+  const nextText = String(text || "");
+  el.dataset.tooltip = nextText;
+  if (el.hasAttribute("title")) {
+    el.removeAttribute("title");
+  }
+  if (hudTooltipController.activeTarget === el) {
+    hudTooltipController.refresh();
+  }
+}
+
+const hudTooltipController = (() => {
+  let activeTarget = null;
+  let showTimer = null;
+  let hideTimer = null;
+  let lastClosedAt = 0;
+
+  function canShowDesktopTooltips() {
+    if (!elHudTooltip || typeof window.matchMedia !== "function") return false;
+    return window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+  }
+
+  function renderTooltipContent(rawText) {
+    if (!elHudTooltip) return;
+    const text = String(rawText || "").trim();
+    elHudTooltip.textContent = "";
+    const splitIdx = text.lastIndexOf(" · ");
+    if (splitIdx > 0) {
+      const labelPart = text.slice(0, splitIdx);
+      const kbdPart = text.slice(splitIdx + 3).trim();
+      if (kbdPart.length > 0 && kbdPart.length <= 6 && !/\s/.test(kbdPart)) {
+        const span = document.createElement("span");
+        span.textContent = labelPart;
+        const kbd = document.createElement("kbd");
+        kbd.className = "hud-tooltip-kbd";
+        kbd.textContent = kbdPart;
+        elHudTooltip.append(span, kbd);
+        return;
+      }
+    }
+    elHudTooltip.textContent = text;
+  }
+
+  function positionTooltip(target) {
+    if (!elHudTooltip || !target) return;
+    const rect = target.getBoundingClientRect();
+    const tipRect = elHudTooltip.getBoundingClientRect();
+    const side = target.dataset.tooltipSide || (rect.left > window.innerWidth * 0.72 ? "left" : "bottom");
+    const gap = 9;
+    let left = rect.left + (rect.width - tipRect.width) / 2;
+    let top = rect.bottom + gap;
+    if (side === "left") {
+      left = rect.left - tipRect.width - gap;
+      top = rect.top + (rect.height - tipRect.height) / 2;
+    } else if (side === "top") {
+      left = rect.left + (rect.width - tipRect.width) / 2;
+      top = rect.top - tipRect.height - gap;
+    }
+    const maxLeft = Math.max(8, window.innerWidth - tipRect.width - 8);
+    const maxTop = Math.max(8, window.innerHeight - tipRect.height - 8);
+    left = Math.min(maxLeft, Math.max(8, left));
+    top = Math.min(maxTop, Math.max(8, top));
+    elHudTooltip.style.left = `${Math.round(left)}px`;
+    elHudTooltip.style.top = `${Math.round(top)}px`;
+  }
+
+  function hideImmediate() {
+    if (showTimer != null) {
+      clearTimeout(showTimer);
+      showTimer = null;
+    }
+    if (hideTimer != null) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+    if (activeTarget) {
+      lastClosedAt = performance.now();
+    }
+    activeTarget = null;
+    if (!elHudTooltip) return;
+    elHudTooltip.classList.remove("visible");
+    elHudTooltip.classList.add("hidden");
+    elHudTooltip.setAttribute("aria-hidden", "true");
+  }
+
+  function showNow(target) {
+    if (!elHudTooltip || !target || !target.isConnected) {
+      hideImmediate();
+      return;
+    }
+    if (!canShowDesktopTooltips() || state.activeModal || document.body.classList.contains("gazer-hud-hidden") || document.body.classList.contains("stroll-hud-auto-hidden")) {
+      hideImmediate();
+      return;
+    }
+    const text = target.dataset.tooltip || "";
+    if (!text) {
+      hideImmediate();
+      return;
+    }
+    if (target.hasAttribute("title")) target.removeAttribute("title");
+    renderTooltipContent(text);
+    elHudTooltip.classList.remove("hidden");
+    elHudTooltip.classList.remove("visible");
+    positionTooltip(target);
+    elHudTooltip.setAttribute("aria-hidden", "false");
+    requestAnimationFrame(() => {
+      if (activeTarget === target && elHudTooltip) {
+        elHudTooltip.classList.add("visible");
+      }
+    });
+  }
+
+  function scheduleShow(target, fromFocus = false) {
+    if (!target || !canShowDesktopTooltips()) return;
+    if (target.hasAttribute("title")) target.removeAttribute("title");
+    if (showTimer != null) {
+      clearTimeout(showTimer);
+      showTimer = null;
+    }
+    if (hideTimer != null) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+    const warm = activeTarget !== null || (performance.now() - lastClosedAt) < 280;
+    activeTarget = target;
+    const delayMs = warm ? 120 : (fromFocus ? 220 : 360);
+    showTimer = setTimeout(() => {
+      showTimer = null;
+      showNow(target);
+    }, delayMs);
+  }
+
+  function refresh() {
+    if (!activeTarget || !elHudTooltip || elHudTooltip.classList.contains("hidden")) return;
+    renderTooltipContent(activeTarget.dataset.tooltip || "");
+    positionTooltip(activeTarget);
+  }
+
+  function bind() {
+    if (!elHudTooltip) return;
+    document.addEventListener("mouseover", (e) => {
+      const target = e.target?.closest?.("[data-tooltip]");
+      if (!target) {
+        if (activeTarget) hideImmediate();
+        return;
+      }
+      if (target === activeTarget) return;
+      scheduleShow(target, false);
+    });
+    document.addEventListener("mouseout", (e) => {
+      if (!activeTarget) return;
+      const related = e.relatedTarget?.closest?.("[data-tooltip]");
+      if (related === activeTarget) return;
+      if (e.target?.closest?.("[data-tooltip]") === activeTarget && !related) {
+        hideImmediate();
+      }
+    });
+    document.addEventListener("focusin", (e) => {
+      const target = e.target?.closest?.("[data-tooltip]");
+      if (!target) return;
+      // Avoid hover tooltips appearing on mouse click focus
+      if (typeof target.matches === "function" && !target.matches(":focus-visible")) return;
+      scheduleShow(target, true);
+    });
+    document.addEventListener("focusout", () => {
+      if (activeTarget) hideImmediate();
+    });
+    window.addEventListener("pointerdown", hideImmediate, { passive: true });
+    window.addEventListener("wheel", hideImmediate, { passive: true });
+    window.addEventListener("blur", hideImmediate);
+    window.addEventListener("resize", hideImmediate, { passive: true });
+  }
+
+  return {
+    get activeTarget() { return activeTarget; },
+    bind,
+    hide: hideImmediate,
+    refresh
+  };
+})();
 
 const BRUSH_WHEEL_HUD_HIDE_MS = 750;
 const wheelGestureController = createWheelGestureController();
@@ -8109,7 +8292,7 @@ function renderHUD() {
     }
   }
 
-  elAtlasLabel.textContent = `S(${sx},${sy}) · ${zoomPct}%`;
+  elAtlasLabel.textContent = `S(${sx},${sy})`;
   elSyncDot.classList.toggle(
     "live",
     Boolean(perfSettings().liveWallStream && (state.user || state.cloudStrokes.length > 0))
@@ -8118,6 +8301,7 @@ function renderHUD() {
     elRefreshWallBtn.classList.toggle("hidden", !cloud.configured || perfSettings().liveWallStream);
     elRefreshWallBtn.classList.toggle("spinning", state.isRefreshingWall);
     elRefreshWallBtn.disabled = state.isRefreshingWall;
+    setHudTooltip(elRefreshWallBtn, "Refresh wall manually (Live Wall Sync is off)");
   }
   elZoomReadout.textContent = `${zoomPct}%`;
 
@@ -8127,9 +8311,11 @@ function renderHUD() {
   elQuotaBtn.classList.toggle("quota-empty", exhausted);
   elQuotaBtn.classList.toggle("restoring", restoring);
   elQuotaBtn.disabled = restoring;
-  elQuotaBtn.title = restoring
+  const quotaTooltip = restoring
     ? "Restoring your studio…"
-    : "Artist Studio & hourly stroke quota";
+    : "Strokes remaining · Open Artist's Studio";
+  setHudTooltip(elQuotaBtn, quotaTooltip);
+  elQuotaBtn.setAttribute("aria-label", quotaTooltip);
   const quotaText = restoring
     ? "…"
     : inPrivate
@@ -8147,9 +8333,12 @@ function renderHUD() {
     elAdminTopBtn.classList.toggle("hidden", !showAdmin);
     elAdminTopBtn.classList.toggle("has-reports", showAdmin && state.adminReports.length > 0);
     elAdminTopBtn.setAttribute("aria-expanded", state.activeModal === "admin" ? "true" : "false");
-    elAdminTopBtn.title = state.adminReports.length > 0
-      ? `Admin & Mod Console (${state.adminReports.length} open report${state.adminReports.length === 1 ? "" : "s"})`
-      : "Admin & Mod Console";
+    setHudTooltip(
+      elAdminTopBtn,
+      state.adminReports.length > 0
+        ? `Admin & Mod Console (${state.adminReports.length} open report${state.adminReports.length === 1 ? "" : "s"})`
+        : "Admin & Mod Console"
+    );
   }
 
   const myId = state.user ? state.user.uid : localStore.deviceId;
@@ -8180,6 +8369,7 @@ function renderHUD() {
 
   elGazerBtn.classList.toggle("gazer-active", state.wallGazer);
   elGazerBtn.setAttribute("aria-pressed", state.wallGazer ? "true" : "false");
+  setHudTooltip(elGazerBtn, state.wallGazer ? "Exit Wall Gazer · G" : "Wall Gazer (read-only) · G");
   const unsyncedLocalCount = (state.user || restoring) ? 0 : countUnpublishedLocalStrokes();
   elSignInBtn.classList.toggle("hidden", Boolean(state.user && !restoring));
   elSignInBtn.classList.toggle("restoring-session", restoring);
@@ -8194,7 +8384,7 @@ function renderHUD() {
     if (elSignInPrefix) {
       elSignInPrefix.textContent = "";
     }
-    elSignInBtn.title = "Restoring your signed-in PubWall studio…";
+    setHudTooltip(elSignInBtn, "Restoring your signed-in PubWall studio…");
   } else if (!state.user) {
     if (elSignInLabel) {
       elSignInLabel.textContent = unsyncedLocalCount > 0 ? `Publish ${unsyncedLocalCount}` : "Sign In";
@@ -8204,9 +8394,12 @@ function renderHUD() {
     if (elSignInPrefix) {
       elSignInPrefix.textContent = "Local ·";
     }
-    elSignInBtn.title = unsyncedLocalCount > 0
-      ? `${unsyncedLocalCount} local stroke${unsyncedLocalCount === 1 ? "" : "s"} only visible on this device — click to publish to the live wall`
-      : "Local mode — sign in with Google or a PubWall account to draw live";
+    setHudTooltip(
+      elSignInBtn,
+      unsyncedLocalCount > 0
+        ? `${unsyncedLocalCount} local stroke${unsyncedLocalCount === 1 ? "" : "s"} only visible on this device — click to publish to the live wall`
+        : "Local mode — sign in with Google or a PubWall account to draw live"
+    );
   }
 
   // State-driven canvas cursor attributes
@@ -8228,11 +8421,12 @@ function renderHUD() {
   minimapCard.classList.toggle("below-signin", !state.user);
   elMinimapToggle.classList.toggle("map-active", state.showMinimap);
   elMinimapToggle.setAttribute("aria-pressed", state.showMinimap ? "true" : "false");
+  setHudTooltip(elMinimapToggle, state.showMinimap ? "Hide Minimap" : "Show Minimap");
 
   // Background grid switcher icon & label
   if (elGridToggle) {
     const gridMeta = GRID_STYLES.find((g) => g.id === state.gridStyle) || GRID_STYLES[0];
-    elGridToggle.title = `Background grid: ${gridMeta.label}`;
+    setHudTooltip(elGridToggle, `Background grid: ${gridMeta.label}`);
     elGridToggle.setAttribute("aria-label", `Switch background grid (${gridMeta.label})`);
     elGridToggle.classList.toggle("grid-off", gridMeta.id === "none");
     if (elGridToggle.dataset.gridIcon !== gridMeta.id) {
@@ -8244,7 +8438,7 @@ function renderHUD() {
   // Tactile Stereo ASMR Studio Sound toggle
   if (elSoundToggle) {
     const soundOn = Boolean(perfSettings().studioSoundEnabled);
-    elSoundToggle.title = soundOn ? "Studio Sound (Stereo ASMR): On" : "Studio Sound (Stereo ASMR): Off";
+    setHudTooltip(elSoundToggle, soundOn ? "Studio Sound (Stereo ASMR): On" : "Studio Sound (Stereo ASMR): Off");
     elSoundToggle.setAttribute("aria-label", soundOn ? "Mute Studio Sound" : "Enable Studio Sound (Stereo ASMR)");
     elSoundToggle.setAttribute("aria-pressed", soundOn ? "true" : "false");
     elSoundToggle.classList.toggle("sound-active", soundOn);
@@ -15507,6 +15701,7 @@ document.body.classList.toggle("no-animations", !perfSettings().animationsEnable
 document.body.classList.toggle("no-frosted-blur", perfSettings().frostedOverlays === false);
 courtyardDelights.syncCourtyardLight(activeSurfaceTone());
 courtyardDelights.bindColophonLedger(document.querySelector(".wall-colophon"));
+hudTooltipController.bind();
 resizeCanvas();
 renderHUD();
 if (urlSpot) {

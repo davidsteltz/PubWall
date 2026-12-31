@@ -88,6 +88,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import android.content.res.Configuration
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -155,6 +157,7 @@ import com.example.ui.canvas.WallMinimap
 import com.example.ui.components.FrostedSurfaceStyle
 import com.example.ui.components.HudZone
 import com.example.ui.components.LocalFrostedOverlaysEnabled
+import com.example.ui.components.PubWallTooltip
 import com.example.ui.components.ServerQuotaBanner
 import com.example.ui.components.animateZoneAlpha
 import com.example.ui.components.hudZoneTracking
@@ -1659,72 +1662,102 @@ fun GuestWallScreen(
                 }
 
                 val frostedHud = LocalFrostedOverlaysEnabled.current
-                Surface(
-                    color = FrostedSurfaceStyle.lightContainer(frostedHud),
-                    shape = RoundedCornerShape(50),
-                    border = FrostedSurfaceStyle.lightBorder(frostedHud),
-                    shadowElevation = 4.dp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable { showAtlasSheet = true }
-                        .minimumInteractiveComponentSize()
-                        .testTag("guest_atlas_pill")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                PubWallTooltip(text = stringResource(R.string.action_open_compass)) {
+                    Surface(
+                        color = FrostedSurfaceStyle.lightContainer(frostedHud),
+                        shape = RoundedCornerShape(50),
+                        border = FrostedSurfaceStyle.lightBorder(frostedHud),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showAtlasSheet = true }
+                            .minimumInteractiveComponentSize()
+                            .testTag("guest_atlas_pill")
                     ) {
-                        Icon(
-                            imageVector = PubWallIcons.Explore,
-                            contentDescription = stringResource(R.string.action_open_compass),
-                            tint = EspressoInk,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        GuestLiveSectorZoomText(cameraState = cameraState)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = PubWallIcons.Explore,
+                                contentDescription = stringResource(R.string.action_open_compass),
+                                tint = EspressoInk,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            GuestLiveSectorZoomText(cameraState = cameraState)
+                        }
                     }
                 }
 
                 // Artist Studio + Local Quota Pill (Atlas · Studio at top)
-                Surface(
-                    color = if (isQuotaExhausted) MaterialTheme.colorScheme.errorContainer else FrostedSurfaceStyle.darkContainer(frostedHud),
-                    shape = RoundedCornerShape(50),
-                    border = if (isQuotaExhausted) {
-                        BorderStroke(1.dp, MaterialTheme.colorScheme.error)
-                    } else {
-                        FrostedSurfaceStyle.darkBorder(frostedHud)
-                    },
-                    shadowElevation = 4.dp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable {
-                            isStrolling = false
-                            showStudioSheet = true
-                        }
-                        .minimumInteractiveComponentSize()
-                        .testTag("local_quota_pill")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                val openStudioDesc = stringResource(R.string.action_open_studio)
+                PubWallTooltip(text = openStudioDesc) {
+                    Surface(
+                        color = if (isQuotaExhausted) MaterialTheme.colorScheme.errorContainer else FrostedSurfaceStyle.darkContainer(frostedHud),
+                        shape = RoundedCornerShape(50),
+                        border = if (isQuotaExhausted) {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.error)
+                        } else {
+                            FrostedSurfaceStyle.darkBorder(frostedHud)
+                        },
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(role = Role.Button) {
+                                isStrolling = false
+                                showStudioSheet = true
+                            }
+                            .minimumInteractiveComponentSize()
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = openStudioDesc
+                            }
+                            .testTag("local_quota_pill")
                     ) {
-                        Icon(
-                            imageVector = PubWallIcons.Easel,
-                            contentDescription = stringResource(R.string.action_open_studio),
-                            tint = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else OchreGold,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = if (isQuotaExhausted) {
-                                "0/$MAX_STROKES_PER_HOUR"
-                            } else {
-                                "$strokesRemaining/$MAX_STROKES_PER_HOUR"
-                            },
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else LimestonePaperLight,
-                            maxLines = 1
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = PubWallIcons.Easel,
+                                contentDescription = null,
+                                tint = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else OchreGold,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            if (isWideScreen) {
+                                Text(
+                                    text = stringResource(R.string.studio_pill_prefix),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = if (isQuotaExhausted) {
+                                        MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.78f)
+                                    } else {
+                                        LimestonePaperLight.copy(alpha = 0.78f)
+                                    },
+                                    maxLines = 1
+                                )
+                            }
+                            Text(
+                                text = if (isQuotaExhausted) {
+                                    "0/$MAX_STROKES_PER_HOUR"
+                                } else {
+                                    "$strokesRemaining/$MAX_STROKES_PER_HOUR"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else LimestonePaperLight,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = PubWallIcons.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = if (isQuotaExhausted) {
+                                    MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.78f)
+                                } else {
+                                    LimestonePaperLight.copy(alpha = 0.74f)
+                                },
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -2092,61 +2125,67 @@ fun GuestWallScreen(
                     modifier = Modifier.padding(vertical = 4.dp)
                 ) {
                     // Wall Gazer Toggle
-                    IconButton(
-                        onClick = {
-                            if (isGazer) {
-                                guestMode = GuestWallMode.TRY_NOW
-                                interactionMode = InteractionMode.DRAW
-                            } else {
-                                draftPoints.clear()
-                                showPigmentDrawer = false
-                                guestMode = GuestWallMode.WALL_GAZER
-                                interactionMode = InteractionMode.PAN
-                            }
-                        },
-                        modifier = Modifier.testTag("guest_gazer_toggle_button")
+                    PubWallTooltip(
+                        text = if (isGazer) "Exit Wall Gazer · G" else "Wall Gazer (read-only) · G"
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(if (isGazer) SageSync else Color.Transparent)
+                        IconButton(
+                            onClick = {
+                                if (isGazer) {
+                                    guestMode = GuestWallMode.TRY_NOW
+                                    interactionMode = InteractionMode.DRAW
+                                } else {
+                                    draftPoints.clear()
+                                    showPigmentDrawer = false
+                                    guestMode = GuestWallMode.WALL_GAZER
+                                    interactionMode = InteractionMode.PAN
+                                }
+                            },
+                            modifier = Modifier.testTag("guest_gazer_toggle_button")
                         ) {
-                            Icon(
-                                imageVector = if (isGazer) PubWallIcons.VisibilityFilled else PubWallIcons.VisibilityOutlined,
-                                contentDescription = stringResource(R.string.gazer_mode_toggle),
-                                tint = if (isGazer) LimestonePaperLight else EspressoInk,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isGazer) SageSync else Color.Transparent)
+                            ) {
+                                Icon(
+                                    imageVector = if (isGazer) PubWallIcons.VisibilityFilled else PubWallIcons.VisibilityOutlined,
+                                    contentDescription = stringResource(R.string.gazer_mode_toggle),
+                                    tint = if (isGazer) LimestonePaperLight else EspressoInk,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
 
                     // Zoom Box Mode Toggle
                     val zoomBoxActive = interactionMode == InteractionMode.ZOOM_REGION
-                    IconButton(
-                        onClick = {
-                            interactionMode = if (zoomBoxActive) {
-                                if (isGazer) InteractionMode.PAN else InteractionMode.DRAW
-                            } else {
-                                InteractionMode.ZOOM_REGION
+                    PubWallTooltip(text = "${stringResource(R.string.mode_zoom_box)} · Z") {
+                        IconButton(
+                            onClick = {
+                                interactionMode = if (zoomBoxActive) {
+                                    if (isGazer) InteractionMode.PAN else InteractionMode.DRAW
+                                } else {
+                                    InteractionMode.ZOOM_REGION
+                                }
+                            },
+                            modifier = Modifier.testTag("guest_mode_zoom_box")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(if (zoomBoxActive) TerracottaPrimary else Color.Transparent)
+                            ) {
+                                Icon(
+                                    imageVector = PubWallIcons.ZoomIn,
+                                    contentDescription = stringResource(R.string.mode_zoom_box),
+                                    tint = if (zoomBoxActive) LimestonePaperLight else EspressoInk,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
-                        },
-                        modifier = Modifier.testTag("guest_mode_zoom_box")
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(if (zoomBoxActive) TerracottaPrimary else Color.Transparent)
-                        ) {
-                            Icon(
-                                imageVector = PubWallIcons.ZoomIn,
-                                contentDescription = stringResource(R.string.mode_zoom_box),
-                                tint = if (zoomBoxActive) LimestonePaperLight else EspressoInk,
-                                modifier = Modifier.size(20.dp)
-                            )
                         }
                     }
 
@@ -2158,31 +2197,37 @@ fun GuestWallScreen(
                         color = LimestoneBorder
                     )
 
-                    IconButton(
-                        onClick = {
-                            isStrolling = false
-                            zoomAround(1.35f, 0f, 0f)
-                        },
-                        modifier = Modifier.testTag("guest_zoom_in_button")
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.action_zoom_in), tint = EspressoInk)
-                    }
-                    GuestLiveZoomPercentChip(
-                        cameraState = cameraState,
-                        onClick = {
-                            isStrolling = false
-                            val c = cameraState.value
-                            glideCameraTo(c.centerX, c.centerY, 1f)
+                    PubWallTooltip(text = stringResource(R.string.action_zoom_in)) {
+                        IconButton(
+                            onClick = {
+                                isStrolling = false
+                                zoomAround(1.35f, 0f, 0f)
+                            },
+                            modifier = Modifier.testTag("guest_zoom_in_button")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.action_zoom_in), tint = EspressoInk)
                         }
-                    )
-                    IconButton(
-                        onClick = {
-                            isStrolling = false
-                            zoomAround(0.74f, 0f, 0f)
-                        },
-                        modifier = Modifier.testTag("guest_zoom_out_button")
-                    ) {
-                        Icon(PubWallIcons.Remove, contentDescription = stringResource(R.string.action_zoom_out), tint = EspressoInk)
+                    }
+                    PubWallTooltip(text = stringResource(R.string.action_reset_zoom)) {
+                        GuestLiveZoomPercentChip(
+                            cameraState = cameraState,
+                            onClick = {
+                                isStrolling = false
+                                val c = cameraState.value
+                                glideCameraTo(c.centerX, c.centerY, 1f)
+                            }
+                        )
+                    }
+                    PubWallTooltip(text = stringResource(R.string.action_zoom_out)) {
+                        IconButton(
+                            onClick = {
+                                isStrolling = false
+                                zoomAround(0.74f, 0f, 0f)
+                            },
+                            modifier = Modifier.testTag("guest_zoom_out_button")
+                        ) {
+                            Icon(PubWallIcons.Remove, contentDescription = stringResource(R.string.action_zoom_out), tint = EspressoInk)
+                        }
                     }
                     HorizontalDivider(
                         modifier = Modifier
@@ -2191,119 +2236,135 @@ fun GuestWallScreen(
                         thickness = 1.dp,
                         color = LimestoneBorder
                     )
-                    IconButton(
-                        onClick = { showMinimap = !showMinimap },
-                        modifier = Modifier.testTag("guest_minimap_toggle_button")
+                    PubWallTooltip(
+                        text = stringResource(
+                            if (showMinimap) R.string.minimap_toggle_hide else R.string.minimap_toggle_show
+                        )
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(if (showMinimap) TerracottaPrimary else Color.Transparent)
+                        IconButton(
+                            onClick = { showMinimap = !showMinimap },
+                            modifier = Modifier.testTag("guest_minimap_toggle_button")
                         ) {
-                            Icon(
-                                imageVector = if (showMinimap) PubWallIcons.MapFilled else PubWallIcons.MapOutlined,
-                                contentDescription = stringResource(
-                                    if (showMinimap) R.string.minimap_toggle_hide else R.string.minimap_toggle_show
-                                ),
-                                tint = if (showMinimap) LimestonePaperLight else EspressoInk,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(if (showMinimap) TerracottaPrimary else Color.Transparent)
+                            ) {
+                                Icon(
+                                    imageVector = if (showMinimap) PubWallIcons.MapFilled else PubWallIcons.MapOutlined,
+                                    contentDescription = stringResource(
+                                        if (showMinimap) R.string.minimap_toggle_hide else R.string.minimap_toggle_show
+                                    ),
+                                    tint = if (showMinimap) LimestonePaperLight else EspressoInk,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
-                    IconButton(
-                        onClick = {
-                            val next = gridStyle.next()
-                            gridStyle = next
-                            localStore.saveGridStyleId(next.id)
-                            gridNotice = "Grid: ${next.displayName}"
-                        },
-                        modifier = Modifier.testTag("guest_grid_style_toggle_button")
-                    ) {
-                        val gridIcon = when (gridStyle) {
-                            WallGridStyle.SQUARE -> PubWallIcons.GridSquare
-                            WallGridStyle.DOTS -> PubWallIcons.GridDots
-                            WallGridStyle.TRIANGLES -> PubWallIcons.GridTriangle
-                            WallGridStyle.NONE -> PubWallIcons.GridOff
-                        }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color.Transparent)
+                    PubWallTooltip(text = stringResource(R.string.action_cycle_grid, gridStyle.displayName)) {
+                        IconButton(
+                            onClick = {
+                                val next = gridStyle.next()
+                                gridStyle = next
+                                localStore.saveGridStyleId(next.id)
+                                gridNotice = "Grid: ${next.displayName}"
+                            },
+                            modifier = Modifier.testTag("guest_grid_style_toggle_button")
                         ) {
-                            Icon(
-                                imageVector = gridIcon,
-                                contentDescription = stringResource(R.string.action_cycle_grid, gridStyle.displayName),
-                                tint = if (gridStyle == WallGridStyle.NONE) EspressoInk.copy(alpha = 0.45f) else EspressoInk,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            val gridIcon = when (gridStyle) {
+                                WallGridStyle.SQUARE -> PubWallIcons.GridSquare
+                                WallGridStyle.DOTS -> PubWallIcons.GridDots
+                                WallGridStyle.TRIANGLES -> PubWallIcons.GridTriangle
+                                WallGridStyle.NONE -> PubWallIcons.GridOff
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Transparent)
+                            ) {
+                                Icon(
+                                    imageVector = gridIcon,
+                                    contentDescription = stringResource(R.string.action_cycle_grid, gridStyle.displayName),
+                                    tint = if (gridStyle == WallGridStyle.NONE) EspressoInk.copy(alpha = 0.45f) else EspressoInk,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                     val soundOn = performanceSettings.studioSoundEnabled
-                    IconButton(
-                        onClick = {
-                            val nextEnabled = !soundOn
-                            val nextPerf = performanceSettings.copy(studioSoundEnabled = nextEnabled)
-                            onUpdatePerformanceSettings(nextPerf)
-                            soundEngine.setVolume(nextPerf.studioSoundVolume)
-                            soundEngine.setEnabled(nextEnabled)
-                            if (nextEnabled) {
-                                soundEngine.playStudioTick()
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            gridNotice = if (nextEnabled) "Studio Sound: On (Stereo ASMR)" else "Studio Sound: Muted"
-                        },
-                        modifier = Modifier.testTag("guest_studio_sound_toggle_button")
+                    PubWallTooltip(
+                        text = stringResource(
+                            if (soundOn) R.string.action_toggle_studio_sound_on else R.string.action_toggle_studio_sound_off
+                        )
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(if (soundOn) OchreGold.copy(alpha = 0.92f) else Color.Transparent)
+                        IconButton(
+                            onClick = {
+                                val nextEnabled = !soundOn
+                                val nextPerf = performanceSettings.copy(studioSoundEnabled = nextEnabled)
+                                onUpdatePerformanceSettings(nextPerf)
+                                soundEngine.setVolume(nextPerf.studioSoundVolume)
+                                soundEngine.setEnabled(nextEnabled)
+                                if (nextEnabled) {
+                                    soundEngine.playStudioTick()
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                gridNotice = if (nextEnabled) "Studio Sound: On (Stereo ASMR)" else "Studio Sound: Muted"
+                            },
+                            modifier = Modifier.testTag("guest_studio_sound_toggle_button")
                         ) {
-                            Icon(
-                                imageVector = if (soundOn) PubWallIcons.VolumeUp else PubWallIcons.VolumeOff,
-                                contentDescription = stringResource(
-                                    if (soundOn) R.string.action_toggle_studio_sound_on else R.string.action_toggle_studio_sound_off
-                                ),
-                                tint = if (soundOn) EspressoInk else EspressoInk.copy(alpha = 0.45f),
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(if (soundOn) OchreGold.copy(alpha = 0.92f) else Color.Transparent)
+                            ) {
+                                Icon(
+                                    imageVector = if (soundOn) PubWallIcons.VolumeUp else PubWallIcons.VolumeOff,
+                                    contentDescription = stringResource(
+                                        if (soundOn) R.string.action_toggle_studio_sound_on else R.string.action_toggle_studio_sound_off
+                                    ),
+                                    tint = if (soundOn) EspressoInk else EspressoInk.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
             if (isWideScreen) {
-                Surface(
-                    onClick = {
-                        showPigmentDrawer = false
-                        showShortcutsSheet = true
-                    },
-                    color = FrostedSurfaceStyle.lightContainer(rightFrosted),
-                    shape = RoundedCornerShape(10.dp),
-                    border = FrostedSurfaceStyle.lightBorder(rightFrosted),
-                    shadowElevation = 4.dp,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .semantics { contentDescription = "Keyboard and mouse shortcuts" }
-                        .testTag("guest_shortcuts_kbd_button")
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.size(36.dp)
+                PubWallTooltip(text = "Keyboard & Scroll Shortcuts · ?") {
+                    Surface(
+                        onClick = {
+                            showPigmentDrawer = false
+                            showShortcutsSheet = true
+                        },
+                        color = FrostedSurfaceStyle.lightContainer(rightFrosted),
+                        shape = RoundedCornerShape(10.dp),
+                        border = FrostedSurfaceStyle.lightBorder(rightFrosted),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .semantics { contentDescription = "Keyboard and mouse shortcuts" }
+                            .testTag("guest_shortcuts_kbd_button")
                     ) {
-                        Text(
-                            text = "?",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.ExtraBold
-                            ),
-                            color = EspressoInk
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Text(
+                                text = "?",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.ExtraBold
+                                ),
+                                color = EspressoInk
+                            )
+                        }
                     }
                 }
             }
@@ -2591,8 +2652,13 @@ fun GuestWallScreen(
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                 color = LimestonePaperLight
                             )
+                            val config = LocalConfiguration.current
+                            val hasHardwareKeyboard = config.keyboard != Configuration.KEYBOARD_NOKEYS &&
+                                config.keyboard != Configuration.KEYBOARD_UNDEFINED
                             Text(
-                                text = stringResource(R.string.nav_tip_body),
+                                text = stringResource(
+                                    if (hasHardwareKeyboard) R.string.nav_tip_body_keyboard else R.string.nav_tip_body
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LimestonePaperLight.copy(alpha = 0.84f)
                             )
@@ -3497,13 +3563,12 @@ private fun GuestLiveSectorZoomText(cameraState: StateFlow<CameraState>) {
         cameraState.map { cam ->
             val sx = WallSectorMath.sectorCoord(cam.centerX)
             val sy = WallSectorMath.sectorCoord(cam.centerY)
-            val pct = (cam.zoom * 100f).roundToInt()
-            "S($sx,$sy) · $pct%"
+            "S($sx,$sy)"
         }.distinctUntilChanged()
     }
     val initialCam = remember(cameraState) { cameraState.value }
     val label by labelFlow.collectAsStateWithLifecycle(
-        initialValue = "S(${WallSectorMath.sectorCoord(initialCam.centerX)},${WallSectorMath.sectorCoord(initialCam.centerY)}) · ${(initialCam.zoom * 100f).roundToInt()}%"
+        initialValue = "S(${WallSectorMath.sectorCoord(initialCam.centerX)},${WallSectorMath.sectorCoord(initialCam.centerY)})"
     )
     Text(
         text = label,
