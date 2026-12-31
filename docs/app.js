@@ -4,6 +4,12 @@ import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=27";
 import { PresenceNibOverlay } from "./presence.js?v=2";
 import { CourtyardDelightsController } from "./courtyard-delights.js?v=1";
 import {
+  aggregateAtlasSectors,
+  appendTailStrokesToAtlasAggregate,
+  createDeletedSnapshotStrokeRecord,
+  isSnapshotSeedStroke
+} from "./atlas-aggregates.js?v=1";
+import {
   computeOpacityStep,
   createWheelGestureController,
   formatBrushSizeValue,
@@ -503,6 +509,8 @@ const state = {
   pendingSectorFetches: new Set(),
   activeSectorStrokes: [],
   deletedCloudStrokeIds: new Set(),
+  deletedSnapshotStrokesById: new Map(), // id -> { id, chunkId, seedChunkKey, userId, createdAtMs, seedGeneratedAt }
+  deletedSnapshotRevision: 0,
   mergedCloudStrokes: [],
   sectorLoadTimer: null,
   cloudBookmarks: [],
@@ -1588,6 +1596,9 @@ async function readWallCacheFromIdb() {
               loadedChunkHashes: meta.loadedChunkHashes && typeof meta.loadedChunkHashes === "object"
                 ? meta.loadedChunkHashes
                 : null,
+              deletedSnapshotStrokes: Array.isArray(meta.deletedSnapshotStrokes)
+                ? meta.deletedSnapshotStrokes
+                : [],
               strokes,
               source: "idb_v2"
             });
@@ -1716,6 +1727,20 @@ async function loadStrokeCacheFromStorage() {
         }
       }
     }
+    state.deletedSnapshotStrokesById = new Map();
+    if (Array.isArray(parsed.deletedSnapshotStrokes)) {
+      for (const rec of parsed.deletedSnapshotStrokes) {
+        if (!rec || !rec.id) continue;
+        const cleanRec = createDeletedSnapshotStrokeRecord(rec, rec.seedChunkKey || "", null);
+        if (cleanRec) {
+          state.deletedSnapshotStrokesById.set(cleanRec.id, cleanRec);
+          state.deletedCloudStrokeIds.add(cleanRec.id);
+        }
+      }
+      if (state.deletedSnapshotStrokesById.size > 0) {
+        state.deletedSnapshotRevision += 1;
+      }
+    }
     state.wallSeedGeneratedAt = String(parsed.seedGeneratedAt || "");
     state.wallSeedStrokeCount = savedSeedCount;
     state.wallSeedCheckedAtMs = Number(parsed.seedCheckedAtMs || 0);
@@ -1780,6 +1805,7 @@ function saveStrokeCacheNow() {
     savedAtMs: Date.now(),
     seedMode: state.wallSeedMode || "monolithic",
     loadedChunkHashes: loadedChunkHashesObj,
+    deletedSnapshotStrokes: Array.from(state.deletedSnapshotStrokesById.values()).slice(-500),
     seedGeneratedAt: state.wallSeedGeneratedAt || "",
     seedStrokeCount: state.wallSeedStrokeCount || 0,
     seedCheckedAtMs: state.wallSeedCheckedAtMs || 0,
@@ -1955,27 +1981,112 @@ function findSeedChunksForCamera(cam, opts) {
   };
 }
 
+function recordDeletedSnapshotStrokes(strokeList, seedChunkKeyOverride = "") {
+  if (!strokeList || !strokeList.length) return false;
+  let changed = false;
+  for (const s of strokeList) {
+    if (!s || !s.id) continue;
+    const candidateKey = seedChunkKeyOverride || s._seedChunkKey || s.seedChunkKey || "";
+    const checkStroke = candidateKey && !s._seedChunkKey ? { ...s, _seedChunkKey: candidateKey } : s;
+    if (state.wallSeedIndex && !isSnapshotSeedStroke(checkStroke, state.wallSeedIndex)) {
+      continue;
+    }
+    if (!state.wallSeedIndex && !candidateKey) {
+      continue;
+    }
+    const rec = createDeletedSnapshotStrokeRecord(checkStroke, candidateKey, state.wallSeedIndex);
+    if (!rec) continue;
+    const prev = state.deletedSnapshotStrokesById.get(rec.id);
+    if (
+      !prev ||
+      prev.chunkId !== rec.chunkId ||
+      prev.userId !== rec.userId ||
+      prev.seedChunkKey !== rec.seedChunkKey
+    ) {
+      state.deletedSnapshotStrokesById.set(rec.id, rec);
+      changed = true;
+    }
+  }
+  if (changed) {
+    state.deletedSnapshotRevision += 1;
+  }
+  return changed;
+}
+
+function recordDeletedSnapshotStrokesByIds(ids, extraCandidates = null) {
+  const idSet = new Set();
+  for (const id of ids || []) {
+    if (id) idSet.add(String(id));
+  }
+  if (idSet.size === 0) return false;
+  const foundById = new Map();
+  const inspect = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const s of list) {
+      if (s && s.id && idSet.has(s.id) && !foundById.has(s.id)) {
+        foundById.set(s.id, s);
+      }
+    }
+  };
+  inspect(extraCandidates);
+  inspect(state.cloudStrokes);
+  inspect(state.mergedCloudStrokes);
+  inspect(state.activeSectorStrokes);
+  for (const list of state.sectorCache.values()) {
+    inspect(list);
+  }
+  return recordDeletedSnapshotStrokes(Array.from(foundById.values()));
+}
+
 function applyFetchedSeedChunks(fetchedItems) {
   if (!Array.isArray(fetchedItems) || fetchedItems.length === 0) return false;
   const indexLatestMs = Number(state.wallSeedIndex?.latestCreatedAtMs || 0);
   const fetchedByChunkId = new Map();
   const upserts = [];
+  let snapshotDeleteMetadataChanged = false;
 
   for (const item of fetchedItems) {
     if (!item || !item.entry || !Array.isArray(item.strokes)) continue;
     const chunkKey = item.entry.id;
     const incomingIds = new Set();
+    const rawIncomingIds = new Set();
     const normalizedList = [];
+    const skippedDeletedSnapshots = [];
     for (const raw of item.strokes) {
+      if (raw && raw.id) rawIncomingIds.add(String(raw.id));
       const s = normalizeStrokeRecord(raw);
-      if (!s || !s.id || state.deletedCloudStrokeIds.has(s.id)) continue;
+      if (!s || !s.id) continue;
       s._seedChunkKey = chunkKey;
+      const isDeleted =
+        state.deletedCloudStrokeIds.has(s.id) ||
+        (typeof cloud?.isConfirmedDeleted === "function" && cloud.isConfirmedDeleted(s.id));
+      if (isDeleted) {
+        state.deletedCloudStrokeIds.add(s.id);
+        skippedDeletedSnapshots.push(s);
+        continue;
+      }
       incomingIds.add(s.id);
       normalizedList.push(s);
     }
-    fetchedByChunkId.set(chunkKey, { entry: item.entry, incomingIds, strokes: normalizedList });
+    if (skippedDeletedSnapshots.length > 0 && recordDeletedSnapshotStrokes(skippedDeletedSnapshots, chunkKey)) {
+      snapshotDeleteMetadataChanged = true;
+    }
+    fetchedByChunkId.set(chunkKey, { entry: item.entry, incomingIds, rawIncomingIds, strokes: normalizedList });
   }
   if (fetchedByChunkId.size === 0) return false;
+
+  for (const [delId, delRec] of Array.from(state.deletedSnapshotStrokesById.entries())) {
+    if (!delRec.seedChunkKey || !fetchedByChunkId.has(delRec.seedChunkKey)) continue;
+    const rec = fetchedByChunkId.get(delRec.seedChunkKey);
+    // Snapshot chunk updated and already excludes this deleted stroke -> stop deducting it from seed summary
+    if (!rec.rawIncomingIds.has(delId)) {
+      state.deletedSnapshotStrokesById.delete(delId);
+      snapshotDeleteMetadataChanged = true;
+    }
+  }
+  if (snapshotDeleteMetadataChanged) {
+    state.deletedSnapshotRevision += 1;
+  }
 
   const byId = new Map();
   const removedIds = [];
@@ -2010,15 +2121,28 @@ function applyFetchedSeedChunks(fetchedItems) {
   state.knownCloudIds = new Set(nextList.map((s) => s.id));
   state.wallIsCapped = false;
   rebuildMergedCloudStrokes();
-  invalidateAtlasSectorCache();
+  if (snapshotDeleteMetadataChanged) {
+    invalidateAtlasSectorCache();
+  }
   markWallCacheDirty({ upserts, deletes: removedIds, metaOnly: true });
   scheduleSaveStrokeCache();
   return true;
 }
 
 function pruneRemovedSeedChunks(index) {
-  if (!index || !Array.isArray(index.chunks) || state.loadedSeedChunkHashes.size === 0) return;
+  if (!index || !Array.isArray(index.chunks)) return;
   const activeChunkIds = new Set(index.chunks.map((c) => c && c.id).filter(Boolean));
+  let prunedDeleteMeta = false;
+  for (const [delId, delRec] of Array.from(state.deletedSnapshotStrokesById.entries())) {
+    if (delRec.seedChunkKey && !activeChunkIds.has(delRec.seedChunkKey)) {
+      state.deletedSnapshotStrokesById.delete(delId);
+      prunedDeleteMeta = true;
+    }
+  }
+  if (prunedDeleteMeta) {
+    state.deletedSnapshotRevision += 1;
+  }
+  if (state.loadedSeedChunkHashes.size === 0) return;
   const removedChunkIds = new Set();
   for (const cid of state.loadedSeedChunkHashes.keys()) {
     if (!activeChunkIds.has(cid)) removedChunkIds.add(cid);
@@ -2195,6 +2319,7 @@ async function fetchCdnWallSeedIfNeeded(force = false) {
 
       markWallCacheDirty({ metaOnly: true });
       scheduleSaveStrokeCache();
+      if (state.activeModal === "atlas") renderModal({ liveUpdate: true });
       await loadSeedChunksForCameraNow(state.camera, { includeNeighbors: true });
       renderCanvas();
       renderHUD();
@@ -2716,6 +2841,9 @@ let atlasSectorCache = {
   firstId: "",
   lastId: "",
   midId: "",
+  seedSig: "",
+  delSig: "",
+  aggState: null,
   byChunkId: new Map(),
   sectors: [],
   version: 0
@@ -2728,46 +2856,13 @@ function invalidateAtlasSectorCache() {
     firstId: "",
     lastId: "",
     midId: "",
+    seedSig: "",
+    delSig: "",
+    aggState: null,
     byChunkId: new Map(),
     sectors: [],
     version: ++atlasSectorAggregateVersion
   };
-}
-
-function accumulateAtlasSectorStroke(byChunkId, s) {
-  if (!s) return null;
-  const key = s.chunkId || "c_0_0";
-  let rec = byChunkId.get(key);
-  if (!rec) {
-    const parsed = parseSector(key) || [0, 0];
-    rec = {
-      chunkId: key,
-      ax: parsed[0],
-      ay: parsed[1],
-      count: 0,
-      artists: new Set(),
-      artistCount: 0,
-      bounds: { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity },
-      lastCreatedAtMs: 0
-    };
-    byChunkId.set(key, rec);
-  }
-  rec.count += 1;
-  if (s.userId) rec.artists.add(s.userId);
-  rec.artistCount = rec.artists.size;
-  const minX = Number(s.minX);
-  const maxX = Number(s.maxX);
-  const minY = Number(s.minY);
-  const maxY = Number(s.maxY);
-  if (Number.isFinite(minX) && Number.isFinite(maxX) && Number.isFinite(minY) && Number.isFinite(maxY)) {
-    if (minX < rec.bounds.minX) rec.bounds.minX = minX;
-    if (maxX > rec.bounds.maxX) rec.bounds.maxX = maxX;
-    if (minY < rec.bounds.minY) rec.bounds.minY = minY;
-    if (maxY > rec.bounds.maxY) rec.bounds.maxY = maxY;
-  }
-  const ts = Number(s.createdAtMs || 0);
-  if (ts > rec.lastCreatedAtMs) rec.lastCreatedAtMs = ts;
-  return rec;
 }
 
 function getAtlasSectorAggregates(strokes = activeStrokes()) {
@@ -2775,10 +2870,11 @@ function getAtlasSectorAggregates(strokes = activeStrokes()) {
   const firstId = len > 0 ? String(strokes[0]?.id || "") : "";
   const lastId = len > 0 ? String(strokes[len - 1]?.id || "") : "";
   const midId = len > 2 ? String(strokes[len >> 1]?.id || "") : "";
-  const useSeedIndex = !isInPrivateStudio() && Boolean(state.wallSeedIndex && Array.isArray(state.wallSeedIndex.chunks));
+  const useSeedIndex = !isInPrivateStudio() && Boolean(state.wallSeedIndex && Array.isArray(state.wallSeedIndex.sectors));
   const seedSig = useSeedIndex
-    ? `${state.wallSeedIndex.generatedAt || ""}|${state.loadedSeedChunkHashes.size}`
+    ? `${state.wallSeedIndex.generatedAt || ""}|${state.wallSeedIndex.fingerprint || ""}|${state.wallSeedIndex.sectorCount || state.wallSeedIndex.sectors.length}`
     : "";
+  const delSig = `${state.deletedSnapshotRevision}|${state.deletedCloudStrokeIds.size}`;
 
   if (
     atlasSectorCache.strokesRef === strokes &&
@@ -2786,29 +2882,29 @@ function getAtlasSectorAggregates(strokes = activeStrokes()) {
     atlasSectorCache.firstId === firstId &&
     atlasSectorCache.lastId === lastId &&
     atlasSectorCache.midId === midId &&
-    atlasSectorCache.seedSig === seedSig
+    atlasSectorCache.seedSig === seedSig &&
+    atlasSectorCache.delSig === delSig
   ) {
     return atlasSectorCache;
   }
 
-  // O(k) incremental tail update when new strokes arrive at the end (no seed index change)
+  // O(k) incremental tail update when live strokes append without seed/deletion state changes
   const prevLen = atlasSectorCache.len;
   if (
     prevLen > 0 &&
     len > prevLen &&
     firstId === atlasSectorCache.firstId &&
     String(strokes[prevLen - 1]?.id || "") === atlasSectorCache.lastId &&
-    atlasSectorCache.seedSig === seedSig
+    atlasSectorCache.seedSig === seedSig &&
+    atlasSectorCache.delSig === delSig &&
+    atlasSectorCache.aggState
   ) {
-    const byChunkId = atlasSectorCache.byChunkId;
-    const prevSectorCount = byChunkId.size;
-    for (let i = prevLen; i < len; i++) {
-      accumulateAtlasSectorStroke(byChunkId, strokes[i]);
-    }
-    const sectors = byChunkId.size !== prevSectorCount
-      ? Array.from(byChunkId.values())
-      : atlasSectorCache.sectors;
-    sectors.sort((a, b) => b.count - a.count || a.ax - b.ax || a.ay - b.ay);
+    const nextAgg = appendTailStrokesToAtlasAggregate(
+      atlasSectorCache.aggState,
+      strokes,
+      prevLen,
+      useSeedIndex ? state.wallSeedIndex : null
+    );
     atlasSectorCache = {
       strokesRef: strokes,
       len,
@@ -2816,57 +2912,23 @@ function getAtlasSectorAggregates(strokes = activeStrokes()) {
       lastId,
       midId,
       seedSig,
-      byChunkId,
-      sectors,
+      delSig,
+      aggState: nextAgg,
+      byChunkId: nextAgg.byChunkId,
+      sectors: nextAgg.sectors,
       version: ++atlasSectorAggregateVersion
     };
     return atlasSectorCache;
   }
 
-  const byChunkId = new Map();
-  // Seed unloaded sectors from compact world index so Wall Atlas displays the entire world immediately
-  if (useSeedIndex) {
-    for (const c of state.wallSeedIndex.chunks) {
-      if (!c || c.k !== "s" || !c.id) continue;
-      if (state.loadedSeedChunkHashes.get(c.id) === c.h) continue;
-      const parsed = parseSector(c.id) || [0, 0];
-      const b = Array.isArray(c.b) && c.b.length === 4 ? c.b : [0, 0, 0, 0];
-      byChunkId.set(c.id, {
-        chunkId: c.id,
-        ax: parsed[0],
-        ay: parsed[1],
-        count: Number(c.n || 0),
-        artists: new Set(),
-        artistCount: Number(c.a || 0),
-        bounds: { minX: b[0], minY: b[1], maxX: b[2], maxY: b[3] },
-        lastCreatedAtMs: Number(c.t || 0),
-        _fromSeedIndex: true
-      });
-    }
-  }
-  for (let i = 0; i < len; i++) {
-    const s = strokes[i];
-    if (!s) continue;
-    const key = s.chunkId || "c_0_0";
-    const existing = byChunkId.get(key);
-    if (existing && existing._fromSeedIndex) {
-      // Unloaded sector received a live delta stroke after the snapshot: layer on top without double counting
-      const idxLatest = Number(state.wallSeedIndex?.latestCreatedAtMs || 0);
-      if (idxLatest <= 0 || strokeTimestampMs(s) > idxLatest) {
-        existing.count += 1;
-        if (s.userId && !existing.artists.has(s.userId)) {
-          existing.artists.add(s.userId);
-          existing.artistCount = Math.max(existing.artistCount, existing.artists.size);
-        }
-        const ts = Number(s.createdAtMs || 0);
-        if (ts > existing.lastCreatedAtMs) existing.lastCreatedAtMs = ts;
-      }
-      continue;
-    }
-    accumulateAtlasSectorStroke(byChunkId, s);
-  }
-  const sectors = Array.from(byChunkId.values());
-  sectors.sort((a, b) => b.count - a.count || a.ax - b.ax || a.ay - b.ay);
+  const aggState = aggregateAtlasSectors({
+    strokes,
+    seedIndex: state.wallSeedIndex,
+    deletedSnapshotStrokes: state.deletedSnapshotStrokesById,
+    deletedStrokeIds: state.deletedCloudStrokeIds,
+    useSeedIndex,
+    sectorSize: WALL_SECTOR_SIZE
+  });
   atlasSectorCache = {
     strokesRef: strokes,
     len,
@@ -2874,8 +2936,10 @@ function getAtlasSectorAggregates(strokes = activeStrokes()) {
     lastId,
     midId,
     seedSig,
-    byChunkId,
-    sectors,
+    delSig,
+    aggState,
+    byChunkId: aggState.byChunkId,
+    sectors: aggState.sectors,
     version: ++atlasSectorAggregateVersion
   };
   return atlasSectorCache;
@@ -5693,8 +5757,11 @@ function ingestCloudStrokeDelta({ addedOrModified = [], removedIds = [], isBoots
 
   const prevKnown = state.knownCloudIds;
   const removedSet = new Set(removedIds || []);
-  for (const id of removedSet) {
-    state.deletedCloudStrokeIds.add(id);
+  if (removedSet.size > 0) {
+    recordDeletedSnapshotStrokesByIds(removedSet);
+    for (const id of removedSet) {
+      state.deletedCloudStrokeIds.add(id);
+    }
   }
 
   let nextList;
@@ -5708,11 +5775,22 @@ function ingestCloudStrokeDelta({ addedOrModified = [], removedIds = [], isBoots
         byId.set(s.id, s);
       }
     }
+    let clearedDeleteRecord = false;
     for (const s of addedOrModified) {
       if (s && s.id && !removedSet.has(s.id)) {
         state.deletedCloudStrokeIds.delete(s.id);
+        if (state.deletedSnapshotStrokesById.delete(s.id)) {
+          clearedDeleteRecord = true;
+        }
+        const prev = byId.get(s.id);
+        if (prev && prev._seedChunkKey && !s._seedChunkKey) {
+          s._seedChunkKey = prev._seedChunkKey;
+        }
         byId.set(s.id, s);
       }
+    }
+    if (clearedDeleteRecord) {
+      state.deletedSnapshotRevision += 1;
     }
     nextList = Array.from(byId.values());
   }
@@ -5726,6 +5804,7 @@ function ingestCloudStrokeDelta({ addedOrModified = [], removedIds = [], isBoots
   rebuildMergedCloudStrokes();
   tryApplyPendingFrontierSpawn(nextList);
   if (addedOrModified.length > 0 || removedSet.size > 0 || isBootstrap) {
+    if (removedSet.size > 0) invalidateAtlasSectorCache();
     if (isBootstrap) {
       markWallCacheDirty({ fullReplace: true });
     } else {
@@ -5733,6 +5812,7 @@ function ingestCloudStrokeDelta({ addedOrModified = [], removedIds = [], isBoots
       markWallCacheDirty({ upserts, deletes: Array.from(removedSet) });
     }
     scheduleSaveStrokeCache();
+    if (state.activeModal === "atlas") renderModal({ liveUpdate: true });
   }
 
   const ids = new Set(nextList.map((s) => s.id));
@@ -6044,6 +6124,7 @@ async function undoLastStroke() {
       if (!myLatest) return;
       try {
         await cloud.undoStroke(state.user.uid, state.cloudProfile, myLatest.id, bucket);
+        recordDeletedSnapshotStrokesByIds([myLatest.id], [myLatest]);
         state.deletedCloudStrokeIds.add(myLatest.id);
         for (const [k, list] of state.sectorCache.entries()) {
           if (list.some((s) => s.id === myLatest.id)) {
@@ -6053,6 +6134,7 @@ async function undoLastStroke() {
         state.activeSectorStrokes = state.activeSectorStrokes.filter((s) => s.id !== myLatest.id);
         state.cloudStrokes = state.cloudStrokes.filter((s) => s.id !== myLatest.id);
         rebuildMergedCloudStrokes();
+        invalidateAtlasSectorCache();
         markWallCacheDirty({ deletes: [myLatest.id] });
         scheduleSaveStrokeCache();
         pushRedoSnapshot(myLatest);
@@ -9251,6 +9333,7 @@ async function unblockArtist(targetUid) {
 
 function purgeStrokeIdsFromLocalWallCache(ids) {
   if (!ids || !ids.length) return;
+  recordDeletedSnapshotStrokesByIds(ids);
   for (const id of ids) state.deletedCloudStrokeIds.add(id);
   for (const [k, list] of state.sectorCache.entries()) {
     state.sectorCache.set(k, list.filter((s) => !state.deletedCloudStrokeIds.has(s.id)));
@@ -9258,6 +9341,7 @@ function purgeStrokeIdsFromLocalWallCache(ids) {
   state.cloudStrokes = state.cloudStrokes.filter((s) => !state.deletedCloudStrokeIds.has(s.id));
   state.activeSectorStrokes = state.activeSectorStrokes.filter((s) => !state.deletedCloudStrokeIds.has(s.id));
   rebuildMergedCloudStrokes();
+  invalidateAtlasSectorCache();
   markWallCacheDirty({ deletes: Array.from(ids) });
   scheduleSaveStrokeCache();
   renderCanvas();

@@ -32,6 +32,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import { FIREBASE_WEB_CONFIG } from "../docs/firebase-web-config.js";
+import { buildLogicalSectorSummaries } from "../docs/atlas-aggregates.js";
 import { WALL_SECTOR_SIZE, drawInfiniteWallSurface, drawStrokeTactile } from "../docs/renderer.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -66,6 +67,7 @@ export function parseCliArgs(argv = process.argv.slice(2), env = process.env) {
   let forceSnapshot = String(env.FORCE_SNAPSHOT ?? "false").toLowerCase() === "true";
   let forceFull = String(env.FULL_RECONCILE ?? "false").toLowerCase() === "true";
   let dryRun = String(env.DRY_RUN ?? "false").toLowerCase() === "true";
+  let rebuildIndexFromChunks = false;
   let reconcileDays = Number.parseFloat(String(env.FULL_RECONCILE_DAYS ?? DEFAULT_FULL_RECONCILE_DAYS));
   if (!Number.isFinite(reconcileDays) || reconcileDays < 0) {
     reconcileDays = DEFAULT_FULL_RECONCILE_DAYS;
@@ -78,13 +80,15 @@ export function parseCliArgs(argv = process.argv.slice(2), env = process.env) {
       forceSnapshot = true;
     } else if (arg === "--dry-run") {
       dryRun = true;
+    } else if (arg === "--rebuild-index-from-chunks") {
+      rebuildIndexFromChunks = true;
     } else if (arg.startsWith("--reconcile-days=")) {
       const val = Number.parseFloat(arg.slice("--reconcile-days=".length));
       if (Number.isFinite(val) && val >= 0) reconcileDays = val;
     }
   }
 
-  return { forceSnapshot, forceFull, dryRun, reconcileDays };
+  return { forceSnapshot, forceFull, dryRun, rebuildIndexFromChunks, reconcileDays };
 }
 
 // Load @napi-rs/canvas from either local node_modules or NODE_PATH (installed by GitHub Actions)
@@ -818,6 +822,7 @@ export function classifyStrokeSpatialChunk(s, sectorSize = WALL_SECTOR_SIZE, mac
 export function buildChunkedWallSeed(strokes, generatedAtIso, fingerprint = "") {
   const sorted = (strokes || []).slice().sort(compareStrokesDeterministic);
   const groups = new Map();
+  const exactStrokes = [];
   const allArtists = new Set();
   let latestCreatedAtMs = 0;
   let latestStrokeId = "";
@@ -829,6 +834,7 @@ export function buildChunkedWallSeed(strokes, generatedAtIso, fingerprint = "") 
   for (const raw of sorted) {
     const exact = serializeExactStrokeForChunk(raw);
     if (!exact.id || exact.pointsX.length < 2 || exact.pointsY.length < 2) continue;
+    exactStrokes.push(exact);
 
     if (exact.userId) allArtists.add(exact.userId);
     if (
@@ -910,13 +916,14 @@ export function buildChunkedWallSeed(strokes, generatedAtIso, fingerprint = "") 
     chunkPayloads.push({ id: bucket.id, file, hash, rawJson, byteLength });
   }
 
+  const logicalSummary = buildLogicalSectorSummaries(exactStrokes, WALL_SECTOR_SIZE);
   const seedIndex = {
     version: 1,
     sectorSize: WALL_SECTOR_SIZE,
     macroSectorSize: MACRO_SECTOR_SIZE,
     generatedAt: generatedAtIso,
     fingerprint: fingerprint || computeWallFingerprint(sorted),
-    strokeCount: sorted.length,
+    strokeCount: exactStrokes.length,
     artistCount: allArtists.size,
     latestCreatedAtMs,
     latestStrokeId,
@@ -926,7 +933,10 @@ export function buildChunkedWallSeed(strokes, generatedAtIso, fingerprint = "") 
         : [0, 0, 0, 0],
     chunkDir: CHUNKS_DIR_NAME,
     chunkCount: chunkEntries.length,
-    chunks: chunkEntries
+    chunks: chunkEntries,
+    artists: logicalSummary.artists,
+    sectorCount: logicalSummary.sectors.length,
+    sectors: logicalSummary.sectors
   };
 
   return {
@@ -934,6 +944,31 @@ export function buildChunkedWallSeed(strokes, generatedAtIso, fingerprint = "") 
     seedIndexJson: JSON.stringify(seedIndex),
     chunkPayloads
   };
+}
+
+export function rebuildSeedIndexFromArchiveChunks(opts = {}) {
+  const archiveDir = opts.archiveDir || ARCHIVE_DIR;
+  const indexPath = path.join(archiveDir, "seed-index.json");
+  const chunksDir = path.join(archiveDir, CHUNKS_DIR_NAME);
+  if (!fs.existsSync(indexPath)) {
+    throw new Error(`Missing seed index: ${indexPath}`);
+  }
+  const existing = JSON.parse(fs.readFileSync(indexPath, "utf8"));
+  const allStrokes = [];
+  for (const entry of existing.chunks || []) {
+    if (!entry || !entry.f) continue;
+    const chunkPath = path.join(chunksDir, entry.f);
+    const payload = JSON.parse(fs.readFileSync(chunkPath, "utf8"));
+    for (const s of payload.strokes || []) {
+      allStrokes.push(s);
+    }
+  }
+  return writeChunkedWallSeed(
+    allStrokes,
+    existing.generatedAt || new Date().toISOString(),
+    existing.fingerprint || "",
+    { archiveDir, retainPreviousGeneration: opts.retainPreviousGeneration !== false }
+  );
 }
 
 export function writeChunkedWallSeed(strokes, generatedAtIso, fingerprint = "", opts = {}) {
@@ -1198,6 +1233,10 @@ function loadManifest() {
 
 async function main() {
   const cli = parseCliArgs();
+  if (cli.rebuildIndexFromChunks) {
+    rebuildSeedIndexFromArchiveChunks();
+    return;
+  }
   const rawCreds = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
   if (!rawCreds || !rawCreds.trim()) {
     throw new Error(
