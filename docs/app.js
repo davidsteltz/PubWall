@@ -3445,14 +3445,135 @@ const brushCursor = {
   hudTimer: null
 };
 
+let canvasCursorHover = "";
+let canvasCursorHoverCheckMs = 0;
+
 function isDrawBrushCursorEligible() {
   if (state.activeModal) return false;
   if (state.wallGazer || isCurrentSpaceReadOnly()) return false;
   if (spaceReturnMode !== null) return false;
   if (state.mode !== "draw") return false;
-  if (activeStencilHandle || activeGuideHandle) return false;
+  if (activeStencilHandle || activeGuideHandle || canvasCursorHover.startsWith("handle-")) return false;
   if (brushCursor.pointerType === "touch") return false;
   return true;
+}
+
+const canvasCursorCache = {
+  mode: "",
+  interaction: "",
+  tool: "",
+  eraser: "",
+  spacePan: "",
+  gazer: "",
+  hover: "",
+  guide: "",
+  stencil: ""
+};
+
+function setCanvasCursorAttr(key, attrName, nextVal) {
+  if (canvasCursorCache[key] === nextVal) return;
+  canvasCursorCache[key] = nextVal;
+  if (nextVal) {
+    canvas.setAttribute(attrName, nextVal);
+  } else {
+    canvas.removeAttribute(attrName);
+  }
+}
+
+function resolveCanvasInteractionState(resolvedMode) {
+  if (activeStencilHandle) return `handle-${activeStencilHandle}`;
+  if (activeGuideHandle) return `handle-${activeGuideHandle}`;
+  if (drawingActive) return "drawing";
+  if (state.selectionBox && singleDragTotal >= 4) return "selecting";
+  if (state.zoomBox && singleDragTotal >= 4) return "zooming";
+  if ((resolvedMode === "pan" || resolvedMode === "stroll") && activeStrokePointerId !== null && !multiTouchActive) {
+    return "panning";
+  }
+  return "idle";
+}
+
+function syncCanvasCursorState() {
+  if (!canvas) return;
+  const readOnlySpace = isCurrentSpaceReadOnly();
+  const baseMode = (state.wallGazer || readOnlySpace) && state.mode === "draw" ? "pan" : state.mode;
+  const resolvedMode = state.wallGazer && state.galleryStroll && baseMode === "pan" ? "stroll" : baseMode;
+  const interaction = resolveCanvasInteractionState(resolvedMode);
+  const toolId = state.selectedTool?.id || "graphite_pencil";
+  const isEraser = Boolean(state.selectedTool?.isEraser || toolId === "eraser") ? "true" : "";
+  const spacePan = spaceReturnMode !== null ? "true" : "";
+  const gazer = state.wallGazer ? "true" : "";
+  const hover = interaction === "idle" && !state.activeModal ? canvasCursorHover : "";
+  const guide = !state.wallGazer && state.activeGuide?.type ? state.activeGuide.type : "";
+  const stencil = !state.wallGazer && state.activeStencil?.shape ? state.activeStencil.shape : "";
+
+  if (canvasCursorCache.mode !== resolvedMode) {
+    canvasCursorHoverCheckMs = 0;
+  }
+  setCanvasCursorAttr("mode", "data-mode", resolvedMode);
+  setCanvasCursorAttr("interaction", "data-interaction", interaction);
+  setCanvasCursorAttr("tool", "data-tool", toolId);
+  setCanvasCursorAttr("eraser", "data-eraser", isEraser);
+  setCanvasCursorAttr("spacePan", "data-space-pan", spacePan);
+  setCanvasCursorAttr("gazer", "data-gazer", gazer);
+  setCanvasCursorAttr("hover", "data-hover", hover);
+  setCanvasCursorAttr("guide", "data-guide", guide);
+  setCanvasCursorAttr("stencil", "data-stencil", stencil);
+}
+
+function clearCanvasCursorHover() {
+  if (!canvasCursorHover) return;
+  canvasCursorHover = "";
+  syncCanvasCursorState();
+}
+
+function updateCanvasHoverOnMove(e) {
+  if (!e || (e.pointerType && e.pointerType !== "mouse")) {
+    clearCanvasCursorHover();
+    return;
+  }
+  if (activePointers.size > 0 || e.buttons !== 0 || state.activeModal || drawingActive || pendingTouchStroke || activeStencilHandle || activeGuideHandle) {
+    clearCanvasCursorHover();
+    return;
+  }
+  if (state.activeStencil || state.activeGuide) {
+    const sHandle = hitTestActiveStencilHandle(e.clientX, e.clientY);
+    const gHandle = sHandle ? null : hitTestActiveGuideHandle(e.clientX, e.clientY);
+    const handle = sHandle || gHandle;
+    if (handle) {
+      const nextHandleHover = `handle-${handle}`;
+      if (canvasCursorHover !== nextHandleHover) {
+        canvasCursorHover = nextHandleHover;
+        syncCanvasCursorState();
+        syncBrushCursorRing();
+      }
+      return;
+    }
+  }
+  const baseMode = (state.wallGazer || isCurrentSpaceReadOnly()) && state.mode === "draw" ? "pan" : state.mode;
+  if (baseMode === "select" || (state.wallGazer && baseMode === "pan")) {
+    const now = performance.now();
+    if (now - canvasCursorHoverCheckMs < 36) return;
+    canvasCursorHoverCheckMs = now;
+    const strokes = activeStrokes();
+    let nextHover = "";
+    if (strokes.length > 0) {
+      const wPt = screenToWorld(e.clientX, e.clientY);
+      const hit = findNearestStroke(
+        strokes,
+        wPt.x,
+        wPt.y,
+        Math.max(8, Math.min(85, 26 / state.camera.zoom)),
+        getSpatialIndex(strokes)
+      );
+      if (hit) nextHover = "art";
+    }
+    if (canvasCursorHover !== nextHover) {
+      canvasCursorHover = nextHover;
+      syncCanvasCursorState();
+    }
+    return;
+  }
+  clearCanvasCursorHover();
 }
 
 function syncBrushCursorRing() {
@@ -6138,6 +6259,8 @@ function resetAllCanvasPointers() {
   activePenPointerId = null;
   state.zoomBox = null;
   state.selectionBox = null;
+  canvasCursorHover = "";
+  syncCanvasCursorState();
 }
 
 function getTouchPointers() {
@@ -6270,12 +6393,18 @@ if (window.PointerEvent) {
     if (hitHandle) {
       activeStencilHandle = hitHandle;
       activeStrokePointerId = e.pointerId;
+      canvasCursorHover = "";
+      syncCanvasCursorState();
+      syncBrushCursorRing();
       return;
     }
     const hitGuideHandle = hitTestActiveGuideHandle(e.clientX, e.clientY);
     if (hitGuideHandle) {
       activeGuideHandle = hitGuideHandle;
       activeStrokePointerId = e.pointerId;
+      canvasCursorHover = "";
+      syncCanvasCursorState();
+      syncBrushCursorRing();
       return;
     }
 
@@ -6349,30 +6478,41 @@ if (window.PointerEvent) {
         startSprayHoldDwell(startWorld);
         hudFade.beginStroke(e.clientX, e.clientY);
         studioAudio.beginStroke(state.selectedTool?.id, e.clientX, e.clientY, viewW, state.strokeWidth);
+        syncCanvasCursorState();
         scheduleRender({ hud: true, minimap: false });
       }
     } else if (effectiveMode === "zoom") {
       activeStrokePointerId = e.pointerId;
       state.zoomBox = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY };
+      syncCanvasCursorState();
     } else if (effectiveMode === "select") {
       activeStrokePointerId = e.pointerId;
       state.selectionBox = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY };
+      syncCanvasCursorState();
     } else {
       activeStrokePointerId = e.pointerId;
+      canvasCursorHover = "";
+      syncCanvasCursorState();
     }
   });
 
   canvas.addEventListener("pointerenter", (e) => {
+    updateCanvasHoverOnMove(e);
     updateBrushCursorHover(e);
   });
 
   canvas.addEventListener("pointerleave", () => {
+    clearCanvasCursorHover();
     hideBrushCursor();
   });
 
   canvas.addEventListener("pointermove", (e) => {
+    if (!activePointers.has(e.pointerId)) {
+      updateCanvasHoverOnMove(e);
+      updateBrushCursorHover(e);
+      return;
+    }
     updateBrushCursorHover(e);
-    if (!activePointers.has(e.pointerId)) return;
     e.preventDefault();
     const prevInfo = activePointers.get(e.pointerId);
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: prevInfo?.type || e.pointerType || "mouse" });
@@ -6509,10 +6649,12 @@ if (window.PointerEvent) {
     } else if (effectiveMode === "select" && state.selectionBox) {
       state.selectionBox.x1 = e.clientX;
       state.selectionBox.y1 = e.clientY;
+      syncCanvasCursorState();
       scheduleRender({ hud: false, minimap: false });
     } else if (effectiveMode === "zoom" && state.zoomBox) {
       state.zoomBox.x1 = e.clientX;
       state.zoomBox.y1 = e.clientY;
+      syncCanvasCursorState();
       scheduleRender({ hud: false, minimap: false });
     }
   });
@@ -6540,12 +6682,18 @@ if (window.PointerEvent) {
     if (activeStencilHandle && wasStrokePointer) {
       activeStencilHandle = null;
       activeStrokePointerId = null;
+      syncCanvasCursorState();
+      updateCanvasHoverOnMove(e);
+      syncBrushCursorRing();
       renderCanvas();
       return;
     }
     if (activeGuideHandle && wasStrokePointer) {
       activeGuideHandle = null;
       activeStrokePointerId = null;
+      syncCanvasCursorState();
+      updateCanvasHoverOnMove(e);
+      syncBrushCursorRing();
       renderCanvas();
       renderHUD();
       return;
@@ -6615,6 +6763,12 @@ if (window.PointerEvent) {
       singleStartPos = null;
       singleLastPos = null;
       activeStrokePointerId = null;
+      syncCanvasCursorState();
+      if (!isCanceledPointer) {
+        updateCanvasHoverOnMove(e);
+      } else {
+        clearCanvasCursorHover();
+      }
       if ((state.activeGuide || state.activeStencil) && panInertiaRaf === null) {
         scheduleRender({ hud: false, minimap: false });
       }
@@ -7764,11 +7918,9 @@ function renderHUD() {
       : "Local mode — sign in with Google or a PubWall account to draw live";
   }
 
-  // Cursor classes
+  // State-driven canvas cursor attributes
   const effectiveMode = (state.wallGazer || readOnlySpace) && state.mode === "draw" ? "pan" : state.mode;
-  canvas.classList.toggle("mode-pan", effectiveMode === "pan");
-  canvas.classList.toggle("mode-zoom", effectiveMode === "zoom");
-  canvas.classList.toggle("mode-select", effectiveMode === "select");
+  syncCanvasCursorState();
 
   if (elFrontierPill) {
     const canDrawHere = effectiveMode === "draw" && !state.showPigments && !state.activeModal;
@@ -14716,12 +14868,24 @@ window.addEventListener("keydown", (e) => {
 
   if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-  // Hold Spacebar -> temporary Pan tool, snap back on release (never interrupt an active drawing stroke)
+  // Hold Spacebar -> temporary Pan tool, snap back on release (never interrupt an active stroke or drag)
   if (e.code === "Space") {
     e.preventDefault();
-    if (!e.repeat && !state.wallGazer && !drawingActive && !pendingTouchStroke && spaceReturnMode === null && state.mode !== "pan") {
+    if (
+      !e.repeat &&
+      !state.wallGazer &&
+      !drawingActive &&
+      !pendingTouchStroke &&
+      !state.zoomBox &&
+      !state.selectionBox &&
+      !activeStencilHandle &&
+      !activeGuideHandle &&
+      spaceReturnMode === null &&
+      state.mode !== "pan"
+    ) {
       spaceReturnMode = state.mode;
       state.mode = "pan";
+      canvasCursorHover = "";
       wheelGestureController.reset();
       renderHUD();
       syncBrushCursorRing();
@@ -14773,11 +14937,14 @@ window.addEventListener("keyup", (e) => {
       state.mode = prev;
       renderHUD();
       syncBrushCursorRing();
+    } else {
+      syncCanvasCursorState();
     }
   }
 });
 
 window.addEventListener("blur", () => {
+  clearCanvasCursorHover();
   hideBrushCursor();
   wheelGestureController.reset();
   if (spaceReturnMode !== null) {
@@ -14787,7 +14954,11 @@ window.addEventListener("blur", () => {
       state.mode = prev;
       renderHUD();
       syncBrushCursorRing();
+    } else {
+      syncCanvasCursorState();
     }
+  } else {
+    syncCanvasCursorState();
   }
 });
 let lastHudHourBucket = currentHourBucket();
