@@ -1,9 +1,6 @@
 import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=54";
-import { createTvPaintersController } from "./tv-painters.js?v=1";
 import { AdaptiveFidelityController, PerfDiagnostics } from "./perf-engine.js?v=1";
-import { prepareSelectionSvgDownload } from "./svg-export.js?v=3";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=27";
-import { StudioSoundEngine } from "./studio-audio.js?v=43";
 import { PresenceNibOverlay } from "./presence.js?v=2";
 import {
   computeOpacityStep,
@@ -1033,7 +1030,98 @@ function rebuildAdmireIndices(admiresList) {
   state.totalAdmiresReceived = received;
 }
 
-const studioAudio = new StudioSoundEngine();
+// Lazy-loaded Studio Audio facade (avoids parsing studio-audio.js on startup; loads on first enabled sound interaction)
+const studioAudio = (() => {
+  let engine = null;
+  let loadPromise = null;
+  let volume = 0.65;
+  let enabled = false;
+  let strokeActive = false;
+
+  const ensureEngine = () => {
+    if (engine) return Promise.resolve(engine);
+    if (!loadPromise) {
+      loadPromise = import("./studio-audio.js?v=43")
+        .then((mod) => {
+          const instance = new mod.StudioSoundEngine();
+          instance.setVolume(volume);
+          instance.setEnabled(enabled);
+          engine = instance;
+          return instance;
+        })
+        .catch(() => {
+          loadPromise = null;
+          return null;
+        });
+    }
+    return loadPromise;
+  };
+
+  return {
+    setVolume(v) {
+      volume = v;
+      if (engine) engine.setVolume(v);
+    },
+    setEnabled(flag) {
+      enabled = Boolean(flag);
+      if (engine) engine.setEnabled(enabled);
+    },
+    beginStroke(toolId, clientX, clientY, viewW, strokeWidth) {
+      if (!enabled) return;
+      strokeActive = true;
+      if (engine) {
+        engine.beginStroke(toolId, clientX, clientY, viewW, strokeWidth);
+        return;
+      }
+      ensureEngine().then((inst) => {
+        if (inst && enabled && strokeActive) {
+          inst.beginStroke(toolId, clientX, clientY, viewW, strokeWidth);
+        }
+      });
+    },
+    updateStroke(clientX, clientY, viewW) {
+      if (engine && enabled) engine.updateStroke(clientX, clientY, viewW);
+    },
+    endStroke() {
+      strokeActive = false;
+      if (engine) engine.endStroke();
+    },
+    playStudioTick() {
+      if (!enabled) return;
+      if (engine) {
+        engine.playStudioTick();
+        return;
+      }
+      ensureEngine().then((inst) => {
+        if (inst && enabled) inst.playStudioTick();
+      });
+    },
+    playStencilTap() {
+      if (!enabled) return;
+      if (engine) {
+        engine.playStencilTap();
+        return;
+      }
+      ensureEngine().then((inst) => {
+        if (inst && enabled) inst.playStencilTap();
+      });
+    },
+    playCanRattle() {
+      if (!enabled) return;
+      if (engine) {
+        engine.playCanRattle();
+        return;
+      }
+      ensureEngine().then((inst) => {
+        if (inst && enabled) inst.playCanRattle();
+      });
+    },
+    suspend() {
+      strokeActive = false;
+      if (engine) engine.suspend();
+    }
+  };
+})();
 studioAudio.setVolume(localStore.perfSettings.studioSoundVolume);
 studioAudio.setEnabled(localStore.perfSettings.studioSoundEnabled);
 
@@ -1933,6 +2021,337 @@ function getPopulatedSectorMap(strokes = activeStrokes()) {
   return sectors;
 }
 
+// --- Cached Wall Atlas Sector Aggregates + Virtualized List Engine ---
+let atlasSectorAggregateVersion = 0;
+let atlasSectorCache = {
+  strokesRef: null,
+  len: -1,
+  firstId: "",
+  lastId: "",
+  midId: "",
+  byChunkId: new Map(),
+  sectors: [],
+  version: 0
+};
+
+function invalidateAtlasSectorCache() {
+  atlasSectorCache = {
+    strokesRef: null,
+    len: -1,
+    firstId: "",
+    lastId: "",
+    midId: "",
+    byChunkId: new Map(),
+    sectors: [],
+    version: ++atlasSectorAggregateVersion
+  };
+}
+
+function accumulateAtlasSectorStroke(byChunkId, s) {
+  if (!s) return null;
+  const key = s.chunkId || "c_0_0";
+  let rec = byChunkId.get(key);
+  if (!rec) {
+    const parsed = parseSector(key) || [0, 0];
+    rec = {
+      chunkId: key,
+      ax: parsed[0],
+      ay: parsed[1],
+      count: 0,
+      artists: new Set(),
+      artistCount: 0,
+      bounds: { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity },
+      lastCreatedAtMs: 0
+    };
+    byChunkId.set(key, rec);
+  }
+  rec.count += 1;
+  if (s.userId) rec.artists.add(s.userId);
+  rec.artistCount = rec.artists.size;
+  const minX = Number(s.minX);
+  const maxX = Number(s.maxX);
+  const minY = Number(s.minY);
+  const maxY = Number(s.maxY);
+  if (Number.isFinite(minX) && Number.isFinite(maxX) && Number.isFinite(minY) && Number.isFinite(maxY)) {
+    if (minX < rec.bounds.minX) rec.bounds.minX = minX;
+    if (maxX > rec.bounds.maxX) rec.bounds.maxX = maxX;
+    if (minY < rec.bounds.minY) rec.bounds.minY = minY;
+    if (maxY > rec.bounds.maxY) rec.bounds.maxY = maxY;
+  }
+  const ts = Number(s.createdAtMs || 0);
+  if (ts > rec.lastCreatedAtMs) rec.lastCreatedAtMs = ts;
+  return rec;
+}
+
+function getAtlasSectorAggregates(strokes = activeStrokes()) {
+  const len = Array.isArray(strokes) ? strokes.length : 0;
+  const firstId = len > 0 ? String(strokes[0]?.id || "") : "";
+  const lastId = len > 0 ? String(strokes[len - 1]?.id || "") : "";
+  const midId = len > 2 ? String(strokes[len >> 1]?.id || "") : "";
+
+  if (
+    atlasSectorCache.strokesRef === strokes &&
+    atlasSectorCache.len === len &&
+    atlasSectorCache.firstId === firstId &&
+    atlasSectorCache.lastId === lastId &&
+    atlasSectorCache.midId === midId
+  ) {
+    return atlasSectorCache;
+  }
+
+  // O(k) incremental tail update when new strokes arrive at the end
+  const prevLen = atlasSectorCache.len;
+  if (
+    prevLen > 0 &&
+    len > prevLen &&
+    firstId === atlasSectorCache.firstId &&
+    String(strokes[prevLen - 1]?.id || "") === atlasSectorCache.lastId
+  ) {
+    const byChunkId = atlasSectorCache.byChunkId;
+    const prevSectorCount = byChunkId.size;
+    for (let i = prevLen; i < len; i++) {
+      accumulateAtlasSectorStroke(byChunkId, strokes[i]);
+    }
+    const sectors = byChunkId.size !== prevSectorCount
+      ? Array.from(byChunkId.values())
+      : atlasSectorCache.sectors;
+    sectors.sort((a, b) => b.count - a.count || a.ax - b.ax || a.ay - b.ay);
+    atlasSectorCache = {
+      strokesRef: strokes,
+      len,
+      firstId,
+      lastId,
+      midId,
+      byChunkId,
+      sectors,
+      version: ++atlasSectorAggregateVersion
+    };
+    return atlasSectorCache;
+  }
+
+  const byChunkId = new Map();
+  for (let i = 0; i < len; i++) {
+    accumulateAtlasSectorStroke(byChunkId, strokes[i]);
+  }
+  const sectors = Array.from(byChunkId.values());
+  sectors.sort((a, b) => b.count - a.count || a.ax - b.ax || a.ay - b.ay);
+  atlasSectorCache = {
+    strokesRef: strokes,
+    len,
+    firstId,
+    lastId,
+    midId,
+    byChunkId,
+    sectors,
+    version: ++atlasSectorAggregateVersion
+  };
+  return atlasSectorCache;
+}
+
+const ATLAS_VIRTUAL_ROW_GAP = 8;
+const ATLAS_VIRTUAL_ESTIMATED_ROW_H = 61;
+const ATLAS_VIRTUAL_ESTIMATED_STRIDE = ATLAS_VIRTUAL_ESTIMATED_ROW_H + ATLAS_VIRTUAL_ROW_GAP;
+const ATLAS_VIRTUAL_OVERSCAN = 8;
+
+let atlasVirtualCleanup = null;
+let atlasVirtualController = null;
+
+function cleanupAtlasVirtualList() {
+  if (typeof atlasVirtualCleanup === "function") {
+    try { atlasVirtualCleanup(); } catch {}
+  }
+  atlasVirtualCleanup = null;
+  atlasVirtualController = null;
+}
+
+function createAtlasSectorRowNode(sec, idx, total, currentChunkKey) {
+  const isCurrent = sec.chunkId === currentChunkKey;
+  const row = document.createElement("div");
+  row.className = isCurrent ? "atlas-sector-row is-current" : "atlas-sector-row";
+  row.dataset.jumpSector = `${sec.ax},${sec.ay}`;
+  row.dataset.sectorIndex = String(idx);
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.setAttribute("aria-posinset", String(idx + 1));
+  row.setAttribute("aria-setsize", String(total));
+
+  const left = document.createElement("div");
+  left.className = "atlas-sector-left";
+
+  const badge = document.createElement("span");
+  badge.className = "atlas-sector-badge";
+  badge.textContent = `${sec.ax}, ${sec.ay}`;
+
+  const info = document.createElement("div");
+  const name = document.createElement("div");
+  name.className = "medium-name";
+  name.textContent = `Sector (${sec.ax}, ${sec.ay})`;
+
+  const desc = document.createElement("div");
+  desc.className = "medium-desc";
+  const strokeWord = sec.count === 1 ? "stroke" : "strokes";
+  const artistCount = sec.artistCount ?? sec.artists?.size ?? 0;
+  const artistWord = artistCount === 1 ? "artist" : "artists";
+  desc.textContent = `${sec.count} ${strokeWord} · ${artistCount} ${artistWord}`;
+
+  info.appendChild(name);
+  info.appendChild(desc);
+  left.appendChild(badge);
+  left.appendChild(info);
+
+  const action = document.createElement("span");
+  action.className = "atlas-sector-action";
+  action.textContent = isCurrent ? "HERE" : "WARP →";
+
+  row.appendChild(left);
+  row.appendChild(action);
+  return row;
+}
+
+function mountAtlasVirtualSectors(scrollEl, containerEl, sectors, currentChunkKey) {
+  cleanupAtlasVirtualList();
+  if (!scrollEl || !containerEl || !Array.isArray(sectors) || sectors.length === 0) return;
+
+  const topSpacer = containerEl.querySelector("#atlas-virtual-top");
+  const itemsEl = containerEl.querySelector("#atlas-virtual-items");
+  const bottomSpacer = containerEl.querySelector("#atlas-virtual-bottom");
+  if (!topSpacer || !itemsEl || !bottomSpacer) return;
+
+  const total = sectors.length;
+  let rowStride = ATLAS_VIRTUAL_ESTIMATED_STRIDE;
+  let measured = false;
+  let mountedStart = -1;
+  let mountedEnd = -1;
+  let rafId = 0;
+
+  const computeRange = (pinIndex = -1) => {
+    if (total <= 40) {
+      return { start: 0, end: total };
+    }
+    const listRect = containerEl.getBoundingClientRect();
+    const scrollRect = scrollEl.getBoundingClientRect();
+    const viewportH = scrollEl.clientHeight || window.innerHeight || 640;
+    const visibleTop = Math.max(0, scrollRect.top - listRect.top);
+    const visibleBottom = Math.max(visibleTop + viewportH, scrollRect.bottom - listRect.top);
+    const firstVisible = Math.max(0, Math.min(total - 1, Math.floor(visibleTop / rowStride)));
+    const lastVisible = Math.max(firstVisible + 1, Math.min(total, Math.ceil(visibleBottom / rowStride)));
+    let start = Math.max(0, firstVisible - ATLAS_VIRTUAL_OVERSCAN);
+    let end = Math.min(total, lastVisible + ATLAS_VIRTUAL_OVERSCAN);
+    if (pinIndex >= 0 && pinIndex < total) {
+      if (pinIndex < start) start = Math.max(0, pinIndex - 2);
+      if (pinIndex >= end) end = Math.min(total, pinIndex + 3);
+    }
+    return { start, end };
+  };
+
+  const applyRange = (pinIndex = -1) => {
+    const { start, end } = computeRange(pinIndex);
+    if (start !== mountedStart || end !== mountedEnd) {
+      const overlaps =
+        mountedStart >= 0 &&
+        mountedEnd > mountedStart &&
+        start < mountedEnd &&
+        end > mountedStart;
+
+      if (overlaps) {
+        while (mountedStart < start && itemsEl.firstElementChild) {
+          itemsEl.firstElementChild.remove();
+          mountedStart += 1;
+        }
+        while (mountedEnd > end && itemsEl.lastElementChild) {
+          itemsEl.lastElementChild.remove();
+          mountedEnd -= 1;
+        }
+        if (start < mountedStart) {
+          const frag = document.createDocumentFragment();
+          for (let i = start; i < mountedStart; i++) {
+            frag.appendChild(createAtlasSectorRowNode(sectors[i], i, total, currentChunkKey));
+          }
+          itemsEl.insertBefore(frag, itemsEl.firstElementChild);
+          mountedStart = start;
+        }
+        if (end > mountedEnd) {
+          const frag = document.createDocumentFragment();
+          for (let i = mountedEnd; i < end; i++) {
+            frag.appendChild(createAtlasSectorRowNode(sectors[i], i, total, currentChunkKey));
+          }
+          itemsEl.appendChild(frag);
+          mountedEnd = end;
+        }
+      } else {
+        const frag = document.createDocumentFragment();
+        for (let i = start; i < end; i++) {
+          frag.appendChild(createAtlasSectorRowNode(sectors[i], i, total, currentChunkKey));
+        }
+        itemsEl.replaceChildren(frag);
+        mountedStart = start;
+        mountedEnd = end;
+      }
+
+      if (!measured && itemsEl.firstElementChild) {
+        const rect = itemsEl.firstElementChild.getBoundingClientRect();
+        if (rect && rect.height >= 32) {
+          rowStride = Math.round((rect.height + ATLAS_VIRTUAL_ROW_GAP) * 10) / 10;
+          measured = true;
+        }
+      }
+    }
+
+    topSpacer.style.height = mountedStart > 0 ? `${Math.round(mountedStart * rowStride)}px` : "0px";
+    bottomSpacer.style.height = mountedEnd < total ? `${Math.round((total - mountedEnd) * rowStride)}px` : "0px";
+  };
+
+  const scheduleUpdate = () => {
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      const activeIdx = document.activeElement && itemsEl.contains(document.activeElement)
+        ? Number(document.activeElement.dataset?.sectorIndex ?? -1)
+        : -1;
+      applyRange(Number.isFinite(activeIdx) ? activeIdx : -1);
+    });
+  };
+
+  const focusSectorIndex = (targetIdx) => {
+    const clamped = Math.max(0, Math.min(total - 1, targetIdx));
+    const listRect = containerEl.getBoundingClientRect();
+    const scrollRect = scrollEl.getBoundingClientRect();
+    const listOffsetTop = scrollEl.scrollTop + (listRect.top - scrollRect.top);
+    const targetTop = listOffsetTop + clamped * rowStride;
+    const targetBottom = targetTop + (rowStride - ATLAS_VIRTUAL_ROW_GAP);
+    const viewTop = scrollEl.scrollTop;
+    const viewBottom = viewTop + scrollEl.clientHeight;
+    if (targetTop < viewTop + 12) {
+      scrollEl.scrollTop = Math.max(0, targetTop - 12);
+    } else if (targetBottom > viewBottom - 12) {
+      scrollEl.scrollTop = Math.max(0, targetBottom - scrollEl.clientHeight + 12);
+    }
+    applyRange(clamped);
+    const targetRow = itemsEl.querySelector(`[data-sector-index="${clamped}"]`);
+    if (targetRow) {
+      try { targetRow.focus({ preventScroll: true }); } catch { targetRow.focus(); }
+    }
+  };
+
+  applyRange();
+
+  scrollEl.addEventListener("scroll", scheduleUpdate, { passive: true });
+  window.addEventListener("resize", scheduleUpdate, { passive: true });
+
+  atlasVirtualController = {
+    total,
+    focusSectorIndex
+  };
+  atlasVirtualCleanup = () => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    scrollEl.removeEventListener("scroll", scheduleUpdate);
+    window.removeEventListener("resize", scheduleUpdate);
+  };
+}
+
 function checkStrokeFrontier(worldX, worldY) {
   const sx = sectorCoord(worldX);
   const sy = sectorCoord(worldY);
@@ -2166,25 +2585,91 @@ const elSpaceSwitcherBtn = document.getElementById("btn-space-switcher");
 const elSpaceToneDot = document.getElementById("space-tone-dot");
 const elSpaceSwitcherLabel = document.getElementById("space-switcher-label");
 const elTvPaintersWorld = document.getElementById("tv-painters-world");
-const tvPainters = createTvPaintersController({
-  rootEl: elTvPaintersWorld,
-  cloud,
-  getUser: () => state.user,
-  getArtistName: () => sanitizeCustomArtistName(activeProfile().artistName, "Wall Artist"),
-  canModerate: () => canModerate(),
-  onExitToPublic: () => {
-    tvPainters.close();
-    enterPublicWall(false);
-    renderHUD();
-  },
-  onOpenSpaceSwitcher: () => {
-    state.managingStudioId = null;
-    state.confirmDeleteStudioId = null;
-    openModal("private_studios");
-  },
-  onRequestSignIn: (reason) => openSignInModal(reason || "tv_painters"),
-  showNotice
-});
+// Lazy-loaded TV Painters facade (defers ~83 KB tv-painters.js until the user enters TV Painters)
+const tvPainters = (() => {
+  let controller = null;
+  let loadPromise = null;
+  let openRequestSeq = 0;
+
+  const ensureController = () => {
+    if (controller) return Promise.resolve(controller);
+    if (!loadPromise) {
+      loadPromise = import("./tv-painters.js?v=1")
+        .then((mod) => {
+          controller = mod.createTvPaintersController({
+            rootEl: elTvPaintersWorld,
+            cloud,
+            getUser: () => state.user,
+            getArtistName: () => sanitizeCustomArtistName(activeProfile().artistName, "Wall Artist"),
+            canModerate: () => canModerate(),
+            onExitToPublic: () => {
+              tvPainters.close();
+              enterPublicWall(false);
+              renderHUD();
+            },
+            onOpenSpaceSwitcher: () => {
+              state.managingStudioId = null;
+              state.confirmDeleteStudioId = null;
+              openModal("private_studios");
+            },
+            onRequestSignIn: (reason) => openSignInModal(reason || "tv_painters"),
+            showNotice
+          });
+          return controller;
+        })
+        .catch((err) => {
+          loadPromise = null;
+          throw err;
+        });
+    }
+    return loadPromise;
+  };
+
+  return {
+    isOpen() {
+      return controller ? controller.isOpen() : false;
+    },
+    close() {
+      openRequestSeq += 1;
+      if (controller) controller.close();
+    },
+    onAuthChanged() {
+      if (controller) controller.onAuthChanged();
+    },
+    handleKeyDown(e) {
+      if (controller && controller.isOpen()) controller.handleKeyDown(e);
+    },
+    async open(opts) {
+      const seq = ++openRequestSeq;
+      if (controller) {
+        controller.open(opts);
+        renderHUD();
+        return;
+      }
+      try {
+        const inst = await ensureController();
+        if (seq !== openRequestSeq) return;
+        inst.open(opts);
+        renderHUD();
+      } catch (err) {
+        console.warn("Failed to load TV Painters module:", err);
+        showNotice("Could not open TV Painters studio. Please try again.");
+      }
+    },
+    async openEaselOrSetup() {
+      if (controller) {
+        controller.openEaselOrSetup();
+        return;
+      }
+      try {
+        const inst = await ensureController();
+        if (inst.isOpen()) inst.openEaselOrSetup();
+      } catch (err) {
+        console.warn("Failed to load TV Painters studio:", err);
+      }
+    }
+  };
+})();
 const elStudioReadonlyBanner = document.getElementById("studio-readonly-banner");
 const elStudioReadonlyText = document.getElementById("studio-readonly-text");
 const elReadonlyExportBtn = document.getElementById("btn-readonly-export");
@@ -8430,7 +8915,27 @@ function releaseSvgExportData() {
   state.svgExportData = null;
 }
 
-function openSvgExportModal(strokesList, opts = {}) {
+let svgExportModulePromise = null;
+function loadSvgExportModule() {
+  if (!svgExportModulePromise) {
+    svgExportModulePromise = import("./svg-export.js?v=3").catch((err) => {
+      svgExportModulePromise = null;
+      throw err;
+    });
+  }
+  return svgExportModulePromise;
+}
+
+async function openSvgExportModal(strokesList, opts = {}) {
+  let prepareSelectionSvgDownload;
+  try {
+    const mod = await loadSvgExportModule();
+    prepareSelectionSvgDownload = mod.prepareSelectionSvgDownload;
+  } catch (err) {
+    console.warn("Failed to load SVG export module:", err);
+    showNotice("Could not load vector SVG exporter. Please try again.");
+    return;
+  }
   const prepared = prepareSelectionSvgDownload(strokesList, opts);
   if (!prepared.ok) {
     showNotice("Could not build vector SVG for this selection.");
@@ -8922,6 +9427,7 @@ function closeModal() {
   state.studioLinkError = "";
   state.studioLinkSuccess = "";
   releaseSvgExportData();
+  cleanupAtlasVirtualList();
   lastRenderedModalType = null;
   lastRenderedModalHtml = "";
   modalPointerActive = false;
@@ -9375,15 +9881,8 @@ function renderModal(options = {}) {
     `;
   } else if (state.activeModal === "atlas") {
     const strokes = activeStrokes();
-    const sectorsMap = new Map();
-    for (const s of strokes) {
-      const key = s.chunkId || "c_0_0";
-      if (!sectorsMap.has(key)) sectorsMap.set(key, { chunkId: key, count: 0, artists: new Set() });
-      const rec = sectorsMap.get(key);
-      rec.count += 1;
-      rec.artists.add(s.userId);
-    }
-    const sectors = Array.from(sectorsMap.values()).sort((a, b) => b.count - a.count);
+    const sectorAgg = getAtlasSectorAggregates(strokes);
+    const sectors = sectorAgg.sectors;
     const sx = sectorCoord(state.camera.centerX);
     const sy = sectorCoord(state.camera.centerY);
     const currentChunkKey = `c_${sx}_${sy}`;
@@ -9515,7 +10014,7 @@ function renderModal(options = {}) {
         </div>
       ` : ""}
 
-      <div class="atlas-places-list" role="tabpanel" aria-labelledby="atlas-tab-${resolvedTab}">
+      <div class="atlas-places-list" id="atlas-places-list" role="tabpanel" aria-labelledby="atlas-tab-${resolvedTab}">
         ${resolvedTab === "marks"
           ? (recentMarks.length === 0
               ? `<div class="metric-card"><span class="metric-foot">Your recent drawing spots appear here automatically — so you can always jump right back even if you forget to pin.</span></div>`
@@ -9562,22 +10061,11 @@ function renderModal(options = {}) {
                   }).join(""))
             : (sectors.length === 0
                 ? `<div class="metric-card"><span class="metric-foot">No sectors etched yet. Make the first mark on Sector (0, 0).</span></div>`
-                : sectors.map((sec) => {
-                    const p = parseSector(sec.chunkId) || [0, 0];
-                    const isCurrent = sec.chunkId === currentChunkKey;
-                    return `
-                      <div class="atlas-sector-row ${isCurrent ? "is-current" : ""}" data-jump-sector="${p[0]},${p[1]}" tabindex="0" role="button">
-                        <div class="atlas-sector-left">
-                          <span class="atlas-sector-badge">${p[0]}, ${p[1]}</span>
-                          <div>
-                            <div class="medium-name">Sector (${p[0]}, ${p[1]})</div>
-                            <div class="medium-desc">${sec.count} stroke${sec.count === 1 ? "" : "s"} · ${sec.artists.size} artist${sec.artists.size === 1 ? "" : "s"}</div>
-                          </div>
-                        </div>
-                        <span style="font-size:11.5px;font-weight:800;letter-spacing:0.06em;color:var(--terracotta);">${isCurrent ? "HERE" : "WARP →"}</span>
-                      </div>
-                    `;
-                  }).join(""))}
+                : `<div class="atlas-virtual-list" id="atlas-virtual-sectors" data-total-sectors="${sectors.length}" data-current-chunk="${escapeHtml(currentChunkKey)}" data-sectors-version="${sectorAgg.version}">
+                    <div class="atlas-virtual-spacer" id="atlas-virtual-top" aria-hidden="true"></div>
+                    <div class="atlas-virtual-items" id="atlas-virtual-items"></div>
+                    <div class="atlas-virtual-spacer" id="atlas-virtual-bottom" aria-hidden="true" style="height:${Math.max(0, sectors.length * ATLAS_VIRTUAL_ESTIMATED_STRIDE - ATLAS_VIRTUAL_ROW_GAP)}px;"></div>
+                  </div>`)}
       </div>
 
       <div class="atlas-eyebrow">Capture &amp; Tools</div>
@@ -10654,12 +11142,14 @@ function renderModal(options = {}) {
         }
       } catch {}
     }
+    cleanupAtlasVirtualList();
     if (existingScrollEl) {
       existingScrollEl.innerHTML = bodyHtml;
     } else {
       existingSheet.innerHTML = wrappedInner;
     }
   } else {
+    cleanupAtlasVirtualList();
     modalRoot.querySelectorAll(".sheet").forEach((el) => {
       if (typeof el._cleanupSwipeDrag === "function") el._cleanupSwipeDrag();
     });
@@ -11109,170 +11599,236 @@ function renderModal(options = {}) {
       };
     }
     const marksById = new Map(activeRecentMarks().map((m) => [m.id, m]));
-    modalRoot.querySelectorAll("[data-jump-mark]").forEach((el) => {
-      const activate = () => {
-        const mark = marksById.get(el.dataset.jumpMark);
-        if (!mark) return;
-        closeModal();
-        glideCameraTo(mark.x, mark.y, mark.zoom || 1);
-        showNotice(`Returned to Sector (${sectorCoord(mark.x)}, ${sectorCoord(mark.y)})`);
-      };
-      el.onclick = activate;
-      el.onkeydown = (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          activate();
-        }
-      };
-    });
-    modalRoot.querySelectorAll("[data-pin-mark]").forEach((btn) => {
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        const mark = marksById.get(btn.dataset.pinMark);
-        if (!mark) return;
-        const label = `Sketch (${sectorCoord(mark.x)}, ${sectorCoord(mark.y)})`;
-        state.atlasTab = "corners";
-        pinSpotAt(label, mark.x, mark.y, mark.zoom || 1);
-      };
-    });
     const cornersById = new Map(activeBookmarks().map((c) => [c.id, c]));
-    modalRoot.querySelectorAll("[data-jump-corner]").forEach((el) => {
-      const activate = () => {
-        const card = el.closest(".corner-card");
-        if (card && card.classList.contains("editing")) return;
-        const corner = cornersById.get(el.dataset.jumpCorner);
-        if (!corner) return;
-        closeModal();
-        glideCameraTo(corner.x, corner.y, corner.zoom || 1);
-        showNotice(`Jumped to "${corner.label}"`);
-      };
-      el.onclick = activate;
-      el.onkeydown = (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          activate();
-        }
-      };
-    });
+    const atlasPlacesListEl = document.getElementById("atlas-places-list");
 
-    const stopCardActionPropagation = (el) => {
-      ["pointerdown", "mousedown", "touchstart"].forEach((evtName) => {
-        el.addEventListener(evtName, (ev) => ev.stopPropagation(), { passive: true });
-      });
+    const activateJumpMark = (markId) => {
+      const mark = marksById.get(markId);
+      if (!mark) return;
+      closeModal();
+      glideCameraTo(mark.x, mark.y, mark.zoom || 1);
+      showNotice(`Returned to Sector (${sectorCoord(mark.x)}, ${sectorCoord(mark.y)})`);
     };
 
-    modalRoot.querySelectorAll(".corner-edit-input").forEach((inp) => {
-      stopCardActionPropagation(inp);
-      inp.addEventListener("click", (ev) => ev.stopPropagation());
-    });
+    const activateJumpCorner = (el) => {
+      const card = el.closest(".corner-card");
+      if (card && card.classList.contains("editing")) return;
+      const corner = cornersById.get(el.dataset.jumpCorner);
+      if (!corner) return;
+      closeModal();
+      glideCameraTo(corner.x, corner.y, corner.zoom || 1);
+      showNotice(`Jumped to "${corner.label}"`);
+    };
 
-    modalRoot.querySelectorAll("[data-edit-corner]").forEach((btn) => {
-      stopCardActionPropagation(btn);
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        const cornerId = btn.dataset.editCorner;
-        const card = btn.closest(".corner-card");
-        if (!card) return;
-        const viewDiv = card.querySelector(".corner-label-view");
-        const editDiv = card.querySelector(".corner-label-edit");
-        const input = card.querySelector(".corner-edit-input");
-        const editBtn = card.querySelector("[data-edit-corner]");
-        const deleteBtn = card.querySelector("[data-delete-corner]");
-        const titleEl = viewDiv ? viewDiv.querySelector(".medium-name") : null;
-        const corner = cornersById.get(cornerId);
-        const initialLabel = corner?.label || titleEl?.textContent || "";
+    const activateJumpSector = (sectorPair) => {
+      if (!sectorPair) return;
+      const [cx, cy] = sectorPair.split(",").map(Number);
+      if (!Number.isFinite(cx) || !Number.isFinite(cy)) return;
+      closeModal();
+      glideCameraTo((cx + 0.5) * WALL_SECTOR_SIZE, (cy + 0.5) * WALL_SECTOR_SIZE, 0.85);
+    };
 
-        card.classList.add("editing");
-        if (viewDiv) viewDiv.classList.add("hidden");
-        if (editDiv) editDiv.classList.remove("hidden");
-        if (editBtn) editBtn.classList.add("hidden");
-        if (!input) return;
+    const startCornerRename = (btn) => {
+      const cornerId = btn.dataset.editCorner;
+      const card = btn.closest(".corner-card");
+      if (!card) return;
+      const viewDiv = card.querySelector(".corner-label-view");
+      const editDiv = card.querySelector(".corner-label-edit");
+      const input = card.querySelector(".corner-edit-input");
+      const editBtn = card.querySelector("[data-edit-corner]");
+      const deleteBtn = card.querySelector("[data-delete-corner]");
+      const titleEl = viewDiv ? viewDiv.querySelector(".medium-name") : null;
+      const corner = cornersById.get(cornerId);
+      const initialLabel = corner?.label || titleEl?.textContent || "";
 
-        input.value = initialLabel;
-        input.focus();
-        input.select();
+      card.classList.add("editing");
+      if (viewDiv) viewDiv.classList.add("hidden");
+      if (editDiv) editDiv.classList.remove("hidden");
+      if (editBtn) editBtn.classList.add("hidden");
+      if (!input) return;
 
-        let settled = false;
-        const finishUiInPlace = (displayLabel) => {
-          card.classList.remove("editing");
-          if (titleEl) titleEl.textContent = displayLabel;
-          input.value = displayLabel;
-          if (editBtn) {
-            editBtn.classList.remove("hidden");
-            editBtn.setAttribute("aria-label", `Rename pinned spot ${displayLabel}`);
-          }
-          if (deleteBtn) {
-            deleteBtn.setAttribute("aria-label", `Remove corner ${displayLabel}`);
-          }
-          if (viewDiv) viewDiv.classList.remove("hidden");
-          if (editDiv) editDiv.classList.add("hidden");
-          lastRenderedModalHtml = "";
-        };
+      input.value = initialLabel;
+      input.focus();
+      input.select();
 
-        const cancelEdit = () => {
-          if (settled || !card.classList.contains("editing")) return;
-          settled = true;
-          const fallbackLabel = cornersById.get(cornerId)?.label || initialLabel || "Pinned Spot";
-          finishUiInPlace(fallbackLabel);
+      let settled = false;
+      const finishUiInPlace = (displayLabel) => {
+        card.classList.remove("editing");
+        if (titleEl) titleEl.textContent = displayLabel;
+        input.value = displayLabel;
+        if (editBtn) {
+          editBtn.classList.remove("hidden");
+          editBtn.setAttribute("aria-label", `Rename pinned spot ${displayLabel}`);
+        }
+        if (deleteBtn) {
+          deleteBtn.setAttribute("aria-label", `Remove corner ${displayLabel}`);
+        }
+        if (viewDiv) viewDiv.classList.remove("hidden");
+        if (editDiv) editDiv.classList.add("hidden");
+        lastRenderedModalHtml = "";
+      };
+
+      const cancelEdit = () => {
+        if (settled || !card.classList.contains("editing")) return;
+        settled = true;
+        const fallbackLabel = cornersById.get(cornerId)?.label || initialLabel || "Pinned Spot";
+        finishUiInPlace(fallbackLabel);
+        flushDeferredModalRefresh();
+      };
+
+      const commitEdit = () => {
+        if (settled || !card.classList.contains("editing")) return;
+        settled = true;
+        const cleanVal = String(input.value || "").trim().replace(/\s+/g, " ").slice(0, 32);
+        const currentCorner = cornersById.get(cornerId);
+        const originalClean = String(currentCorner?.label || initialLabel || "").trim().replace(/\s+/g, " ").slice(0, 32);
+        if (!cleanVal || cleanVal === originalClean) {
+          finishUiInPlace(currentCorner?.label || initialLabel || "Pinned Spot");
           flushDeferredModalRefresh();
-        };
+          return;
+        }
+        if (currentCorner) currentCorner.label = cleanVal;
+        finishUiInPlace(cleanVal);
+        renameCornerById(cornerId, cleanVal).finally(() => {
+          flushDeferredModalRefresh();
+        });
+      };
 
-        const commitEdit = () => {
-          if (settled || !card.classList.contains("editing")) return;
-          settled = true;
-          const cleanVal = String(input.value || "").trim().replace(/\s+/g, " ").slice(0, 32);
-          const currentCorner = cornersById.get(cornerId);
-          const originalClean = String(currentCorner?.label || initialLabel || "").trim().replace(/\s+/g, " ").slice(0, 32);
-          if (!cleanVal || cleanVal === originalClean) {
-            finishUiInPlace(currentCorner?.label || initialLabel || "Pinned Spot");
-            flushDeferredModalRefresh();
-            return;
-          }
-          if (currentCorner) currentCorner.label = cleanVal;
-          finishUiInPlace(cleanVal);
-          renameCornerById(cornerId, cleanVal).finally(() => {
-            flushDeferredModalRefresh();
-          });
-        };
-
-        input.onkeydown = (ev) => {
-          ev.stopPropagation();
-          if (ev.key === "Enter") {
-            ev.preventDefault();
-            commitEdit();
-          } else if (ev.key === "Escape") {
-            ev.preventDefault();
-            cancelEdit();
-          }
-        };
-        input.onblur = () => {
+      input.onkeydown = (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") {
+          ev.preventDefault();
           commitEdit();
-        };
-      };
-    });
-
-    modalRoot.querySelectorAll("[data-delete-corner]").forEach((btn) => {
-      stopCardActionPropagation(btn);
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        deleteCornerById(btn.dataset.deleteCorner);
-      };
-    });
-
-    modalRoot.querySelectorAll("[data-jump-sector]").forEach((el) => {
-      const activate = () => {
-        const [cx, cy] = el.dataset.jumpSector.split(",").map(Number);
-        closeModal();
-        glideCameraTo((cx + 0.5) * WALL_SECTOR_SIZE, (cy + 0.5) * WALL_SECTOR_SIZE, 0.85);
-      };
-      el.onclick = activate;
-      el.onkeydown = (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          activate();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          cancelEdit();
         }
       };
-    });
+      input.onblur = () => {
+        commitEdit();
+      };
+    };
+
+    // Single delegated listeners on the Atlas places container (zero per-row listeners)
+    if (atlasPlacesListEl) {
+      const stopDelegatedControlPropagation = (ev) => {
+        if (ev.target && ev.target.closest(".corner-edit-input, [data-edit-corner], [data-delete-corner]")) {
+          ev.stopPropagation();
+        }
+      };
+      atlasPlacesListEl.addEventListener("pointerdown", stopDelegatedControlPropagation, { passive: true });
+      atlasPlacesListEl.addEventListener("mousedown", stopDelegatedControlPropagation, { passive: true });
+      atlasPlacesListEl.addEventListener("touchstart", stopDelegatedControlPropagation, { passive: true });
+
+      atlasPlacesListEl.onclick = (e) => {
+        const target = e.target;
+        if (!target || typeof target.closest !== "function") return;
+        if (target.closest(".corner-edit-input")) {
+          e.stopPropagation();
+          return;
+        }
+        const pinMarkBtn = target.closest("[data-pin-mark]");
+        if (pinMarkBtn) {
+          e.stopPropagation();
+          const mark = marksById.get(pinMarkBtn.dataset.pinMark);
+          if (!mark) return;
+          const label = `Sketch (${sectorCoord(mark.x)}, ${sectorCoord(mark.y)})`;
+          state.atlasTab = "corners";
+          pinSpotAt(label, mark.x, mark.y, mark.zoom || 1);
+          return;
+        }
+        const editCornerBtn = target.closest("[data-edit-corner]");
+        if (editCornerBtn) {
+          e.stopPropagation();
+          startCornerRename(editCornerBtn);
+          return;
+        }
+        const deleteCornerBtn = target.closest("[data-delete-corner]");
+        if (deleteCornerBtn) {
+          e.stopPropagation();
+          deleteCornerById(deleteCornerBtn.dataset.deleteCorner);
+          return;
+        }
+        const jumpMarkEl = target.closest("[data-jump-mark]");
+        if (jumpMarkEl) {
+          activateJumpMark(jumpMarkEl.dataset.jumpMark);
+          return;
+        }
+        const jumpCornerEl = target.closest("[data-jump-corner]");
+        if (jumpCornerEl) {
+          activateJumpCorner(jumpCornerEl);
+          return;
+        }
+        const jumpSectorEl = target.closest("[data-jump-sector]");
+        if (jumpSectorEl) {
+          activateJumpSector(jumpSectorEl.dataset.jumpSector);
+        }
+      };
+
+      atlasPlacesListEl.onkeydown = (e) => {
+        const target = e.target;
+        if (!target || typeof target.closest !== "function") return;
+        if (target.closest(".corner-edit-input")) return;
+
+        const jumpSectorEl = target.closest("[data-jump-sector]");
+        if (jumpSectorEl) {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            activateJumpSector(jumpSectorEl.dataset.jumpSector);
+            return;
+          }
+          if (atlasVirtualController) {
+            const curIdx = Number(jumpSectorEl.dataset.sectorIndex ?? -1);
+            if (curIdx >= 0) {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                atlasVirtualController.focusSectorIndex(curIdx + 1);
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                atlasVirtualController.focusSectorIndex(curIdx - 1);
+              } else if (e.key === "PageDown") {
+                e.preventDefault();
+                atlasVirtualController.focusSectorIndex(curIdx + 10);
+              } else if (e.key === "PageUp") {
+                e.preventDefault();
+                atlasVirtualController.focusSectorIndex(curIdx - 10);
+              } else if (e.key === "Home") {
+                e.preventDefault();
+                atlasVirtualController.focusSectorIndex(0);
+              } else if (e.key === "End") {
+                e.preventDefault();
+                atlasVirtualController.focusSectorIndex(atlasVirtualController.total - 1);
+              }
+            }
+          }
+          return;
+        }
+
+        if (e.key !== "Enter" && e.key !== " ") return;
+        const jumpMarkEl = target.closest("[data-jump-mark]");
+        if (jumpMarkEl) {
+          e.preventDefault();
+          activateJumpMark(jumpMarkEl.dataset.jumpMark);
+          return;
+        }
+        const jumpCornerEl = target.closest("[data-jump-corner]");
+        if (jumpCornerEl) {
+          e.preventDefault();
+          activateJumpCorner(jumpCornerEl);
+        }
+      };
+    }
+
+    const virtualSectorsEl = document.getElementById("atlas-virtual-sectors");
+    if (virtualSectorsEl && modalScrollEl) {
+      const sectorAgg = getAtlasSectorAggregates();
+      mountAtlasVirtualSectors(
+        modalScrollEl,
+        virtualSectorsEl,
+        sectorAgg.sectors,
+        virtualSectorsEl.dataset.currentChunk || ""
+      );
+    }
   } else if (state.activeModal === "shortcuts") {
     const closeBottom = document.getElementById("btn-close-modal-bottom");
     if (closeBottom) closeBottom.onclick = closeModal;
