@@ -75,7 +75,8 @@ fun KeyboardShortcutsSheet(
         ShortcutItem(listOf(holdSpaceLabel), R.string.shortcuts_temp_pan),
         ShortcutItem(listOf("S", "V"), R.string.shortcuts_select_mode),
         ShortcutItem(listOf("Z"), R.string.shortcuts_zoom_box),
-        ShortcutItem(listOf("G"), R.string.shortcuts_wall_gazer)
+        ShortcutItem(listOf("G"), R.string.shortcuts_wall_gazer),
+        ShortcutItem(listOf("H", "Esc"), R.string.shortcuts_hide_gazer_hud)
     )
 
     val scrollKeyLabel = stringResource(R.string.shortcuts_key_scroll)

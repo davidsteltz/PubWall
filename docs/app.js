@@ -10,6 +10,13 @@ import {
   isSnapshotSeedStroke
 } from "./atlas-aggregates.js?v=1";
 import {
+  buildGalleryStrollStopPool,
+  createStrollStallMonitor,
+  pushVisitedSectorCooldown,
+  resolveSectorKeyForWorldPoint,
+  selectNextGalleryStrollStop
+} from "./stroll-planner.js?v=1";
+import {
   computeOpacityStep,
   createWheelGestureController,
   formatBrushSizeValue,
@@ -545,6 +552,8 @@ const state = {
   atlasWarpError: "",
   mode: "draw", // "draw" | "pan" | "zoom"
   wallGazer: false,
+  gazerHudHidden: false,
+  gazerHudHintTimer: null,
   selectedTool: initialSelectedTool,
   selectedColor: localStore.profile.selectedColor,
   strokeWidth: initialMediumSettings.width,
@@ -602,6 +611,8 @@ const state = {
   galleryStroll: false,
   galleryStrollTimer: null,
   galleryStrollVisited: [],
+  strollHudAutoHidden: false,
+  strollHudIdleTimer: null,
   reportTarget: null,
   blockTarget: null,
   modDeleteStrokeTarget: null,
@@ -3550,6 +3561,9 @@ const elGazerBar = document.getElementById("gazer-bar");
 const elGazerStrollBtn = document.getElementById("btn-gazer-stroll");
 const elGazerStrollIcon = document.getElementById("gazer-stroll-icon");
 const elGazerStrollLabel = document.getElementById("gazer-stroll-label");
+const elGazerHideHudBtn = document.getElementById("btn-gazer-hide-hud");
+const elGazerHudRestoreBtn = document.getElementById("gazer-hud-restore-btn");
+const elGazerHudHint = document.getElementById("gazer-hud-hint");
 const elToolRow = document.getElementById("tool-row");
 const elPigmentToggle = document.getElementById("btn-pigment-toggle");
 const elActiveToolIcon = document.getElementById("active-tool-icon");
@@ -5098,56 +5112,68 @@ function cancelWheelZoom() {
   wheelZoomTarget = null;
 }
 
+const STROLL_HUD_IDLE_MS = 4500;
+let lastStrollHudActivityMs = 0;
+let lastStrollPointerPos = null;
+
+function clearStrollHudIdleTimer() {
+  if (state.strollHudIdleTimer != null) {
+    clearTimeout(state.strollHudIdleTimer);
+    state.strollHudIdleTimer = null;
+  }
+}
+
+function scheduleStrollHudIdleFade() {
+  clearStrollHudIdleTimer();
+  if (!state.wallGazer || !state.galleryStroll || state.activeModal) return;
+  state.strollHudIdleTimer = setTimeout(() => {
+    state.strollHudIdleTimer = null;
+    if (!state.wallGazer || !state.galleryStroll || state.activeModal) return;
+    if (!state.strollHudAutoHidden) {
+      state.strollHudAutoHidden = true;
+      renderHUD();
+    }
+  }, STROLL_HUD_IDLE_MS);
+}
+
+function noteStrollUserActivity(forceWake = true) {
+  if (!state.wallGazer || !state.galleryStroll || state.activeModal) return;
+  const now = performance.now();
+  const wasAutoHidden = Boolean(state.strollHudAutoHidden);
+  if (wasAutoHidden && forceWake) {
+    state.strollHudAutoHidden = false;
+    renderHUD();
+  }
+  if (!wasAutoHidden && now - lastStrollHudActivityMs < 200 && state.strollHudIdleTimer != null) {
+    return;
+  }
+  lastStrollHudActivityMs = now;
+  scheduleStrollHudIdleFade();
+}
+
 function stopGalleryStroll(announce = false) {
   if (state.galleryStrollTimer != null) {
     clearTimeout(state.galleryStrollTimer);
     state.galleryStrollTimer = null;
   }
+  clearStrollHudIdleTimer();
   const wasStrolling = state.galleryStroll;
+  const wasAutoHidden = Boolean(state.strollHudAutoHidden);
   state.galleryStroll = false;
-  if (wasStrolling) {
-    if (announce) showNotice("Gallery Stroll paused.", 1800);
+  state.strollHudAutoHidden = false;
+  if (wasStrolling || wasAutoHidden) {
+    if (announce && wasStrolling) showNotice("Gallery Stroll paused.", 1800);
     renderHUD();
   }
 }
 
 function buildGalleryStrollStops() {
-  const strokes = activeStrokes();
-  if (!strokes.length) return [];
-  const clusters = [];
-  for (const s of strokes) {
-    const cx = ((Number(s.minX) || 0) + (Number(s.maxX) || 0)) * 0.5;
-    const cy = ((Number(s.minY) || 0) + (Number(s.maxY) || 0)) * 0.5;
-    let found = null;
-    for (const cl of clusters) {
-      if (Math.hypot(cl.cx - cx, cl.cy - cy) <= 360) {
-        found = cl;
-        break;
-      }
-    }
-    if (found) {
-      found.count += 1;
-      found.minX = Math.min(found.minX, Number(s.minX) || cx);
-      found.maxX = Math.max(found.maxX, Number(s.maxX) || cx);
-      found.minY = Math.min(found.minY, Number(s.minY) || cy);
-      found.maxY = Math.max(found.maxY, Number(s.maxY) || cy);
-      found.cx = (found.minX + found.maxX) * 0.5;
-      found.cy = (found.minY + found.maxY) * 0.5;
-    } else {
-      clusters.push({
-        key: `${Math.round(cx / 180)}_${Math.round(cy / 180)}`,
-        cx,
-        cy,
-        minX: Number(s.minX) || cx,
-        maxX: Number(s.maxX) || cx,
-        minY: Number(s.minY) || cy,
-        maxY: Number(s.maxY) || cy,
-        count: 1
-      });
-    }
-  }
-  const rich = clusters.filter((c) => c.count >= 2);
-  return rich.length >= 2 ? rich : clusters;
+  return buildGalleryStrollStopPool({
+    strokes: activeStrokes(),
+    seedIndex: state.wallSeedIndex,
+    useSeedIndex: !isInPrivateStudio(),
+    sectorSize: WALL_SECTOR_SIZE
+  });
 }
 
 function scheduleNextGalleryStrollStep(delayMs = 5400) {
@@ -5155,11 +5181,11 @@ function scheduleNextGalleryStrollStep(delayMs = 5400) {
   if (state.galleryStrollTimer != null) clearTimeout(state.galleryStrollTimer);
   state.galleryStrollTimer = setTimeout(() => {
     state.galleryStrollTimer = null;
-    stepGalleryStroll();
+    stepGalleryStroll(0);
   }, delayMs);
 }
 
-function stepGalleryStroll() {
+function stepGalleryStroll(stallRetryCount = 0) {
   if (!state.galleryStroll || !state.wallGazer || state.activeModal) {
     stopGalleryStroll(false);
     return;
@@ -5170,26 +5196,54 @@ function stepGalleryStroll() {
     showNotice("No drawings loaded yet to stroll through.", 2200);
     return;
   }
-  const visited = new Set(state.galleryStrollVisited || []);
-  let candidates = stops.filter(
-    (s) => !visited.has(s.key) && Math.hypot(s.cx - state.camera.centerX, s.cy - state.camera.centerY) >= 220
-  );
-  if (!candidates.length) {
-    state.galleryStrollVisited = [];
-    candidates = stops.filter((s) => Math.hypot(s.cx - state.camera.centerX, s.cy - state.camera.centerY) >= 180);
+  const selection = selectNextGalleryStrollStop({
+    stops,
+    visitedSectors: state.galleryStrollVisited,
+    currentX: state.camera.centerX,
+    currentY: state.camera.centerY,
+    zoom: state.camera.zoom,
+    viewW: viewW || window.innerWidth || 1280,
+    sectorSize: WALL_SECTOR_SIZE,
+    cooldownSize: 10
+  });
+  const target = selection.target;
+  if (!target) {
+    stopGalleryStroll(false);
+    return;
   }
-  if (!candidates.length) candidates = stops;
-  const target = candidates[Math.floor(Math.random() * candidates.length)];
-  state.galleryStrollVisited = [...(state.galleryStrollVisited || []), target.key].slice(-30);
-  const spanW = Math.max(240, target.maxX - target.minX + 180);
-  const spanH = Math.max(240, target.maxY - target.minY + 180);
+  state.galleryStrollVisited = selection.nextVisited;
+  const spanW = Math.max(260, (target.maxX - target.minX) + 180);
+  const spanH = Math.max(260, (target.maxY - target.minY) + 180);
   const fitZ = Math.min((viewW * 0.72) / spanW, (viewH * 0.72) / spanH);
-  const targetZ = Math.max(0.52, Math.min(1.35, Number.isFinite(fitZ) ? fitZ : 0.92));
-  glideCameraTo(target.cx, target.cy, targetZ, 2200, () => {
-    if (state.galleryStroll && state.wallGazer) {
-      scheduleNextGalleryStrollStep(5400);
+  const targetZ = Math.max(0.54, Math.min(1.32, Number.isFinite(fitZ) ? fitZ : 0.92));
+
+  prefetchSeedChunksForCamera({ centerX: target.cx, centerY: target.cy, zoom: targetZ });
+
+  glideCameraTo(
+    target.cx,
+    target.cy,
+    targetZ,
+    2300,
+    () => {
+      if (state.galleryStroll && state.wallGazer) {
+        scheduleNextGalleryStrollStep(5400);
+      }
+    },
+    true,
+    () => {
+      if (!state.galleryStroll || !state.wallGazer) return;
+      state.galleryStrollVisited = pushVisitedSectorCooldown(
+        state.galleryStrollVisited,
+        target.sectorKey || resolveSectorKeyForWorldPoint(target.cx, target.cy, WALL_SECTOR_SIZE),
+        10
+      );
+      if (stallRetryCount < 3) {
+        stepGalleryStroll(stallRetryCount + 1);
+      } else {
+        scheduleNextGalleryStrollStep(900);
+      }
     }
-  }, true);
+  );
 }
 
 function toggleGalleryStroll() {
@@ -5204,10 +5258,15 @@ function toggleGalleryStroll() {
     return;
   }
   state.galleryStroll = true;
-  state.galleryStrollVisited = [];
+  state.strollHudAutoHidden = false;
+  lastStrollHudActivityMs = performance.now();
+  if (!Array.isArray(state.galleryStrollVisited) || state.galleryStrollVisited.length === 0) {
+    state.galleryStrollVisited = [resolveSectorKeyForWorldPoint(state.camera.centerX, state.camera.centerY, WALL_SECTOR_SIZE)];
+  }
   renderHUD();
+  scheduleStrollHudIdleFade();
   showNotice("Gallery Stroll started — touch or scroll anytime to pause.", 2600);
-  stepGalleryStroll();
+  stepGalleryStroll(0);
 }
 
 function cancelCameraGlide(fromStroll = false) {
@@ -5262,6 +5321,9 @@ function startPanInertia(vxPxPerSec, vyPxPerSec) {
 }
 
 function queueSmoothWheelZoom(factor, focalOffsetX = 0, focalOffsetY = 0) {
+  if (state.galleryStroll) {
+    stopGalleryStroll(false);
+  }
   if (!perfSettings().animationsEnabled) {
     zoomAround(factor, focalOffsetX, focalOffsetY);
     return;
@@ -5321,7 +5383,7 @@ function queueSmoothWheelZoom(factor, focalOffsetX = 0, focalOffsetY = 0) {
   wheelZoomRaf = requestAnimationFrame(step);
 }
 
-function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360, onDone = null, fromStroll = false) {
+function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360, onDone = null, fromStroll = false, onStall = null) {
   state.hasUserMovedCamera = true;
   const tx = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, targetX));
   const ty = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, targetY));
@@ -5343,17 +5405,34 @@ function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360, onDon
     return;
   }
 
+  const stallMonitor = fromStroll && typeof onStall === "function"
+    ? createStrollStallMonitor({
+        startX,
+        startY,
+        startZoom: startZ,
+        targetX: tx,
+        targetY: ty,
+        graceMs: 160,
+        maxStallFrames: 6
+      })
+    : null;
+
   const startTime = performance.now();
   const step = (now) => {
     const t = Math.min(1, Math.max(0, (now - startTime) / durationMs));
     const eased = 1 - Math.pow(1 - t, 3);
     state.camera = {
-      centerX: startX + (tx - startX) * eased,
-      centerY: startY + (ty - startY) * eased,
-      zoom: startZ + (tz - startZ) * eased
+      centerX: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, startX + (tx - startX) * eased)),
+      centerY: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, startY + (ty - startY) * eased)),
+      zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, startZ + (tz - startZ) * eased))
     };
     renderCanvas();
     renderHUD();
+    if (stallMonitor && stallMonitor.sample(state.camera.centerX, state.camera.centerY, state.camera.zoom, now - startTime, t)) {
+      state.cameraGlideRaf = null;
+      onStall();
+      return;
+    }
     if (t < 1) {
       state.cameraGlideRaf = requestAnimationFrame(step);
     } else {
@@ -6947,8 +7026,12 @@ if (window.PointerEvent) {
         }
       } else if (effectiveMode === "pan" && wasStrokePointer) {
         if (state.wallGazer && singleDragTotal < 12 && singleStartPos) {
-          // Tap-to-inspect drawing artist in Wall Gazer mode
-          inspectCanvasAt(singleStartPos.x, singleStartPos.y);
+          if (state.gazerHudHidden) {
+            handleGazerHiddenTap(singleStartPos.x, singleStartPos.y);
+          } else {
+            // Tap-to-inspect drawing artist in Wall Gazer mode
+            inspectCanvasAt(singleStartPos.x, singleStartPos.y);
+          }
         } else if (
           e.type === "pointerup" &&
           singleDragTotal >= 12 &&
@@ -7158,7 +7241,11 @@ if (window.PointerEvent) {
         }
       } else if (effectiveMode === "pan") {
         if (state.wallGazer && singleDragTotal < 12 && singleStartPos) {
-          inspectCanvasAt(singleStartPos.x, singleStartPos.y);
+          if (state.gazerHudHidden) {
+            handleGazerHiddenTap(singleStartPos.x, singleStartPos.y);
+          } else {
+            inspectCanvasAt(singleStartPos.x, singleStartPos.y);
+          }
         } else if (
           e.type === "touchend" &&
           singleDragTotal >= 12 &&
@@ -8542,7 +8629,28 @@ function renderHUD() {
     elInspector.classList.add("hidden");
   }
 
-  // Bottom dock vs Wall Gazer bar
+  // Bottom dock vs Wall Gazer bar + Gazer Hide HUD & Stroll Idle Auto-Fade
+  const manualHudHidden = Boolean(state.wallGazer && state.gazerHudHidden && !state.activeModal);
+  if (state.gazerHudHidden !== manualHudHidden) {
+    state.gazerHudHidden = manualHudHidden;
+  }
+  const strollHudAutoHidden = Boolean(
+    state.wallGazer && state.galleryStroll && state.strollHudAutoHidden && !state.activeModal
+  );
+  if (state.strollHudAutoHidden !== strollHudAutoHidden) {
+    state.strollHudAutoHidden = strollHudAutoHidden;
+  }
+  const gazerHudHidden = manualHudHidden || strollHudAutoHidden;
+  document.body.classList.toggle("gazer-hud-hidden", gazerHudHidden);
+  if (!manualHudHidden) {
+    hideGazerHudHintToast();
+  }
+  if (elGazerHideHudBtn) {
+    elGazerHideHudBtn.setAttribute("aria-pressed", manualHudHidden ? "true" : "false");
+  }
+  if (elGazerHudRestoreBtn) {
+    elGazerHudRestoreBtn.classList.toggle("hidden", !manualHudHidden);
+  }
   elGazerBar.classList.toggle("hidden", !state.wallGazer);
   elDock.classList.toggle("hidden", state.wallGazer);
   if (elGazerStrollBtn) {
@@ -10433,6 +10541,14 @@ function openModal(name) {
   hudFade.wakeNow();
   stopTimelapse();
   stopGalleryStroll(false);
+  clearStrollHudIdleTimer();
+  state.strollHudAutoHidden = false;
+  if (state.gazerHudHidden) {
+    state.gazerHudHidden = false;
+    document.body.classList.remove("gazer-hud-hidden");
+    hideGazerHudHintToast();
+    if (elGazerHudRestoreBtn) elGazerHudRestoreBtn.classList.add("hidden");
+  }
   const prev = state.activeModal;
   if (prev === "svg_export" && name !== "svg_export") {
     releaseSvgExportData();
@@ -11219,6 +11335,10 @@ function renderModal(options = {}) {
           <div class="shortcut-row">
             <span>Wall Gazer (quiet read-only view)</span>
             <span class="shortcut-keys"><kbd class="kbd-cap">G</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Hide / Show HUD <span class="shortcut-or">(in Wall Gazer)</span></span>
+            <span class="shortcut-keys"><kbd class="kbd-cap">H</kbd><span class="shortcut-or">/</span><kbd class="kbd-cap">Esc</kbd></span>
           </div>
         </div>
       </div>
@@ -14553,6 +14673,62 @@ document.getElementById("btn-nav-tip-dismiss").onclick = () => {
   renderHUD();
 };
 
+function showGazerHudHintToast() {
+  if (!elGazerHudHint) return;
+  if (state.gazerHudHintTimer != null) {
+    clearTimeout(state.gazerHudHintTimer);
+    state.gazerHudHintTimer = null;
+  }
+  elGazerHudHint.classList.remove("hidden");
+  state.gazerHudHintTimer = setTimeout(() => {
+    state.gazerHudHintTimer = null;
+    elGazerHudHint.classList.add("hidden");
+  }, 2800);
+}
+
+function hideGazerHudHintToast() {
+  if (state.gazerHudHintTimer != null) {
+    clearTimeout(state.gazerHudHintTimer);
+    state.gazerHudHintTimer = null;
+  }
+  if (elGazerHudHint) {
+    elGazerHudHint.classList.add("hidden");
+  }
+}
+
+function setGazerHudHidden(hidden, showHint = true) {
+  const nextHidden = Boolean(hidden && state.wallGazer && !state.activeModal);
+  const prevHidden = Boolean(state.gazerHudHidden);
+  state.gazerHudHidden = nextHidden;
+  document.body.classList.toggle("gazer-hud-hidden", nextHidden);
+  if (nextHidden && !prevHidden && showHint) {
+    showGazerHudHintToast();
+  } else if (!nextHidden) {
+    hideGazerHudHintToast();
+  }
+  renderHUD();
+}
+
+let lastGazerCanvasTapTs = 0;
+let lastGazerCanvasTapPos = null;
+function handleGazerHiddenTap(clientX, clientY) {
+  const nowTs = performance.now();
+  const prev = lastGazerCanvasTapPos;
+  if (
+    nowTs - lastGazerCanvasTapTs <= 360 &&
+    prev &&
+    Math.hypot(clientX - prev.x, clientY - prev.y) <= 36
+  ) {
+    lastGazerCanvasTapTs = 0;
+    lastGazerCanvasTapPos = null;
+    setGazerHudHidden(false, false);
+    return true;
+  }
+  lastGazerCanvasTapTs = nowTs;
+  lastGazerCanvasTapPos = { x: clientX, y: clientY };
+  return false;
+}
+
 elGazerBtn.onclick = () => {
   state.wallGazer = !state.wallGazer;
   if (state.wallGazer) {
@@ -14563,6 +14739,7 @@ elGazerBtn.onclick = () => {
     showNotice("Wall Gazer active — roam freely, tap Stroll to drift, or tap any drawing to inspect.");
   } else {
     stopGalleryStroll(false);
+    setGazerHudHidden(false, false);
     state.mode = "draw";
     showNotice("Back to Draw mode — sketch on the wall.");
   }
@@ -14572,9 +14749,21 @@ elGazerBtn.onclick = () => {
 if (elGazerStrollBtn) {
   elGazerStrollBtn.onclick = () => toggleGalleryStroll();
 }
+if (elGazerHideHudBtn) {
+  elGazerHideHudBtn.onclick = () => {
+    if (!state.wallGazer) return;
+    setGazerHudHidden(!state.gazerHudHidden, true);
+  };
+}
+if (elGazerHudRestoreBtn) {
+  elGazerHudRestoreBtn.onclick = () => {
+    setGazerHudHidden(false, false);
+  };
+}
 document.getElementById("btn-exit-gazer").onclick = () => {
   stopGalleryStroll(false);
   state.wallGazer = false;
+  setGazerHudHidden(false, false);
   state.mode = "draw";
   showNotice("Back to Draw mode — sketch on the wall.");
   renderHUD();
@@ -14673,7 +14862,13 @@ function setInteractionMode(nextMode, announce = true) {
     resolved = state.wallGazer ? "pan" : "draw";
   }
   if (state.wallGazer && (resolved === "draw" || resolved === "select")) {
+    stopGalleryStroll(false);
     state.wallGazer = false;
+    state.gazerHudHidden = false;
+    state.strollHudAutoHidden = false;
+    clearStrollHudIdleTimer();
+    document.body.classList.remove("gazer-hud-hidden");
+    hideGazerHudHintToast();
   }
   const changed = state.mode !== resolved;
   state.mode = resolved;
@@ -15004,12 +15199,20 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
+  if (state.wallGazer && state.galleryStroll && !state.activeModal) {
+    noteStrollUserActivity(e.key !== "Escape" && e.key.toLowerCase() !== "h");
+  }
+
   if (e.key === "Escape") {
     if (state.activeModal && state.activeModal !== "guidelines") {
       e.preventDefault();
       closeModal();
     } else if (tvPainters.isOpen()) {
       tvPainters.handleKeyDown(e);
+    } else if (state.wallGazer && (state.gazerHudHidden || state.strollHudAutoHidden)) {
+      e.preventDefault();
+      if (state.gazerHudHidden) setGazerHudHidden(false, false);
+      if (state.strollHudAutoHidden) noteStrollUserActivity(true);
     } else if (state.showPigments) {
       e.preventDefault();
       state.showPigments = false;
@@ -15104,7 +15307,13 @@ window.addEventListener("keydown", (e) => {
   if (k === "b" || e.code === "KeyB") {
     e.preventDefault();
     if (state.wallGazer) {
+      stopGalleryStroll(false);
       state.wallGazer = false;
+      state.gazerHudHidden = false;
+      state.strollHudAutoHidden = false;
+      clearStrollHudIdleTimer();
+      document.body.classList.remove("gazer-hud-hidden");
+      hideGazerHudHintToast();
       state.mode = "draw";
       state.showPigments = true;
     } else {
@@ -15118,7 +15327,15 @@ window.addEventListener("keydown", (e) => {
   } else if (k === "h") {
     e.preventDefault();
     spaceReturnMode = null;
-    setInteractionMode("pan", false);
+    if (state.wallGazer) {
+      if (state.strollHudAutoHidden && !state.gazerHudHidden) {
+        noteStrollUserActivity(true);
+      } else {
+        setGazerHudHidden(!state.gazerHudHidden, true);
+      }
+    } else {
+      setInteractionMode("pan", false);
+    }
   } else if (k === "s" || k === "v") {
     e.preventDefault();
     spaceReturnMode = null;
@@ -15148,6 +15365,35 @@ window.addEventListener("keyup", (e) => {
     }
   }
 });
+
+window.addEventListener("pointermove", (e) => {
+  if (!state.wallGazer || !state.galleryStroll || state.activeModal) {
+    lastStrollPointerPos = { x: e.clientX, y: e.clientY };
+    return;
+  }
+  const prev = lastStrollPointerPos;
+  if (prev && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 1.5) return;
+  lastStrollPointerPos = { x: e.clientX, y: e.clientY };
+  noteStrollUserActivity(true);
+}, { passive: true });
+
+window.addEventListener("pointerdown", () => {
+  if (state.wallGazer && state.galleryStroll && !state.activeModal) {
+    noteStrollUserActivity(true);
+  }
+}, { passive: true });
+
+window.addEventListener("touchstart", () => {
+  if (state.wallGazer && state.galleryStroll && !state.activeModal) {
+    noteStrollUserActivity(true);
+  }
+}, { passive: true });
+
+window.addEventListener("wheel", () => {
+  if (state.wallGazer && state.galleryStroll && !state.activeModal) {
+    noteStrollUserActivity(true);
+  }
+}, { passive: true });
 
 window.addEventListener("blur", () => {
   clearCanvasCursorHover();

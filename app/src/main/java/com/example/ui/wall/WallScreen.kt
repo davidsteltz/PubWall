@@ -81,6 +81,9 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -194,6 +197,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Composable
@@ -373,7 +377,15 @@ fun WallScreen(
         }
     }
     var isStrolling by remember { mutableStateOf(false) }
-    val strollVisitedKeys = remember(recentMarksSpaceKey) { mutableSetOf<String>() }
+    val strollVisitedSectors = remember(recentMarksSpaceKey) { mutableListOf<String>() }
+    var lastStrollStopKey by remember(recentMarksSpaceKey) { mutableStateOf<String?>(null) }
+    var hideGazerHud by remember { mutableStateOf(false) }
+    var isStrollHudAutoHidden by remember { mutableStateOf(false) }
+    var strollActivityTick by remember { mutableStateOf(0) }
+    var showGazerHudHint by remember { mutableStateOf(false) }
+    var lastHiddenGazerTapMs by remember { mutableStateOf(0L) }
+    var lastHiddenGazerTapX by remember { mutableStateOf(0f) }
+    var lastHiddenGazerTapY by remember { mutableStateOf(0f) }
     var gridStyle by remember(tipStore) {
         mutableStateOf(WallGridStyle.fromId(tipStore.loadGridStyleId()))
     }
@@ -487,12 +499,44 @@ fun WallScreen(
         showDeleteAccountDialog || directReportTarget != null || directBlockTarget != null ||
         pendingDeleteArea != null || !uiState.profile.guidelinesAccepted
 
+    BackHandler(enabled = uiState.wallGazerMode && (hideGazerHud || isStrollHudAutoHidden)) {
+        hideGazerHud = false
+        isStrollHudAutoHidden = false
+        strollActivityTick += 1
+    }
+
     LaunchedEffect(anyOverlayOpen, uiState.wallGazerMode) {
         if (anyOverlayOpen || uiState.wallGazerMode) {
             hudFade.wakeNow()
         }
         if (anyOverlayOpen || !uiState.wallGazerMode) {
             isStrolling = false
+            hideGazerHud = false
+            isStrollHudAutoHidden = false
+            showGazerHudHint = false
+        }
+    }
+
+    LaunchedEffect(isStrolling, uiState.wallGazerMode, anyOverlayOpen, strollActivityTick) {
+        isStrollHudAutoHidden = false
+        if (isStrolling && uiState.wallGazerMode && !anyOverlayOpen) {
+            delay(4500L)
+            isStrollHudAutoHidden = true
+        }
+    }
+
+    LaunchedEffect(hideGazerHud, uiState.wallGazerMode) {
+        if (uiState.wallGazerMode && hideGazerHud) {
+            inspectedArtist = null
+            inspectedStroke = null
+            inspectedStrokeTool = null
+            inspectedIsSelf = false
+            selectedArea = null
+            showGazerHudHint = true
+            delay(2800L)
+            showGazerHudHint = false
+        } else {
+            showGazerHudHint = false
         }
     }
 
@@ -518,16 +562,21 @@ fun WallScreen(
         if (!isStrolling || !uiState.wallGazerMode) return@LaunchedEffect
         while (isStrolling && uiState.wallGazerMode) {
             val cam = viewModel.cameraState.value
+            val vpWidthPx = viewportSize.width.takeIf { it > 0 }?.toFloat() ?: 1080f
+            val viewportWorldWidth = vpWidthPx / cam.zoom.coerceAtLeast(0.15f)
             val stop = GalleryStrollHelper.pickNextStop(
                 strokes = latestStrokesForStroll,
                 currentX = cam.centerX,
                 currentY = cam.centerY,
-                visitedKeys = strollVisitedKeys
+                visitedSectorQueue = strollVisitedSectors,
+                viewportWorldWidth = viewportWorldWidth,
+                lastStopKey = lastStrollStopKey
             )
             if (stop == null) {
                 isStrolling = false
                 break
             }
+            lastStrollStopKey = stop.key
             viewModel.jumpToWorldPoint(
                 worldX = stop.worldX,
                 worldY = stop.worldY,
@@ -536,7 +585,23 @@ fun WallScreen(
                 durationMs = 2200L,
                 persistViewport = false
             )
-            delay(7600L)
+            val stallMonitor = GalleryStrollHelper.GlideStallMonitor(stop.worldX, stop.worldY, stop.zoom)
+            val glideStartMs = System.currentTimeMillis()
+            var stalled = false
+            while (isStrolling && uiState.wallGazerMode) {
+                val elapsed = System.currentTimeMillis() - glideStartMs
+                if (elapsed >= 2450L) break
+                delay(150L)
+                val cur = viewModel.cameraState.value
+                if (stallMonitor.checkStalled(cur.centerX, cur.centerY, cur.zoom, elapsed + 150L)) {
+                    stalled = true
+                    viewModel.cancelCameraGlide()
+                    break
+                }
+            }
+            if (!stalled && isStrolling && uiState.wallGazerMode) {
+                delay(5200L)
+            }
         }
     }
 
@@ -547,16 +612,68 @@ fun WallScreen(
         }
     }
 
+    val latestStrollHudWatchActive by rememberUpdatedState(isStrolling && uiState.wallGazerMode && !anyOverlayOpen)
+    val latestStrollHudAutoHidden by rememberUpdatedState(isStrollHudAutoHidden)
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) {
+                var lastBumpMs = 0L
+                var lastMovePos = androidx.compose.ui.geometry.Offset.Unspecified
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (!latestStrollHudWatchActive) continue
+                        val activityDetected = when (event.type) {
+                            PointerEventType.Press,
+                            PointerEventType.Enter,
+                            PointerEventType.Scroll -> true
+                            PointerEventType.Move -> {
+                                val pos = event.changes.firstOrNull()?.position
+                                if (pos == null) {
+                                    false
+                                } else if (lastMovePos == androidx.compose.ui.geometry.Offset.Unspecified) {
+                                    lastMovePos = pos
+                                    true
+                                } else {
+                                    val moved = (pos - lastMovePos).getDistance() >= 1.5f
+                                    if (moved) lastMovePos = pos
+                                    moved
+                                }
+                            }
+                            else -> false
+                        }
+                        if (activityDetected) {
+                            val nowMs = System.currentTimeMillis()
+                            if (latestStrollHudAutoHidden || nowMs - lastBumpMs >= 150L) {
+                                lastBumpMs = nowMs
+                                strollActivityTick += 1
+                            }
+                        }
+                    }
+                }
+            }
             .focusRequester(rootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
                 if (anyOverlayOpen) return@onPreviewKeyEvent false
+                if (event.type == KeyEventType.KeyDown &&
+                    latestStrollHudWatchActive &&
+                    event.key != Key.Escape &&
+                    event.key != Key.H
+                ) {
+                    strollActivityTick += 1
+                }
                 when (event.key) {
                     Key.Escape -> if (event.type == KeyEventType.KeyDown) {
                         when {
+                            uiState.wallGazerMode && (hideGazerHud || isStrollHudAutoHidden) -> {
+                                hideGazerHud = false
+                                isStrollHudAutoHidden = false
+                                strollActivityTick += 1
+                                true
+                            }
                             showPigmentDrawer -> {
                                 showPigmentDrawer = false
                                 true
@@ -603,7 +720,16 @@ fun WallScreen(
                         true
                     } else false
                     Key.H -> if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
-                        viewModel.selectMode(InteractionMode.PAN)
+                        if (uiState.wallGazerMode) {
+                            if (isStrollHudAutoHidden && !hideGazerHud) {
+                                isStrollHudAutoHidden = false
+                                strollActivityTick += 1
+                            } else {
+                                hideGazerHud = !hideGazerHud
+                            }
+                        } else {
+                            viewModel.selectMode(InteractionMode.PAN)
+                        }
                         true
                     } else false
                     Key.S, Key.V -> if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
@@ -675,6 +801,23 @@ fun WallScreen(
             activeGuide = if (uiState.wallGazerMode) null else uiState.activeGuide,
             onUpdateGuide = { viewModel.updateActiveGuide(it) },
             onInspectTap = { worldPoint ->
+                if (uiState.wallGazerMode && hideGazerHud) {
+                    val nowMs = System.currentTimeMillis()
+                    val zoom = viewModel.cameraState.value.zoom.coerceAtLeast(0.15f)
+                    val dxPx = (worldPoint.x - lastHiddenGazerTapX) * zoom
+                    val dyPx = (worldPoint.y - lastHiddenGazerTapY) * zoom
+                    if (nowMs - lastHiddenGazerTapMs <= 360L &&
+                        hypot(dxPx.toDouble(), dyPx.toDouble()) <= 56.0
+                    ) {
+                        hideGazerHud = false
+                        lastHiddenGazerTapMs = 0L
+                    } else {
+                        lastHiddenGazerTapMs = nowMs
+                        lastHiddenGazerTapX = worldPoint.x
+                        lastHiddenGazerTapY = worldPoint.y
+                    }
+                    return@CameraBoundWallCanvas
+                }
                 selectedArea = null
                 val hit = StrokeHitTester.findNearestStroke(
                     strokes = strokes,
@@ -819,62 +962,78 @@ fun WallScreen(
             onAdjustBrushOpacity = { viewModel.setStrokeOpacity(it) }
         )
 
-        // Zero-cost stroke-driven floating nibs & off-screen directional hints
-        CameraBoundPresenceOverlay(
-            cameraState = viewModel.cameraState,
-            nibs = if (animationsOn && liveWallOn && floatingNibsOn) presenceNibs else emptyList(),
-            onNibsExpired = { presenceNibs = emptyList() },
-            onJumpToWorld = { wx, wy ->
-                viewModel.jumpToWorldPoint(wx, wy, maxOf(viewModel.cameraState.value.zoom, 1.05f))
-            }
-        )
+        val isManualGazerHudHidden = uiState.wallGazerMode && hideGazerHud
+        val isGazerHudHidden = isManualGazerHudHidden || (uiState.wallGazerMode && isStrolling && isStrollHudAutoHidden)
 
-        // Subtle first-stroke onboarding whisper when wall is empty
-        if (feedState is WallFeedState.Ready && strokes.isEmpty() && !hasDraftPoints) {
-            val activeStudio = uiState.activePrivateStudio
-            Surface(
-                color = LimestonePaperLight.copy(alpha = 0.9f),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, LimestoneBorder),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 32.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = activeStudio?.name ?: "Blank Limestone Wall",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = EspressoInk
-                    )
-                    Text(
-                        text = if (activeStudio != null) {
-                            "A little space of your own. All mediums, pigments, and stencils are unlocked with unlimited ink."
-                        } else {
-                            "Sketch directly with touch or mouse. Pinch or switch to Pan to explore infinitely."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+        // Zero-cost stroke-driven floating nibs & off-screen directional hints
+        AnimatedVisibility(
+            visible = !isGazerHudHidden,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                CameraBoundPresenceOverlay(
+                    cameraState = viewModel.cameraState,
+                    nibs = if (animationsOn && liveWallOn && floatingNibsOn) presenceNibs else emptyList(),
+                    onNibsExpired = { presenceNibs = emptyList() },
+                    onJumpToWorld = { wx, wy ->
+                        viewModel.jumpToWorldPoint(wx, wy, maxOf(viewModel.cameraState.value.zoom, 1.05f))
+                    }
+                )
+
+                // Subtle first-stroke onboarding whisper when wall is empty
+                if (feedState is WallFeedState.Ready && strokes.isEmpty() && !hasDraftPoints) {
+                    val activeStudio = uiState.activePrivateStudio
+                    Surface(
+                        color = LimestonePaperLight.copy(alpha = 0.9f),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, LimestoneBorder),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 32.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = activeStudio?.name ?: "Blank Limestone Wall",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = EspressoInk
+                            )
+                            Text(
+                                text = if (activeStudio != null) {
+                                    "A little space of your own. All mediums, pigments, and stencils are unlocked with unlimited ink."
+                                } else {
+                                    "Sketch directly with touch or mouse. Pinch or switch to Pan to explore infinitely."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
 
         // Top Floating Studio HUD
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-                .hudZoneTracking(hudFade, HudZone.TOP)
-                .graphicsLayer { alpha = topHudAlpha },
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        AnimatedVisibility(
+            visible = !isGazerHudHidden,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .hudZoneTracking(hudFade, HudZone.TOP)
+                    .graphicsLayer { alpha = topHudAlpha },
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
             ServerQuotaBanner(
                 visible = uiState.showServerQuotaBanner,
                 onDismiss = { viewModel.dismissServerQuotaBanner() }
@@ -1393,12 +1552,13 @@ fun WallScreen(
                     }
                 }
             }
+            }
         }
 
         // Top-End Interactive Infinite Wall Minimap (isolated camera subscription, zero work when hidden)
         CameraBoundWallMinimap(
             cameraState = viewModel.cameraState,
-            visible = showMinimap,
+            visible = showMinimap && !isGazerHudHidden,
             strokes = strokes,
             spatialIndex = spatialIndex,
             viewportSizePx = viewportSize,
@@ -1420,15 +1580,20 @@ fun WallScreen(
         )
 
         // Right-Edge Navigation Rail: Wall Gazer, Zoom Box, Zoom +/-, & Minimap Toggle
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 12.dp)
-                .hudZoneTracking(hudFade, HudZone.RIGHT)
-                .graphicsLayer { alpha = rightHudAlpha }
+        AnimatedVisibility(
+            visible = !isGazerHudHidden,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.CenterEnd)
         ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .padding(end = 12.dp)
+                    .hudZoneTracking(hudFade, HudZone.RIGHT)
+                    .graphicsLayer { alpha = rightHudAlpha }
+            ) {
             val rightFrosted = LocalFrostedOverlaysEnabled.current
             Surface(
                 color = FrostedSurfaceStyle.lightContainer(rightFrosted),
@@ -1502,7 +1667,10 @@ fun WallScreen(
                     )
 
                     IconButton(
-                        onClick = { viewModel.stepZoom(1.35f) },
+                        onClick = {
+                            isStrolling = false
+                            viewModel.stepZoom(1.35f)
+                        },
                         modifier = Modifier.testTag("zoom_in_button")
                     ) {
                         Icon(
@@ -1513,10 +1681,16 @@ fun WallScreen(
                     }
                     LiveZoomPercentChip(
                         cameraState = viewModel.cameraState,
-                        onClick = { viewModel.resetZoomTo100() }
+                        onClick = {
+                            isStrolling = false
+                            viewModel.resetZoomTo100()
+                        }
                     )
                     IconButton(
-                        onClick = { viewModel.stepZoom(0.74f) },
+                        onClick = {
+                            isStrolling = false
+                            viewModel.stepZoom(0.74f)
+                        },
                         modifier = Modifier.testTag("zoom_out_button")
                     ) {
                         Icon(
@@ -1649,20 +1823,26 @@ fun WallScreen(
                     }
                 }
             }
+            }
         }
 
         // Bottom Floating Bar: Wall Gazer Read-Only Bar OR Full Atelier Tool Dock
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp)
-                .hudZoneTracking(hudFade, HudZone.BOTTOM)
-                .graphicsLayer { alpha = bottomHudAlpha },
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        AnimatedVisibility(
+            visible = !isGazerHudHidden,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .hudZoneTracking(hudFade, HudZone.BOTTOM)
+                    .graphicsLayer { alpha = bottomHudAlpha },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
             // First-Time Dismissible Navigation Tip (Draw vs. Pan / Wall Gazer)
             AnimatedVisibility(
                 visible = showNavTip && inspectedArtist == null && !showPigmentDrawer && !uiState.wallGazerMode && uiState.profile.guidelinesAccepted,
@@ -2246,6 +2426,14 @@ fun WallScreen(
                                     )
                                 }
                             }
+                            ModeChip(
+                                label = stringResource(R.string.gazer_hide_hud),
+                                icon = PubWallIcons.VisibilityOff,
+                                selected = false,
+                                compact = !isWideScreen,
+                                testTag = "wall_gazer_hide_hud_button",
+                                onClick = { hideGazerHud = true }
+                            )
                         }
 
                         Spacer(modifier = Modifier.width(6.dp))
@@ -2257,6 +2445,7 @@ fun WallScreen(
                                 .clip(RoundedCornerShape(50))
                                 .clickable {
                                     isStrolling = false
+                                    hideGazerHud = false
                                     viewModel.setWallGazerMode(false)
                                 }
                                 .minimumInteractiveComponentSize()
@@ -2549,6 +2738,74 @@ fun WallScreen(
                     }
                 }
             }
+            }
+        }
+        }
+
+        // Auto-fading hint toast & subtle corner restore target while Gazer HUD is hidden
+        AnimatedVisibility(
+            visible = isGazerHudHidden && showGazerHudHint,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Surface(
+                color = CharcoalPanel.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, SageSync.copy(alpha = 0.5f)),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(top = 18.dp, start = 20.dp, end = 20.dp)
+                    .testTag("wall_gazer_hud_hint")
+            ) {
+                Text(
+                    text = stringResource(R.string.gazer_hide_hud_hint),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = LimestonePaperLight,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isManualGazerHudHidden,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomEnd)
+        ) {
+            val showHudDesc = stringResource(R.string.gazer_show_hud)
+            Surface(
+                color = CharcoalPanel.copy(alpha = 0.56f),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, LimestonePaperLight.copy(alpha = 0.24f)),
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(end = 14.dp, bottom = 14.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(role = Role.Button) { hideGazerHud = false }
+                    .minimumInteractiveComponentSize()
+                    .semantics { contentDescription = showHudDesc }
+                    .testTag("wall_gazer_show_hud_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = PubWallIcons.VisibilityOutlined,
+                        contentDescription = null,
+                        tint = LimestonePaperLight.copy(alpha = 0.9f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = showHudDesc,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = LimestonePaperLight.copy(alpha = 0.9f)
+                    )
+                }
             }
         }
     }

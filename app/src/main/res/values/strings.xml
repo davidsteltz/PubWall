@@ -437,10 +437,15 @@
     <string name="atlas_recent_pin_action">Pin</string>
     <string name="atlas_recent_just_now">Just now</string>
 
-    <!-- Gallery Stroll (Wall Gazer Ambient Drift) -->
+    <!-- Gallery Stroll & Hide HUD (Wall Gazer) -->
     <string name="gazer_stroll_start">Stroll</string>
     <string name="gazer_stroll_pause">Pause</string>
     <string name="gazer_stroll_content_desc">Toggle ambient gallery stroll</string>
+    <string name="gazer_hide_hud">Hide HUD</string>
+    <string name="gazer_hide_hud_desc">Hide all floating HUD controls while gazing</string>
+    <string name="gazer_show_hud">Show HUD</string>
+    <string name="gazer_hide_hud_hint">Press H or tap corner to show HUD</string>
+    <string name="shortcuts_hide_gazer_hud">Hide or show HUD (Wall Gazer)</string>
 
     <!-- Unlock Celebration Banner -->
     <string name="unlock_medium_title">Medium Unlocked: %1$s</string>
