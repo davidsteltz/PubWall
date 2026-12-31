@@ -33,3 +33,7 @@ jobs:
       - name: Run PubWall health checks
         run: node scripts/health-check.mjs
 
+      - name: Verify archive sync
+        run: node scripts/verify-archive-sync.mjs
+
+

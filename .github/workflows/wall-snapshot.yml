@@ -42,6 +42,9 @@ jobs:
           FORCE_SNAPSHOT: ${{ github.event_name == 'workflow_dispatch' && inputs.force || 'false' }}
         run: node scripts/capture-wall-snapshot.mjs
 
+      - name: Verify archive sync
+        run: node scripts/verify-archive-sync.mjs
+
       - name: Commit & publish archive to GitHub Pages
         run: |
           git config user.name "PubWall Archivist"

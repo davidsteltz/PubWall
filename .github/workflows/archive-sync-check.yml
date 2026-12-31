@@ -1,0 +1,40 @@
+name: PubWall Archive Sync Check
+
+on:
+  push:
+    paths:
+      - "docs/archive/wall-seed.json"
+      - "docs/archive/seed-index.json"
+      - "scripts/verify-archive-sync.mjs"
+      - ".github/workflows/archive-sync-check.yml"
+  pull_request:
+    paths:
+      - "docs/archive/wall-seed.json"
+      - "docs/archive/seed-index.json"
+      - "scripts/verify-archive-sync.mjs"
+      - ".github/workflows/archive-sync-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pubwall-archive-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-archive-sync:
+    name: Verify wall-seed.json vs seed-index.json
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Run archive sync check
+        run: node scripts/verify-archive-sync.mjs
