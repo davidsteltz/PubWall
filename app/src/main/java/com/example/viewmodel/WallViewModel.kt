@@ -2421,9 +2421,8 @@ class WallViewModel(
                 sectorCacheFlow.update { cache ->
                     cache.mapValues { (_, list) -> list.filterNot { it.id == strokeId } }
                 }
-                if (!_uiState.value.performanceSettings.liveWallStream) {
-                    manualWallStrokes.update { list -> list.filterNot { it.id == strokeId } }
-                }
+                manualWallStrokes.update { list -> list.filterNot { it.id == strokeId } }
+                schedulePersistStrokeCache()
                 showNotice("Deleted stroke by $displayName.")
             }.onFailure { err ->
                 showNotice(err.localizedMessage ?: "Unable to delete stroke.")
@@ -2458,8 +2457,13 @@ class WallViewModel(
             return
         }
         _uiState.update { it.copy(isPerformingModAction = true) }
+        val deleteReason = if (_uiState.value.staffRole.canModerate) {
+            WallRepository.DELETION_REASON_MOD_DELETE
+        } else {
+            WallRepository.DELETION_REASON_OWNER_DELETE
+        }
         viewModelScope.launch {
-            val res = repository.deleteStrokesByIds(unique)
+            val res = repository.deleteStrokesByIds(unique, reason = deleteReason)
             _uiState.update { it.copy(isPerformingModAction = false) }
             res.onSuccess { deleted ->
                 val deletedSet = deleted.toSet()
@@ -2488,9 +2492,8 @@ class WallViewModel(
                     sectorCacheFlow.update { cache ->
                         cache.mapValues { (_, list) -> list.filterNot { it.id == report.strokeId } }
                     }
-                    if (!_uiState.value.performanceSettings.liveWallStream) {
-                        manualWallStrokes.update { list -> list.filterNot { it.id == report.strokeId } }
-                    }
+                    manualWallStrokes.update { list -> list.filterNot { it.id == report.strokeId } }
+                    schedulePersistStrokeCache()
                 }
             }
             val dismissRes = repository.moderatorDismissReport(report.id)
@@ -2526,9 +2529,8 @@ class WallViewModel(
                     sectorCacheFlow.update { cache ->
                         cache.mapValues { (_, list) -> list.filterNot { it.id in deletedSet } }
                     }
-                    if (!_uiState.value.performanceSettings.liveWallStream) {
-                        manualWallStrokes.update { list -> list.filterNot { it.id in deletedSet } }
-                    }
+                    manualWallStrokes.update { list -> list.filterNot { it.id in deletedSet } }
+                    schedulePersistStrokeCache()
                     showNotice("Removed ${deletedIds.size} stroke${if (deletedIds.size == 1) "" else "s"} by $displayName.")
                 }
             }.onFailure { err ->

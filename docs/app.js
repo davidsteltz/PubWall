@@ -1,4 +1,4 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=53";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=54";
 import { createTvPaintersController } from "./tv-painters.js?v=1";
 import { AdaptiveFidelityController, PerfDiagnostics } from "./perf-engine.js?v=1";
 import { prepareSelectionSvgDownload } from "./svg-export.js?v=3";
@@ -7737,11 +7737,11 @@ async function manualRefreshWall() {
       showNotice(`${activeStudio.name} up to date · ${state.studioStrokes.length} strokes`);
     } else {
       await fetchCdnWallSeedIfNeeded(true);
-      const { strokes, isBootstrap } = await cloud.fetchPublicWallDeltaOnce(
+      const { strokes, removedIds = [], isBootstrap } = await cloud.fetchPublicWallDeltaOnce(
         state.wallWatermarkMs,
         state.user ? state.user.uid : null
       );
-      ingestCloudStrokeDelta({ addedOrModified: strokes, removedIds: [], isBootstrap });
+      ingestCloudStrokeDelta({ addedOrModified: strokes, removedIds, isBootstrap });
       showNotice(`Wall up to date · ${state.mergedCloudStrokes.length} strokes`);
     }
   } catch (err) {
@@ -7824,7 +7824,11 @@ async function handleDeleteSelectedStrokes(strokesToDelete) {
       state.studioStrokes = state.studioStrokes.filter((s) => !idSet.has(s.id));
       saveStudioCache(activeStudio.id, state.studioStrokes, state.studioWatermarkMs);
     } else if (state.user) {
-      await cloud.deleteStrokesByIds(ids);
+      const deleteReason =
+        canModerate() && strokesToDelete.some((s) => s.userId && s.userId !== state.user.uid)
+          ? "mod_delete"
+          : "owner_delete";
+      await cloud.deleteStrokesByIds(ids, deleteReason);
       purgeStrokeIdsFromLocalWallCache(ids);
     } else {
       const idSet = new Set(ids);
@@ -12433,8 +12437,8 @@ function syncWallSubscription() {
     rebuildMergedCloudStrokes();
     if (state.cloudStrokes.length === 0) {
       cloud.fetchPublicWallDeltaOnce(state.wallWatermarkMs, uid)
-        .then(({ strokes, isBootstrap }) => {
-          ingestCloudStrokeDelta({ addedOrModified: strokes, removedIds: [], isBootstrap });
+        .then(({ strokes, removedIds = [], isBootstrap }) => {
+          ingestCloudStrokeDelta({ addedOrModified: strokes, removedIds, isBootstrap });
           renderCanvas();
           renderHUD();
         })

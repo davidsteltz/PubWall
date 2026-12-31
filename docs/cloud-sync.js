@@ -16,6 +16,66 @@ export const MAX_EXTRA_HOURLY_QUOTA = 500;
 export const MAX_STUDIO_LEASE_SLOTS = 20;
 export const WALL_GLOBAL_LIMIT = 1200;
 
+/**
+ * Public Wall Deletion Tombstone Contract (shared with Android WallRepository.kt in Run 2B)
+ *
+ * Collection: /wall_stroke_deletions/{strokeId}
+ *   - Document ID: deterministic `strokeId` matching the deleted `/wall_strokes/{strokeId}` doc.
+ *   - Document shape:
+ *       {
+ *         strokeId: string,       // deleted /wall_strokes doc ID
+ *         deletedBy: string,      // auth UID of stroke owner or moderator/admin
+ *         reason: "undo" | "owner_delete" | "mod_delete" | "account_delete",
+ *         deletedAt: Timestamp    // Firestore serverTimestamp (single-field index cursor)
+ *       }
+ *   - Query (single-field index on `deletedAt`, no composite index required):
+ *       where("deletedAt", ">", Timestamp(cursor.sec, cursor.ns))
+ *       orderBy("deletedAt", "asc")
+ *       limit(DELETION_FEED_PAGE_LIMIT)
+ *   - Resumable cursor persisted in localStorage under DELETION_CURSOR_STORAGE_KEY:
+ *       { sec: number, ns: number }
+ */
+export const WALL_DELETIONS_COLLECTION = "wall_stroke_deletions";
+export const WALL_DELTA_WINDOW_LIMIT = 250;
+export const DELETION_FEED_PAGE_LIMIT = 250;
+export const DELETION_FEED_MAX_PAGES = 8;
+export const DELETION_CURSOR_STORAGE_KEY = "pubwall_deletion_cursor_v1";
+const OWNER_DELETION_BATCH_SIZE = 6;
+const MAX_CONFIRMED_DELETED_CACHE = 4000;
+const ALLOWED_DELETION_REASONS = new Set(["undo", "owner_delete", "mod_delete", "account_delete"]);
+
+export function cursorFromMillis(ms) {
+  const safeMs = Math.max(0, Math.floor(Number(ms) || 0));
+  return {
+    sec: Math.floor(safeMs / 1000),
+    ns: (safeMs % 1000) * 1000000
+  };
+}
+
+export function cursorFromTimestamp(ts) {
+  if (!ts) return null;
+  if (typeof ts.seconds === "number" && Number.isFinite(ts.seconds)) {
+    const ns = typeof ts.nanoseconds === "number" && Number.isFinite(ts.nanoseconds) ? ts.nanoseconds : 0;
+    return { sec: Math.max(0, Math.floor(ts.seconds)), ns: Math.max(0, Math.floor(ns)) };
+  }
+  if (typeof ts.toMillis === "function") {
+    const ms = ts.toMillis();
+    return Number.isFinite(ms) && ms > 0 ? cursorFromMillis(ms) : null;
+  }
+  if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+    return cursorFromMillis(ts);
+  }
+  return null;
+}
+
+export function compareCursors(a, b) {
+  if (!a && !b) return 0;
+  if (!a) return -1;
+  if (!b) return 1;
+  if (a.sec !== b.sec) return a.sec - b.sec;
+  return a.ns - b.ns;
+}
+
 const INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 function generateInviteCode(len = 8) {
   let out = "";
@@ -123,10 +183,13 @@ export class CloudWallBridge {
     this.sdk = null;
     this.unsubProfile = null;
     this.unsubWall = null;
+    this.unsubWallDeletions = null;
     this.wallSubGeneration = 0;
     this.wallForUid = null;
     this.wallOnStrokes = null;
     this.wallOnError = null;
+    this._deletionCursor = this._loadPersistedDeletionCursor();
+    this._confirmedDeletedIds = new Set();
     this.unsubSector = null;
     this.activeSectorKey = null;
     this.unsubBookmarks = null;
@@ -148,7 +211,8 @@ export class CloudWallBridge {
       writes: 0,
       snapshots: 0,
       pendingOps: 0,
-      abortedFetches: 0
+      abortedFetches: 0,
+      deletionsApplied: 0
     };
   }
 
@@ -156,6 +220,7 @@ export class CloudWallBridge {
     let listeners = 0;
     if (this.unsubProfile) listeners += 1;
     if (this.unsubWall) listeners += 1;
+    if (this.unsubWallDeletions) listeners += 1;
     if (this.unsubSector) listeners += 1;
     if (this.unsubBookmarks) listeners += 1;
     if (this.unsubAdmires) listeners += 1;
@@ -393,6 +458,7 @@ export class CloudWallBridge {
   detachWallListener() {
     this.wallSubGeneration += 1;
     if (this.unsubWall) { this.unsubWall(); this.unsubWall = null; }
+    if (this.unsubWallDeletions) { this.unsubWallDeletions(); this.unsubWallDeletions = null; }
     this.detachSectorListener();
   }
 
@@ -583,12 +649,291 @@ export class CloudWallBridge {
     }
   }
 
+  _loadPersistedDeletionCursor() {
+    try {
+      if (typeof localStorage === "undefined") return null;
+      const raw = localStorage.getItem(DELETION_CURSOR_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      const sec = Number(parsed?.sec);
+      const ns = Number(parsed?.ns || 0);
+      if (!Number.isFinite(sec) || sec <= 0) return null;
+      return { sec: Math.floor(sec), ns: Number.isFinite(ns) && ns >= 0 ? Math.floor(ns) : 0 };
+    } catch {
+      return null;
+    }
+  }
+
+  _savePersistedDeletionCursor(cursor) {
+    if (!cursor || !Number.isFinite(cursor.sec) || cursor.sec <= 0) return;
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(DELETION_CURSOR_STORAGE_KEY, JSON.stringify({ sec: cursor.sec, ns: cursor.ns || 0 }));
+      }
+    } catch {
+      // Ignore storage errors (private browsing / quota)
+    }
+  }
+
+  _advanceDeletionCursor(nextCursor) {
+    if (!nextCursor || nextCursor.sec <= 0) return;
+    if (compareCursors(nextCursor, this._deletionCursor) > 0) {
+      this._deletionCursor = { sec: nextCursor.sec, ns: nextCursor.ns || 0 };
+      this._savePersistedDeletionCursor(this._deletionCursor);
+    }
+  }
+
+  _resolveDeletionCursor(fallbackSinceMs = 0, options = null) {
+    const advanceToFallback = Boolean(options?.advanceToFallback);
+    const validSince = Number.isFinite(Number(fallbackSinceMs)) && Number(fallbackSinceMs) > 0
+      ? Number(fallbackSinceMs)
+      : 0;
+    const fallbackCursor = validSince > 0 ? cursorFromMillis(Math.max(0, validSince - 5000)) : null;
+    if (advanceToFallback && fallbackCursor) {
+      this._advanceDeletionCursor(fallbackCursor);
+    }
+    if (this._deletionCursor && this._deletionCursor.sec > 0) {
+      return this._deletionCursor;
+    }
+    if (fallbackCursor) return fallbackCursor;
+    return cursorFromMillis(Math.max(0, Date.now() - 5000));
+  }
+
+  _timestampFromCursor(cursor) {
+    if (!cursor || !Number.isFinite(cursor.sec) || cursor.sec <= 0) {
+      return this.sdk.Timestamp.fromMillis(0);
+    }
+    if (typeof this.sdk.Timestamp === "function") {
+      try {
+        return new this.sdk.Timestamp(cursor.sec, cursor.ns || 0);
+      } catch {
+        // Fallback below
+      }
+    }
+    return this.sdk.Timestamp.fromMillis(cursor.sec * 1000 + Math.floor((cursor.ns || 0) / 1000000));
+  }
+
+  _recordConfirmedDeletedId(strokeId) {
+    if (!strokeId) return;
+    if (this._confirmedDeletedIds.has(strokeId)) return;
+    this._confirmedDeletedIds.add(strokeId);
+    while (this._confirmedDeletedIds.size > MAX_CONFIRMED_DELETED_CACHE) {
+      const oldest = this._confirmedDeletedIds.values().next().value;
+      if (oldest === undefined) break;
+      this._confirmedDeletedIds.delete(oldest);
+    }
+  }
+
+  _deletionDocRef(strokeId) {
+    return this.sdk.doc(this.db, WALL_DELETIONS_COLLECTION, strokeId);
+  }
+
+  _buildDeletionRecord(strokeId, deletedByUid, reason = "owner_delete") {
+    const safeReason = ALLOWED_DELETION_REASONS.has(reason) ? reason : "owner_delete";
+    return {
+      strokeId,
+      deletedBy: deletedByUid,
+      reason: safeReason,
+      deletedAt: this.sdk.serverTimestamp()
+    };
+  }
+
+  /**
+   * Bounded, resumable catch-up reader for /wall_stroke_deletions.
+   * Pages forward strictly after `startCursor` ordered by `deletedAt` ASC (single-field index).
+   */
+  async _fetchDeletionPages(startCursor, options = null) {
+    const isCancelled = typeof options?.isCancelled === "function" ? options.isCancelled : null;
+    const onPage = typeof options?.onPage === "function" ? options.onPage : null;
+    if (!this.configured || !this.initialized) {
+      return { removedIds: [], maxCursor: startCursor };
+    }
+    const allRemoved = [];
+    let maxCursor = startCursor;
+    let pageCursorDoc = null;
+    const startTs = this._timestampFromCursor(startCursor);
+
+    for (let page = 0; page < DELETION_FEED_MAX_PAGES; page++) {
+      if (isCancelled && isCancelled()) break;
+      const constraints = [
+        this.sdk.where("deletedAt", ">", startTs),
+        this.sdk.orderBy("deletedAt", "asc")
+      ];
+      if (pageCursorDoc) {
+        constraints.push(this.sdk.startAfter(pageCursorDoc));
+      }
+      constraints.push(this.sdk.limit(DELETION_FEED_PAGE_LIMIT));
+      const q = this.sdk.query(this.sdk.collection(this.db, WALL_DELETIONS_COLLECTION), ...constraints);
+      const qs = await this.sdk.getDocs(q);
+      if (isCancelled && isCancelled()) break;
+      const docs = qs.docs || [];
+      this.stats.reads += Math.max(1, docs.length);
+
+      const pageRemoved = [];
+      let pageMaxCursor = maxCursor;
+      for (const docSnap of docs) {
+        const data = docSnap.data() || {};
+        const strokeId = String(data.strokeId || docSnap.id || "").trim();
+        const tsCursor = cursorFromTimestamp(data.deletedAt);
+        if (tsCursor && compareCursors(tsCursor, pageMaxCursor) > 0) {
+          pageMaxCursor = tsCursor;
+        }
+        if (strokeId && !this._confirmedDeletedIds.has(strokeId)) {
+          this._recordConfirmedDeletedId(strokeId);
+          pageRemoved.push(strokeId);
+          allRemoved.push(strokeId);
+        }
+      }
+
+      if (pageMaxCursor && compareCursors(pageMaxCursor, maxCursor) > 0) {
+        maxCursor = pageMaxCursor;
+        this._advanceDeletionCursor(maxCursor);
+      }
+      if (pageRemoved.length > 0) {
+        this.stats.deletionsApplied += pageRemoved.length;
+        if (onPage) onPage(pageRemoved);
+      }
+      if (docs.length < DELETION_FEED_PAGE_LIMIT) break;
+      pageCursorDoc = docs[docs.length - 1];
+    }
+
+    return { removedIds: allRemoved, maxCursor };
+  }
+
+  async fetchWallDeletionsOnce(sinceMs = 0) {
+    if (!this.configured || !this.initialized) return [];
+    try {
+      const startCursor = this._resolveDeletionCursor(sinceMs);
+      const { removedIds } = await this._fetchDeletionPages(startCursor);
+      return removedIds;
+    } catch {
+      // Do not fail wall delta reads if tombstone collection rules are temporarily unavailable
+      return [];
+    }
+  }
+
+  _startWallDeletionSync(gen, fallbackSinceMs = 0, options = null) {
+    const advanceToFallback = Boolean(options?.advanceToFallback);
+    if (!this.configured || !this.initialized) return;
+    if (gen !== this.wallSubGeneration) return;
+    if (this.unsubWallDeletions) {
+      this.unsubWallDeletions();
+      this.unsubWallDeletions = null;
+    }
+
+    const startCursor = this._resolveDeletionCursor(fallbackSinceMs, { advanceToFallback });
+    // Reserve listener handle while bounded catch-up pages run
+    this.unsubWallDeletions = () => {};
+
+    const attachTailListener = (tailCursor) => {
+      if (gen !== this.wallSubGeneration) return;
+      const tailTs = this._timestampFromCursor(tailCursor);
+      const deletionQuery = this.sdk.query(
+        this.sdk.collection(this.db, WALL_DELETIONS_COLLECTION),
+        this.sdk.where("deletedAt", ">", tailTs),
+        this.sdk.orderBy("deletedAt", "asc"),
+        this.sdk.limit(DELETION_FEED_PAGE_LIMIT)
+      );
+      this.unsubWallDeletions = this.sdk.onSnapshot(
+        deletionQuery,
+        (qs) => {
+          if (gen !== this.wallSubGeneration) return;
+          this.stats.snapshots += 1;
+          const removedIds = [];
+          let batchMaxCursor = null;
+          let changedCount = 0;
+
+          if (typeof qs.docChanges === "function") {
+            for (const change of qs.docChanges()) {
+              if (change.type !== "added" && change.type !== "modified") continue;
+              changedCount += 1;
+              const docSnap = change.doc;
+              if (!docSnap) continue;
+              const data = docSnap.data() || {};
+              const strokeId = String(data.strokeId || docSnap.id || "").trim();
+              const tsCursor = cursorFromTimestamp(data.deletedAt);
+              if (tsCursor && compareCursors(tsCursor, batchMaxCursor) > 0) {
+                batchMaxCursor = tsCursor;
+              }
+              if (strokeId && !this._confirmedDeletedIds.has(strokeId)) {
+                this._recordConfirmedDeletedId(strokeId);
+                removedIds.push(strokeId);
+              }
+            }
+          } else if (qs.docs) {
+            for (const docSnap of qs.docs) {
+              changedCount += 1;
+              const data = docSnap.data() || {};
+              const strokeId = String(data.strokeId || docSnap.id || "").trim();
+              const tsCursor = cursorFromTimestamp(data.deletedAt);
+              if (tsCursor && compareCursors(tsCursor, batchMaxCursor) > 0) {
+                batchMaxCursor = tsCursor;
+              }
+              if (strokeId && !this._confirmedDeletedIds.has(strokeId)) {
+                this._recordConfirmedDeletedId(strokeId);
+                removedIds.push(strokeId);
+              }
+            }
+          }
+
+          this.stats.reads += changedCount;
+          if (batchMaxCursor) {
+            this._advanceDeletionCursor(batchMaxCursor);
+          }
+          if (removedIds.length > 0 && this.wallOnStrokes) {
+            this.stats.deletionsApplied += removedIds.length;
+            this.wallOnStrokes({ addedOrModified: [], removedIds, isBootstrap: false });
+          }
+
+          // Bounded rollover: if >= 250 tombstones accumulate in one live session,
+          // advance the window cursor and re-attach so later deletions are never clipped.
+          if (
+            qs.docs &&
+            qs.docs.length >= DELETION_FEED_PAGE_LIMIT &&
+            batchMaxCursor &&
+            compareCursors(batchMaxCursor, tailCursor) > 0
+          ) {
+            if (this.unsubWallDeletions) {
+              this.unsubWallDeletions();
+              this.unsubWallDeletions = null;
+            }
+            this._startWallDeletionSync(gen, 0);
+          }
+        },
+        () => {
+          if (gen !== this.wallSubGeneration) return;
+          this.unsubWallDeletions = null;
+        }
+      );
+    };
+
+    this._fetchDeletionPages(startCursor, {
+      isCancelled: () => gen !== this.wallSubGeneration,
+      onPage: (removedIds) => {
+        if (gen !== this.wallSubGeneration) return;
+        if (this.wallOnStrokes && removedIds.length > 0) {
+          this.wallOnStrokes({ addedOrModified: [], removedIds, isBootstrap: false });
+        }
+      }
+    })
+      .then(({ maxCursor }) => {
+        if (gen !== this.wallSubGeneration) return;
+        const tailCursor = maxCursor && compareCursors(maxCursor, startCursor) > 0 ? maxCursor : startCursor;
+        attachTailListener(tailCursor);
+      })
+      .catch(() => {
+        if (gen !== this.wallSubGeneration) return;
+        this.unsubWallDeletions = null;
+      });
+  }
+
   /**
    * Ultra-low-read delta wall subscription:
-   * - When `sinceMs > 0` (hydrated from CDN `wall-seed.json` or local cache), only streams
-   *   strokes with `createdAt > sinceMs - 5s` (1 read when idle instead of 600-2,000!).
-   * - When `sinceMs <= 0` (cold first visit before CDN seed exists), runs ONE bootstrap `getDocs`
-   *   and immediately transitions to the lightweight delta `onSnapshot`.
+   * - Streams newest public strokes with `createdAt > sinceMs - 5s` (limit 250), applying ONLY
+   *   `added` and `modified` docChanges and NEVER treating rolling-window `removed` events as deletions.
+   * - Runs a companion bounded, resumable deletion feed on `/wall_stroke_deletions` so confirmed
+   *   deletions (including historical moderator deletes outside the 250-stroke window) sync cleanly.
+   * - When `sinceMs <= 0` (cold first visit), runs ONE bootstrap `getDocs` before attaching listeners.
    */
   subscribeWallDelta(sinceMs, forUid, onDelta, onError) {
     if (!this.configured || !this.initialized) return;
@@ -611,15 +956,16 @@ export class CloudWallBridge {
             this.sdk.where("createdAt", ">", cutoffTs),
             this.sdk.orderBy("createdAt", "desc"),
             this.sdk.startAfter(cursor),
-            this.sdk.limit(250)
+            this.sdk.limit(WALL_DELTA_WINDOW_LIMIT)
           );
           const pageSnap = await this.sdk.getDocs(nextQuery);
           if (gen !== this.wallSubGeneration) return;
+          this.stats.reads += Math.max(1, pageSnap.docs ? pageSnap.docs.length : 0);
           const batch = this._mapStrokeSnapshot(pageSnap, this.wallForUid);
           if (batch.length > 0 && this.wallOnStrokes) {
             this.wallOnStrokes({ addedOrModified: batch, removedIds: [], isBootstrap: false });
           }
-          if (pageSnap.docs.length < 250) return;
+          if (pageSnap.docs.length < WALL_DELTA_WINDOW_LIMIT) return;
           cursor = pageSnap.docs[pageSnap.docs.length - 1];
         } catch (err) {
           if (gen !== this.wallSubGeneration) return;
@@ -638,7 +984,7 @@ export class CloudWallBridge {
         this.sdk.where("visibility", "==", "public"),
         this.sdk.where("createdAt", ">", cutoffTs),
         this.sdk.orderBy("createdAt", "desc"),
-        this.sdk.limit(250)
+        this.sdk.limit(WALL_DELTA_WINDOW_LIMIT)
       );
       let didCheckBackfill = false;
       this.unsubWall = this.sdk.onSnapshot(
@@ -646,22 +992,16 @@ export class CloudWallBridge {
         (qs) => {
           if (gen !== this.wallSubGeneration) return;
           this.stats.snapshots += 1;
-          this.stats.reads += (qs.docChanges ? qs.docChanges().length : (qs.docs ? qs.docs.length : 0));
-          const removedIds = [];
-          if (typeof qs.docChanges === "function") {
-            for (const change of qs.docChanges()) {
-              if (change.type === "removed" && change.doc?.id) {
-                removedIds.push(change.doc.id);
-              }
-            }
-          }
-          const addedOrModified = this._mapStrokeSnapshot(qs, this.wallForUid);
-          if (this.wallOnStrokes) {
-            this.wallOnStrokes({ addedOrModified, removedIds, isBootstrap: false });
+          const addedOrModified = this._mapStrokeChanges(qs, this.wallForUid);
+          const isInitialSnapshot = !didCheckBackfill;
+          if ((addedOrModified.length > 0 || isInitialSnapshot) && this.wallOnStrokes) {
+            // Rolling-window `removed` events from limit(250) only indicate window eviction,
+            // NOT stroke deletion. Confirmed deletions arrive via /wall_stroke_deletions.
+            this.wallOnStrokes({ addedOrModified, removedIds: [], isBootstrap: false });
           }
           if (!didCheckBackfill) {
             didCheckBackfill = true;
-            if (qs.docs && qs.docs.length >= 250) {
+            if (qs.docs && qs.docs.length >= WALL_DELTA_WINDOW_LIMIT) {
               const lastDoc = qs.docs[qs.docs.length - 1];
               backfillDeltaGap(cutoffTs, lastDoc);
             }
@@ -678,6 +1018,7 @@ export class CloudWallBridge {
     const validSince = Number.isFinite(Number(sinceMs)) && Number(sinceMs) > 0 ? Number(sinceMs) : 0;
     if (validSince > 0) {
       attachDeltaListener(validSince);
+      this._startWallDeletionSync(gen, validSince);
       return;
     }
 
@@ -695,7 +1036,9 @@ export class CloudWallBridge {
           const ms = this._strokeTimestampMs(s);
           if (ms < Number.MAX_SAFE_INTEGER && ms > maxMs) maxMs = ms;
         }
-        attachDeltaListener(maxMs > 0 ? maxMs : Date.now());
+        const nowMs = Date.now();
+        attachDeltaListener(maxMs > 0 ? maxMs : nowMs);
+        this._startWallDeletionSync(gen, nowMs, { advanceToFallback: true });
       })
       .catch((err) => {
         if (gen !== this.wallSubGeneration) return;
@@ -704,13 +1047,15 @@ export class CloudWallBridge {
       });
   }
 
-  async fetchPublicWallDeltaOnce(sinceMs = 0, forUid = null, limitCount = 250) {
-    if (!this.configured || !this.initialized) return { strokes: [], isBootstrap: false };
+  async fetchPublicWallDeltaOnce(sinceMs = 0, forUid = null, limitCount = WALL_DELTA_WINDOW_LIMIT) {
+    if (!this.configured || !this.initialized) return { strokes: [], removedIds: [], isBootstrap: false };
     const validSince = Number.isFinite(Number(sinceMs)) && Number(sinceMs) > 0 ? Number(sinceMs) : 0;
     if (validSince <= 0) {
       const all = await this.fetchPublicWallOnce(forUid, WALL_GLOBAL_LIMIT);
-      return { strokes: all, isBootstrap: true };
+      this._advanceDeletionCursor(cursorFromMillis(Math.max(0, Date.now() - 5000)));
+      return { strokes: all, removedIds: [], isBootstrap: true };
     }
+    const removedIds = await this.fetchWallDeletionsOnce(validSince);
     const cutoffTs = this.sdk.Timestamp.fromMillis(Math.max(0, validSince - 5000));
     const allById = new Map();
     let cursor = null;
@@ -738,7 +1083,7 @@ export class CloudWallBridge {
     const strokes = Array.from(allById.values()).sort(
       (a, b) => this._strokeTimestampMs(a) - this._strokeTimestampMs(b)
     );
-    return { strokes, isBootstrap: false };
+    return { strokes, removedIds, isBootstrap: false };
   }
 
   async fetchPublicWallOnce(forUid = null, limitCount = WALL_GLOBAL_LIMIT) {
@@ -754,15 +1099,8 @@ export class CloudWallBridge {
     this.stats.reads += Math.max(1, qs.docs ? qs.docs.length : 0);
     const list = [];
     qs.forEach((docSnap) => {
-      const data = docSnap.data() || {};
-      const displayAuthor = forUid && data.userId === forUid
-        ? maskRawGoogleNameIfUnchanged(data.authorName, rawGoogleName, "Wall Artist")
-        : sanitizeCustomArtistName(data.authorName, "Wall Artist");
-      list.push({
-        id: docSnap.id,
-        ...data,
-        authorName: displayAuthor
-      });
+      if (this._confirmedDeletedIds.has(docSnap.id)) return;
+      list.push(this._mapStrokeDoc(docSnap, forUid, rawGoogleName));
     });
     list.reverse();
     return list;
@@ -781,21 +1119,53 @@ export class CloudWallBridge {
     return Number.isFinite(parsed) ? parsed : 0;
   }
 
+  _mapStrokeDoc(docSnap, forUid, rawGoogleName) {
+    const data = docSnap.data() || {};
+    const displayAuthor = forUid && data.userId === forUid
+      ? maskRawGoogleNameIfUnchanged(data.authorName, rawGoogleName, "Wall Artist")
+      : sanitizeCustomArtistName(data.authorName, "Wall Artist");
+    return {
+      id: docSnap.id,
+      ...data,
+      authorName: displayAuthor
+    };
+  }
+
+  _mapStrokeChanges(qs, forUid) {
+    const rawGoogleName = forUid ? (this.auth?.currentUser?.displayName || "") : "";
+    const list = [];
+    if (typeof qs.docChanges === "function") {
+      const changes = qs.docChanges();
+      for (const change of changes) {
+        if (change.type !== "added" && change.type !== "modified") continue;
+        const docSnap = change.doc;
+        if (!docSnap || !docSnap.id || this._confirmedDeletedIds.has(docSnap.id)) continue;
+        list.push(this._mapStrokeDoc(docSnap, forUid, rawGoogleName));
+      }
+      this.stats.reads += list.length;
+    } else if (typeof qs.forEach === "function") {
+      qs.forEach((docSnap) => {
+        if (!docSnap || !docSnap.id || this._confirmedDeletedIds.has(docSnap.id)) return;
+        list.push(this._mapStrokeDoc(docSnap, forUid, rawGoogleName));
+      });
+      this.stats.reads += list.length;
+    }
+    if (list.length > 1) {
+      list.sort((a, b) => this._strokeTimestampMs(a) - this._strokeTimestampMs(b));
+    }
+    return list;
+  }
+
   _mapStrokeSnapshot(qs, forUid) {
     const rawGoogleName = forUid ? (this.auth?.currentUser?.displayName || "") : "";
     const list = [];
     qs.forEach((docSnap) => {
-      const data = docSnap.data() || {};
-      const displayAuthor = forUid && data.userId === forUid
-        ? maskRawGoogleNameIfUnchanged(data.authorName, rawGoogleName, "Wall Artist")
-        : sanitizeCustomArtistName(data.authorName, "Wall Artist");
-      list.push({
-        id: docSnap.id,
-        ...data,
-        authorName: displayAuthor
-      });
+      if (!docSnap || !docSnap.id || this._confirmedDeletedIds.has(docSnap.id)) return;
+      list.push(this._mapStrokeDoc(docSnap, forUid, rawGoogleName));
     });
-    list.sort((a, b) => this._strokeTimestampMs(a) - this._strokeTimestampMs(b));
+    if (list.length > 1) {
+      list.sort((a, b) => this._strokeTimestampMs(a) - this._strokeTimestampMs(b));
+    }
     return list;
   }
 
@@ -1025,6 +1395,7 @@ export class CloudWallBridge {
 
   async undoStroke(uid, profile, strokeId, hourBucket) {
     const strokeRef = this.sdk.doc(this.db, "wall_strokes", strokeId);
+    const tombstoneRef = this._deletionDocRef(strokeId);
     const userRef = this.sdk.doc(this.db, "users", uid);
     const refunded = profile.hourBucket === hourBucket
       ? Math.max(0, Number(profile.strokesThisHour || 0) - 1)
@@ -1032,6 +1403,7 @@ export class CloudWallBridge {
 
     const batch = this.sdk.writeBatch(this.db);
     batch.delete(strokeRef);
+    batch.set(tombstoneRef, this._buildDeletionRecord(strokeId, uid, "undo"));
     batch.update(userRef, {
       totalStrokes: Math.max(0, Number(profile.totalStrokes || 0) - 1),
       strokesThisHour: refunded,
@@ -1040,7 +1412,8 @@ export class CloudWallBridge {
     this.stats.pendingOps += 1;
     try {
       await batch.commit();
-      this.stats.writes += 2;
+      this.stats.writes += 3;
+      this._recordConfirmedDeletedId(strokeId);
     } finally {
       this.stats.pendingOps = Math.max(0, this.stats.pendingOps - 1);
     }
@@ -1101,10 +1474,23 @@ export class CloudWallBridge {
       this.sdk.getDocs(this.sdk.query(this.sdk.collection(this.db, "wall_admires"), this.sdk.where("userId", "==", uid))),
       this.sdk.getDocs(this.sdk.collection(this.db, "users", uid, "bookmarks"))
     ]);
-    const docsToDelete = [...myStrokes.docs, ...myReports.docs, ...myAdmires.docs, ...myBookmarks.docs];
-    for (let i = 0; i < docsToDelete.length; i += 400) {
+    // Delete public wall strokes with atomic tombstones in small chunks (<= 6 strokes/batch)
+    // so non-moderator rule checks stay well under Firestore's 20-doc rule access limit.
+    for (let i = 0; i < myStrokes.docs.length; i += OWNER_DELETION_BATCH_SIZE) {
+      const slice = myStrokes.docs.slice(i, i + OWNER_DELETION_BATCH_SIZE);
       const batch = this.sdk.writeBatch(this.db);
-      docsToDelete.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+      for (const d of slice) {
+        batch.delete(d.ref);
+        batch.set(this._deletionDocRef(d.id), this._buildDeletionRecord(d.id, uid, "account_delete"));
+      }
+      await batch.commit();
+      this.stats.writes += slice.length * 2;
+      for (const d of slice) this._recordConfirmedDeletedId(d.id);
+    }
+    const otherDocsToDelete = [...myReports.docs, ...myAdmires.docs, ...myBookmarks.docs];
+    for (let i = 0; i < otherDocsToDelete.length; i += 400) {
+      const batch = this.sdk.writeBatch(this.db);
+      otherDocsToDelete.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
       await batch.commit();
     }
     await this.sdk.deleteDoc(this.sdk.doc(this.db, "users", uid));
@@ -1238,26 +1624,51 @@ export class CloudWallBridge {
 
   async moderatorDeleteStroke(strokeId) {
     if (!strokeId) throw new Error("Stroke ID is required.");
-    await this.sdk.deleteDoc(this.sdk.doc(this.db, "wall_strokes", strokeId));
+    const actorUid = this.auth?.currentUser?.uid;
+    if (!actorUid) throw new Error("Sign in required to delete strokes.");
+    const batch = this.sdk.writeBatch(this.db);
+    batch.delete(this.sdk.doc(this.db, "wall_strokes", strokeId));
+    batch.set(this._deletionDocRef(strokeId), this._buildDeletionRecord(strokeId, actorUid, "mod_delete"));
+    this.stats.pendingOps += 1;
+    try {
+      await batch.commit();
+      this.stats.writes += 2;
+      this._recordConfirmedDeletedId(strokeId);
+    } finally {
+      this.stats.pendingOps = Math.max(0, this.stats.pendingOps - 1);
+    }
   }
 
-  async deleteStrokesByIds(strokeIds) {
+  async deleteStrokesByIds(strokeIds, reason = "owner_delete") {
     const unique = Array.from(new Set((strokeIds || []).filter(Boolean)));
     if (unique.length === 0) return [];
-    const chunkSize = 200;
-    for (let i = 0; i < unique.length; i += chunkSize) {
-      const slice = unique.slice(i, i + chunkSize);
+    const actorUid = this.auth?.currentUser?.uid;
+    if (!actorUid) throw new Error("Sign in required to delete strokes.");
+    const safeReason = ALLOWED_DELETION_REASONS.has(reason) ? reason : "owner_delete";
+    // Chunk by 6 so owner tombstone rule lookups (2 per stroke) stay safely under Firestore's 20-lookup batch cap
+    for (let i = 0; i < unique.length; i += OWNER_DELETION_BATCH_SIZE) {
+      const slice = unique.slice(i, i + OWNER_DELETION_BATCH_SIZE);
       const batch = this.sdk.writeBatch(this.db);
       for (const id of slice) {
         batch.delete(this.sdk.doc(this.db, "wall_strokes", id));
+        batch.set(this._deletionDocRef(id), this._buildDeletionRecord(id, actorUid, safeReason));
       }
-      await batch.commit();
+      this.stats.pendingOps += 1;
+      try {
+        await batch.commit();
+        this.stats.writes += slice.length * 2;
+        for (const id of slice) this._recordConfirmedDeletedId(id);
+      } finally {
+        this.stats.pendingOps = Math.max(0, this.stats.pendingOps - 1);
+      }
     }
     return unique;
   }
 
   async moderatorDeleteArtistStrokes(targetUid, maxCount = 50) {
     if (!targetUid) throw new Error("Target artist UID is required.");
+    const actorUid = this.auth?.currentUser?.uid;
+    if (!actorUid) throw new Error("Sign in required to moderate strokes.");
     const q = this.sdk.query(
       this.sdk.collection(this.db, "wall_strokes"),
       this.sdk.where("visibility", "==", "public"),
@@ -1265,11 +1676,22 @@ export class CloudWallBridge {
       this.sdk.limit(Math.max(1, Math.min(100, Number(maxCount) || 50)))
     );
     const qs = await this.sdk.getDocs(q);
+    this.stats.reads += Math.max(1, qs.docs.length);
     const deletedIds = qs.docs.map((d) => d.id);
     if (deletedIds.length > 0) {
       const batch = this.sdk.writeBatch(this.db);
-      qs.docs.forEach((d) => batch.delete(d.ref));
-      await batch.commit();
+      qs.docs.forEach((d) => {
+        batch.delete(d.ref);
+        batch.set(this._deletionDocRef(d.id), this._buildDeletionRecord(d.id, actorUid, "mod_delete"));
+      });
+      this.stats.pendingOps += 1;
+      try {
+        await batch.commit();
+        this.stats.writes += deletedIds.length * 2;
+        for (const id of deletedIds) this._recordConfirmedDeletedId(id);
+      } finally {
+        this.stats.pendingOps = Math.max(0, this.stats.pendingOps - 1);
+      }
     }
     return deletedIds;
   }

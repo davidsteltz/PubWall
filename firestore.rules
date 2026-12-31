@@ -481,6 +481,44 @@ service cloud.firestore {
         (existing().userId == request.auth.uid || isModerator());
     }
 
+    function isValidWallStrokeDeletion(data, strokeId) {
+      return data.strokeId is string &&
+             data.strokeId == strokeId &&
+             isValidId(data.strokeId) &&
+             data.deletedBy is string &&
+             data.deletedBy.size() >= 1 && data.deletedBy.size() <= 128 &&
+             data.deletedBy == request.auth.uid &&
+             data.reason in ['undo', 'owner_delete', 'mod_delete', 'account_delete'];
+    }
+
+    // --- COLLECTION: /wall_stroke_deletions/{strokeId} ---
+    // Explicit deletion tombstones written atomically alongside /wall_strokes/{strokeId} deletes.
+    // Single-field index on deletedAt supports bounded, resumable deletion sync across Web and Android.
+    match /wall_stroke_deletions/{strokeId} {
+      allow get: if isValidId(strokeId);
+      allow list: if true;
+
+      allow create: if isSignedIn() &&
+        isValidId(strokeId) &&
+        incoming().keys().hasAll(['strokeId', 'deletedBy', 'reason', 'deletedAt']) &&
+        incoming().keys().hasOnly(['strokeId', 'deletedBy', 'reason', 'deletedAt']) &&
+        incoming().deletedAt is timestamp &&
+        incoming().deletedAt <= request.time &&
+        isValidWallStrokeDeletion(incoming(), strokeId) &&
+        (
+          isModerator() ||
+          (
+            exists(/databases/$(database)/documents/wall_strokes/$(strokeId)) &&
+            get(/databases/$(database)/documents/wall_strokes/$(strokeId)).data.userId == request.auth.uid &&
+            !existsAfter(/databases/$(database)/documents/wall_strokes/$(strokeId))
+          )
+        );
+
+      allow update: if false;
+
+      allow delete: if isAdmin() && isValidId(strokeId);
+    }
+
     // --- COLLECTION: /wall_admires/{admireId} ---
     // Quiet appreciation reactions on public strokes. Deterministic ID {strokeId}__{userId} enforces 1 admire per user per stroke.
     match /wall_admires/{admireId} {

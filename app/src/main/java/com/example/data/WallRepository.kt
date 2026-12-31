@@ -1,12 +1,14 @@
 package com.example.data
 
 import android.content.Context
+import android.util.Log
 import com.example.R
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentChange
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -14,12 +16,16 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.transform
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.util.Date
 import kotlin.math.max
@@ -37,6 +43,51 @@ class WallRepository(
 
     @Volatile
     private var pointsPRejectedByRules: Boolean = false
+
+    private val confirmedDeletedIds = BoundedDeletedIdCache(MAX_CONFIRMED_DELETED_CACHE)
+
+    private val deletionCursorStore = WallDeletionCursorStore {
+        runCatching {
+            db.app.applicationContext.getSharedPreferences(
+                DELETION_CURSOR_PREFS_NAME,
+                Context.MODE_PRIVATE
+            )
+        }.getOrNull()
+    }
+
+    private fun deletionDocRef(strokeId: String): DocumentReference =
+        db.collection(WALL_DELETIONS_COLLECTION).document(strokeId)
+
+    private fun buildDeletionRecord(
+        strokeId: String,
+        deletedByUid: String,
+        reason: String = DELETION_REASON_OWNER_DELETE
+    ): Map<String, Any> {
+        val safeReason = if (reason in ALLOWED_DELETION_REASONS) reason else DELETION_REASON_OWNER_DELETE
+        return mapOf(
+            "strokeId" to strokeId,
+            "deletedBy" to deletedByUid,
+            "reason" to safeReason,
+            "deletedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    private fun mapWallStrokeDocument(
+        doc: DocumentSnapshot,
+        forUserId: String?,
+        rawGoogleName: String?
+    ): WallStroke? {
+        val stroke = doc.toObject(
+            WallStroke::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        ) ?: return null
+        val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
+            maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
+        } else {
+            sanitizeArtistName(stroke.authorName)
+        }
+        return stroke.copy(authorName = displayAuthor)
+    }
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid
@@ -146,119 +197,325 @@ class WallRepository(
             }
 
     /**
+     * Bounded, resumable catch-up reader for `/wall_stroke_deletions/{strokeId}`.
+     * Pages forward strictly after [startCursor] ordered by `deletedAt` ASC (single-field index),
+     * mirroring Web's `docs/cloud-sync.js` `_fetchDeletionPages` 1:1.
+     */
+    private suspend fun fetchDeletionPages(
+        startCursor: WallDeletionCursor,
+        onPage: (suspend (Set<String>) -> Unit)? = null
+    ): WallDeletionPageResult {
+        val allRemoved = LinkedHashSet<String>()
+        var maxCursor = startCursor
+        var pageCursorDoc: DocumentSnapshot? = null
+        val startTs = startCursor.toTimestamp()
+
+        for (page in 0 until DELETION_FEED_MAX_PAGES) {
+            var q: Query = db.collection(WALL_DELETIONS_COLLECTION)
+                .whereGreaterThan("deletedAt", startTs)
+                .orderBy("deletedAt", Query.Direction.ASCENDING)
+            if (pageCursorDoc != null) {
+                q = q.startAfter(pageCursorDoc)
+            }
+            val snap = q.limit(DELETION_FEED_PAGE_LIMIT).get().await()
+            val docs = snap.documents
+
+            val pageRemoved = LinkedHashSet<String>()
+            var pageMaxCursor = maxCursor
+            for (docSnap in docs) {
+                val strokeId = (docSnap.getString("strokeId") ?: docSnap.id).trim()
+                val serverTs = if (!docSnap.metadata.hasPendingWrites()) {
+                    docSnap.getTimestamp(
+                        "deletedAt",
+                        DocumentSnapshot.ServerTimestampBehavior.NONE
+                    )
+                } else {
+                    null
+                }
+                val tsCursor = WallDeletionCursor.fromTimestamp(serverTs)
+                if (tsCursor != null && tsCursor > pageMaxCursor) {
+                    pageMaxCursor = tsCursor
+                }
+                if (strokeId.isNotEmpty() && confirmedDeletedIds.markIfNew(strokeId)) {
+                    pageRemoved.add(strokeId)
+                    allRemoved.add(strokeId)
+                }
+            }
+
+            if (pageMaxCursor > maxCursor) {
+                maxCursor = pageMaxCursor
+                deletionCursorStore.advance(maxCursor)
+            }
+            if (pageRemoved.isNotEmpty()) {
+                onPage?.invoke(pageRemoved)
+            }
+            if (docs.size < DELETION_FEED_PAGE_LIMIT.toInt()) break
+            pageCursorDoc = docs.lastOrNull()
+        }
+
+        return WallDeletionPageResult(
+            removedIds = allRemoved,
+            maxCursor = maxCursor
+        )
+    }
+
+    /**
+     * One-shot bounded, resumable sync of confirmed deletion tombstones strictly after the
+     * persisted deletion cursor (or `sinceMs - 5s` fallback). Non-fatal on transient failure
+     * so wall stroke delta reads are never blocked.
+     */
+    suspend fun fetchWallDeletionsOnce(sinceMs: Long = 0L): Set<String> {
+        return try {
+            val startCursor = deletionCursorStore.resolve(sinceMs)
+            fetchDeletionPages(startCursor).removedIds
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Wall deletion one-shot sync unavailable; continuing stroke sync", e)
+            emptySet()
+        }
+    }
+
+    private suspend fun streamWallDeletions(
+        fallbackSinceMs: Long,
+        advanceToFallback: Boolean,
+        onRemovedIds: suspend (Set<String>) -> Unit
+    ) {
+        try {
+            var currentCursor = deletionCursorStore.resolve(
+                fallbackSinceMs = fallbackSinceMs,
+                advanceToFallback = advanceToFallback
+            )
+
+            while (currentCoroutineContext().isActive) {
+                // 1. Bounded catch-up pagination (up to DELETION_FEED_MAX_PAGES x 250)
+                val catchup = fetchDeletionPages(
+                    startCursor = currentCursor,
+                    onPage = { pageRemoved -> onRemovedIds(pageRemoved) }
+                )
+                val tailCursor = if (catchup.maxCursor > currentCursor) {
+                    catchup.maxCursor
+                } else {
+                    currentCursor
+                }
+
+                // 2. Live tail listener strictly after tailCursor (limit 250, deletedAt ASC).
+                // Processes ONLY ADDED/MODIFIED changes and rolls over cleanly if >= 250
+                // tombstones accumulate in a single live session.
+                var tailMaxCursor = tailCursor
+                var rolloverCursor: WallDeletionCursor? = null
+                db.collection(WALL_DELETIONS_COLLECTION)
+                    .whereGreaterThan("deletedAt", tailCursor.toTimestamp())
+                    .orderBy("deletedAt", Query.Direction.ASCENDING)
+                    .limit(DELETION_FEED_PAGE_LIMIT)
+                    .snapshots()
+                    .takeWhile { snapshot ->
+                        val newlyConfirmed = LinkedHashSet<String>()
+                        var batchMaxCursor: WallDeletionCursor? = null
+
+                        for (change in snapshot.documentChanges) {
+                            if (change.type != DocumentChange.Type.ADDED &&
+                                change.type != DocumentChange.Type.MODIFIED
+                            ) {
+                                continue
+                            }
+                            val docSnap = change.document
+                            val strokeId = (docSnap.getString("strokeId") ?: docSnap.id).trim()
+                            val serverTs = if (!docSnap.metadata.hasPendingWrites()) {
+                                docSnap.getTimestamp(
+                                    "deletedAt",
+                                    DocumentSnapshot.ServerTimestampBehavior.NONE
+                                )
+                            } else {
+                                null
+                            }
+                            val tsCursor = WallDeletionCursor.fromTimestamp(serverTs)
+                            if (tsCursor != null && (batchMaxCursor == null || tsCursor > batchMaxCursor)) {
+                                batchMaxCursor = tsCursor
+                            }
+                            if (strokeId.isNotEmpty() && confirmedDeletedIds.markIfNew(strokeId)) {
+                                newlyConfirmed.add(strokeId)
+                            }
+                        }
+
+                        if (batchMaxCursor != null) {
+                            deletionCursorStore.advance(batchMaxCursor)
+                            if (batchMaxCursor > tailMaxCursor) {
+                                tailMaxCursor = batchMaxCursor
+                            }
+                        }
+                        if (newlyConfirmed.isNotEmpty()) {
+                            onRemovedIds(newlyConfirmed)
+                        }
+
+                        val shouldRollover = snapshot.documents.size >= DELETION_FEED_PAGE_LIMIT.toInt() &&
+                            tailMaxCursor > tailCursor
+                        if (shouldRollover) {
+                            rolloverCursor = tailMaxCursor
+                        }
+                        !shouldRollover
+                    }
+                    .collect { }
+
+                val nextCursor = rolloverCursor ?: break
+                currentCursor = nextCursor
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Non-fatal: never disrupt the primary public wall stroke stream.
+            Log.w(TAG, "Wall deletion feed unavailable; continuing stroke sync", e)
+        }
+    }
+
+    /**
      * Ultra-low-read delta stream (`visibility == "public"` AND `createdAt > sinceMs - 5s`,
-     * ordered by `createdAt DESC`) using the existing composite index.
-     * Costs only 1 Firestore read on attach when the wall hasn't changed since the cached watermark.
+     * ordered by `createdAt DESC`, limit 250) paired with a bounded, resumable deletion tombstone
+     * feed on `/wall_stroke_deletions`.
+     *
+     * - Applies ONLY `ADDED` and `MODIFIED` entries from `snapshot.documentChanges` instead of
+     *   re-mapping and re-sorting all 250 documents on every snapshot.
+     * - NEVER treats `DocumentChange.Type.REMOVED` from the rolling `limit(250)` query as a stroke
+     *   deletion (query window eviction must never delete valid local artwork).
+     * - Confirmed deletions (including historical moderator deletes outside the 250-stroke window)
+     *   arrive exclusively via `/wall_stroke_deletions/{strokeId}` tombstones.
      */
     fun observePublicWallStrokesDelta(
         sinceMs: Long,
         forUserId: String? = null,
-        limitCount: Long = 250L,
+        limitCount: Long = WALL_DELTA_WINDOW_LIMIT,
         onError: ((Throwable) -> Unit)? = null
-    ): Flow<WallStrokeDeltaBatch> {
+    ): Flow<WallStrokeDeltaBatch> = channelFlow {
         val safeSinceMs = (sinceMs - 5_000L).coerceAtLeast(0L)
         val cutoff = Timestamp(Date(safeSinceMs))
-        var didCheckBackfill = false
-        return db.collection("wall_strokes")
-            .whereEqualTo("visibility", "public")
-            .whereGreaterThan("createdAt", cutoff)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(limitCount)
-            .snapshots()
-            .transform { snapshot ->
-                val rawGoogleName = if (forUserId != null) auth.currentUser?.displayName else null
-                val removedIds = snapshot.documentChanges
-                    .asSequence()
-                    .filter { it.type == DocumentChange.Type.REMOVED }
-                    .map { it.document.id }
-                    .filter { it.isNotBlank() }
-                    .toSet()
-                val strokes = snapshot.toObjects(
-                    WallStroke::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                ).map { stroke ->
-                    val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
-                        maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
-                    } else {
-                        sanitizeArtistName(stroke.authorName)
-                    }
-                    stroke.copy(authorName = displayAuthor)
-                }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
-                emit(
-                    WallStrokeDeltaBatch(
-                        addedOrModified = strokes,
-                        removedIds = removedIds,
-                        isBootstrap = false
+        val effectiveLimit = limitCount.coerceAtLeast(1L)
+
+        val deletionJob = launch {
+            streamWallDeletions(
+                fallbackSinceMs = sinceMs,
+                advanceToFallback = sinceMs <= 0L
+            ) { removedIds ->
+                if (removedIds.isNotEmpty()) {
+                    send(
+                        WallStrokeDeltaBatch(
+                            addedOrModified = emptyList(),
+                            removedIds = removedIds,
+                            isBootstrap = false
+                        )
                     )
-                )
-                if (!didCheckBackfill) {
-                    didCheckBackfill = true
-                    if (snapshot.documents.size >= limitCount.toInt()) {
-                        var cursor: DocumentSnapshot? = snapshot.documents.lastOrNull()
-                        val maxBackfillPages = 12 // Up to 3,000 catch-up strokes max
-                        for (page in 0 until maxBackfillPages) {
-                            val pageCursor = cursor ?: break
-                            val pageSnap = db.collection("wall_strokes")
-                                .whereEqualTo("visibility", "public")
-                                .whereGreaterThan("createdAt", cutoff)
-                                .orderBy("createdAt", Query.Direction.DESCENDING)
-                                .startAfter(pageCursor)
-                                .limit(limitCount)
-                                .get()
-                                .await()
-                            val pageStrokes = pageSnap.toObjects(
-                                WallStroke::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            ).map { stroke ->
-                                val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
-                                    maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
-                                } else {
-                                    sanitizeArtistName(stroke.authorName)
+                }
+            }
+        }
+
+        var isFirstSnapshot = true
+        var didCheckBackfill = false
+        try {
+            db.collection("wall_strokes")
+                .whereEqualTo("visibility", "public")
+                .whereGreaterThan("createdAt", cutoff)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(effectiveLimit)
+                .snapshots()
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    if (forUserId != null && auth.currentUser?.uid == forUserId && rootError is Exception) {
+                        handleFirestoreError(rootError, OperationType.LIST, "wall_strokes")
+                    }
+                    onError?.invoke(rootError)
+                }
+                .collect { snapshot ->
+                    val rawGoogleName = if (forUserId != null) auth.currentUser?.displayName else null
+                    val changedStrokes = ArrayList<WallStroke>(snapshot.documentChanges.size)
+                    for (change in snapshot.documentChanges) {
+                        // Rolling-window REMOVED events are query window evictions, NOT deletions.
+                        if (change.type != DocumentChange.Type.ADDED &&
+                            change.type != DocumentChange.Type.MODIFIED
+                        ) {
+                            continue
+                        }
+                        val doc = change.document
+                        if (doc.id.isBlank() || confirmedDeletedIds.contains(doc.id)) continue
+                        val mapped = mapWallStrokeDocument(doc, forUserId, rawGoogleName) ?: continue
+                        changedStrokes.add(mapped)
+                    }
+                    if (changedStrokes.size > 1) {
+                        changedStrokes.sortBy { it.createdAt ?: Timestamp(0, 0) }
+                    }
+                    val emitInitial = isFirstSnapshot
+                    isFirstSnapshot = false
+                    if (changedStrokes.isNotEmpty() || emitInitial) {
+                        send(
+                            WallStrokeDeltaBatch(
+                                addedOrModified = changedStrokes,
+                                removedIds = emptySet(),
+                                isBootstrap = false
+                            )
+                        )
+                    }
+
+                    if (!didCheckBackfill) {
+                        didCheckBackfill = true
+                        if (snapshot.documents.size >= effectiveLimit.toInt()) {
+                            var cursor: DocumentSnapshot? = snapshot.documents.lastOrNull()
+                            val maxBackfillPages = 12 // Up to 3,000 catch-up strokes max
+                            for (page in 0 until maxBackfillPages) {
+                                val pageCursor = cursor ?: break
+                                val pageSnap = db.collection("wall_strokes")
+                                    .whereEqualTo("visibility", "public")
+                                    .whereGreaterThan("createdAt", cutoff)
+                                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                                    .startAfter(pageCursor)
+                                    .limit(effectiveLimit)
+                                    .get()
+                                    .await()
+                                val pageStrokes = ArrayList<WallStroke>(pageSnap.documents.size)
+                                for (doc in pageSnap.documents) {
+                                    if (doc.id.isBlank() || confirmedDeletedIds.contains(doc.id)) continue
+                                    val mapped = mapWallStrokeDocument(doc, forUserId, rawGoogleName) ?: continue
+                                    pageStrokes.add(mapped)
                                 }
-                                stroke.copy(authorName = displayAuthor)
-                            }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
-                            if (pageStrokes.isNotEmpty()) {
-                                emit(
-                                    WallStrokeDeltaBatch(
-                                        addedOrModified = pageStrokes,
-                                        removedIds = emptySet(),
-                                        isBootstrap = false
+                                if (pageStrokes.size > 1) {
+                                    pageStrokes.sortBy { it.createdAt ?: Timestamp(0, 0) }
+                                }
+                                if (pageStrokes.isNotEmpty()) {
+                                    send(
+                                        WallStrokeDeltaBatch(
+                                            addedOrModified = pageStrokes,
+                                            removedIds = emptySet(),
+                                            isBootstrap = false
+                                        )
                                     )
-                                )
+                                }
+                                if (pageSnap.documents.size < effectiveLimit.toInt()) break
+                                cursor = pageSnap.documents.lastOrNull()
                             }
-                            if (pageSnap.documents.size < limitCount.toInt()) break
-                            cursor = pageSnap.documents.lastOrNull()
                         }
                     }
                 }
-            }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                if (forUserId != null && auth.currentUser?.uid == forUserId && rootError is Exception) {
-                    handleFirestoreError(rootError, OperationType.LIST, "wall_strokes")
-                }
-                onError?.invoke(rootError)
-            }
+        } finally {
+            deletionJob.cancel()
+        }
     }
 
     /**
-     * One-shot delta fetch when `sinceMs > 0` (1 read when idle, paginated if >250 strokes arrived),
-     * or one-time bootstrap fetch (up to 1,200 strokes) when neither local cache nor CDN `wall-seed.json`
-     * is available yet.
+     * One-shot delta fetch when `sinceMs > 0` (1 read when idle, paginated if >250 strokes arrived,
+     * plus bounded catch-up of `/wall_stroke_deletions`), or one-time bootstrap fetch (up to 1,200
+     * strokes) when neither local cache nor CDN `wall-seed.json` is available yet.
      */
     suspend fun fetchPublicWallStrokesDeltaOnce(
         sinceMs: Long = 0L,
         forUserId: String? = null,
-        limitCount: Long = 250L
+        limitCount: Long = WALL_DELTA_WINDOW_LIMIT
     ): Result<WallStrokeDeltaBatch> {
         val path = "wall_strokes"
         return try {
             val isBootstrap = sinceMs <= 0L
             val rawGoogleName = if (forUserId != null) auth.currentUser?.displayName else null
+            val effectiveLimit = limitCount.coerceAtLeast(1L)
             if (isBootstrap) {
                 val snapshot = db.collection("wall_strokes")
                     .whereEqualTo("visibility", "public")
@@ -266,17 +523,21 @@ class WallRepository(
                     .limit(WALL_GLOBAL_BOOTSTRAP_LIMIT)
                     .get()
                     .await()
-                val list = snapshot.toObjects(
-                    WallStroke::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                ).map { stroke ->
-                    val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
-                        maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
-                    } else {
-                        sanitizeArtistName(stroke.authorName)
-                    }
-                    stroke.copy(authorName = displayAuthor)
-                }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                val list = ArrayList<WallStroke>(snapshot.documents.size)
+                for (doc in snapshot.documents) {
+                    if (doc.id.isBlank() || confirmedDeletedIds.contains(doc.id)) continue
+                    val mapped = mapWallStrokeDocument(doc, forUserId, rawGoogleName) ?: continue
+                    list.add(mapped)
+                }
+                if (list.size > 1) {
+                    list.sortBy { it.createdAt ?: Timestamp(0, 0) }
+                }
+                // Advance deletion cursor to "now - 5s" on fresh bootstrap so ancient tombstones
+                // are not unnecessarily replayed before live sync attaches.
+                deletionCursorStore.resolve(
+                    fallbackSinceMs = System.currentTimeMillis(),
+                    advanceToFallback = true
+                )
                 return Result.success(
                     WallStrokeDeltaBatch(
                         addedOrModified = list,
@@ -298,29 +559,24 @@ class WallRepository(
                 if (cursor != null) {
                     q = q.startAfter(cursor)
                 }
-                val snapshot = q.limit(limitCount).get().await()
-                val mapped = snapshot.toObjects(
-                    WallStroke::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                ).map { stroke ->
-                    val displayAuthor = if (forUserId != null && stroke.userId == forUserId) {
-                        maskRawGoogleNameIfUnchanged(stroke.authorName, rawGoogleName)
-                    } else {
-                        sanitizeArtistName(stroke.authorName)
-                    }
-                    stroke.copy(authorName = displayAuthor)
+                val snapshot = q.limit(effectiveLimit).get().await()
+                for (doc in snapshot.documents) {
+                    if (doc.id.isBlank() || confirmedDeletedIds.contains(doc.id)) continue
+                    val mapped = mapWallStrokeDocument(doc, forUserId, rawGoogleName) ?: continue
+                    if (mapped.id.isNotBlank()) byId[mapped.id] = mapped
                 }
-                for (s in mapped) {
-                    if (s.id.isNotBlank()) byId[s.id] = s
-                }
-                if (snapshot.documents.size < limitCount.toInt()) break
+                if (snapshot.documents.size < effectiveLimit.toInt()) break
                 cursor = snapshot.documents.lastOrNull()
+            }
+            val removedIds = fetchWallDeletionsOnce(sinceMs)
+            for (removedId in removedIds) {
+                byId.remove(removedId)
             }
             val list = byId.values.sortedBy { it.createdAt ?: Timestamp(0, 0) }
             Result.success(
                 WallStrokeDeltaBatch(
                     addedOrModified = list,
-                    removedIds = emptySet(),
+                    removedIds = removedIds,
                     isBootstrap = false
                 )
             )
@@ -860,10 +1116,12 @@ class WallRepository(
             val updatedTotal = (profile.totalStrokes - 1L).coerceAtLeast(0L)
 
             val strokeRef = db.collection("wall_strokes").document(strokeId)
+            val tombstoneRef = deletionDocRef(strokeId)
             val userRef = db.collection("users").document(userId)
 
             val batch = db.batch()
             batch.delete(strokeRef)
+            batch.set(tombstoneRef, buildDeletionRecord(strokeId, uid, DELETION_REASON_UNDO))
             batch.update(
                 userRef,
                 mapOf(
@@ -874,6 +1132,7 @@ class WallRepository(
                 )
             )
             batch.commit().await()
+            confirmedDeletedIds.record(strokeId)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1008,18 +1267,27 @@ class WallRepository(
             val uid = requireUserId()
             check(uid == userId) { "Refusing cross-user account data deletion." }
 
-            // 1. Delete all wall strokes authored by this user (batched in chunks of 400)
+            // 1. Delete all wall strokes authored by this user with atomic tombstones in small
+            // chunks (<= 6 strokes/batch) so non-moderator rule lookups stay well under Firestore's
+            // 20-document batch access limit.
             path = "wall_strokes"
             val myStrokes = db.collection("wall_strokes")
                 .whereEqualTo("userId", userId)
                 .get()
                 .await()
-            for (chunk in myStrokes.documents.chunked(400)) {
+            for (chunk in myStrokes.documents.chunked(OWNER_DELETION_BATCH_SIZE)) {
                 val batch = db.batch()
                 for (doc in chunk) {
                     batch.delete(doc.reference)
+                    batch.set(
+                        deletionDocRef(doc.id),
+                        buildDeletionRecord(doc.id, uid, DELETION_REASON_ACCOUNT_DELETE)
+                    )
                 }
                 batch.commit().await()
+                for (doc in chunk) {
+                    confirmedDeletedIds.record(doc.id)
+                }
             }
 
             // 2. Delete all moderation reports submitted by this user
@@ -1232,9 +1500,16 @@ class WallRepository(
     suspend fun moderatorDeleteStroke(strokeId: String): Result<Unit> {
         val path = "wall_strokes/$strokeId"
         return try {
-            requireUserId()
+            val actorUid = requireUserId()
             require(strokeId.isNotBlank()) { "Stroke ID must not be blank." }
-            db.collection("wall_strokes").document(strokeId).delete().await()
+            val batch = db.batch()
+            batch.delete(db.collection("wall_strokes").document(strokeId))
+            batch.set(
+                deletionDocRef(strokeId),
+                buildDeletionRecord(strokeId, actorUid, DELETION_REASON_MOD_DELETE)
+            )
+            batch.commit().await()
+            confirmedDeletedIds.record(strokeId)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1244,18 +1519,31 @@ class WallRepository(
         }
     }
 
-    suspend fun deleteStrokesByIds(strokeIds: List<String>): Result<List<String>> {
+    suspend fun deleteStrokesByIds(
+        strokeIds: List<String>,
+        reason: String = DELETION_REASON_OWNER_DELETE
+    ): Result<List<String>> {
         val unique = strokeIds.filter { it.isNotBlank() }.distinct()
         if (unique.isEmpty()) return Result.success(emptyList())
         val path = "wall_strokes"
+        val safeReason = if (reason in ALLOWED_DELETION_REASONS) reason else DELETION_REASON_OWNER_DELETE
         return try {
-            requireUserId()
-            for (chunk in unique.chunked(200)) {
+            val actorUid = requireUserId()
+            // Chunk by 6 so owner tombstone rule checks (2 lookups per stroke) stay well under
+            // Firestore's 20-lookup batch cap.
+            for (chunk in unique.chunked(OWNER_DELETION_BATCH_SIZE)) {
                 val batch = db.batch()
                 for (id in chunk) {
                     batch.delete(db.collection("wall_strokes").document(id))
+                    batch.set(
+                        deletionDocRef(id),
+                        buildDeletionRecord(id, actorUid, safeReason)
+                    )
                 }
                 batch.commit().await()
+                for (id in chunk) {
+                    confirmedDeletedIds.record(id)
+                }
             }
             Result.success(unique)
         } catch (e: CancellationException) {
@@ -1272,7 +1560,7 @@ class WallRepository(
     ): Result<List<String>> {
         val path = "wall_strokes"
         return try {
-            requireUserId()
+            val actorUid = requireUserId()
             require(targetUserId.isNotBlank()) { "Target user ID is required." }
             val querySnap = db.collection("wall_strokes")
                 .whereEqualTo("visibility", "public")
@@ -1285,8 +1573,15 @@ class WallRepository(
                 val batch = db.batch()
                 for (doc in querySnap.documents) {
                     batch.delete(doc.reference)
+                    batch.set(
+                        deletionDocRef(doc.id),
+                        buildDeletionRecord(doc.id, actorUid, DELETION_REASON_MOD_DELETE)
+                    )
                 }
                 batch.commit().await()
+                for (id in deletedIds) {
+                    confirmedDeletedIds.record(id)
+                }
             }
             Result.success(deletedIds)
         } catch (e: CancellationException) {
@@ -1406,9 +1701,30 @@ class WallRepository(
     }
 
     companion object {
+        private const val TAG = "WallRepository"
         const val PUBLIC_CONTACT_EMAIL = "projects@steltzdesign.com"
         const val BOOTSTRAP_ADMIN_EMAIL = "davidsteltz@gmail.com"
         const val WALL_GLOBAL_BOOTSTRAP_LIMIT = 1200L
+
+        // Run 2B deletion/tombstone contract (1:1 parity with docs/cloud-sync.js & firestore.rules)
+        const val WALL_DELETIONS_COLLECTION = "wall_stroke_deletions"
+        const val WALL_DELTA_WINDOW_LIMIT = 250L
+        const val DELETION_FEED_PAGE_LIMIT = 250L
+        const val DELETION_FEED_MAX_PAGES = 8
+        const val DELETION_CURSOR_PREFS_NAME = "pubwall_sync_state"
+        const val DELETION_CURSOR_STORAGE_KEY = "pubwall_deletion_cursor_v1"
+        const val OWNER_DELETION_BATCH_SIZE = 6
+        const val MAX_CONFIRMED_DELETED_CACHE = 4000
+        const val DELETION_REASON_UNDO = "undo"
+        const val DELETION_REASON_OWNER_DELETE = "owner_delete"
+        const val DELETION_REASON_MOD_DELETE = "mod_delete"
+        const val DELETION_REASON_ACCOUNT_DELETE = "account_delete"
+        val ALLOWED_DELETION_REASONS: Set<String> = setOf(
+            DELETION_REASON_UNDO,
+            DELETION_REASON_OWNER_DELETE,
+            DELETION_REASON_MOD_DELETE,
+            DELETION_REASON_ACCOUNT_DELETE
+        )
 
         fun formatDefaultGoogleName(raw: String?): String {
             return ArtistNameFormatter.toFirstNameLastInitial(raw, fallback = "Wall Artist")
