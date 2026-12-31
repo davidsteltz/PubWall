@@ -32,7 +32,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import { FIREBASE_WEB_CONFIG } from "../docs/firebase-web-config.js";
-import { drawInfiniteWallSurface, drawStrokeTactile } from "../docs/renderer.js";
+import { WALL_SECTOR_SIZE, drawInfiniteWallSurface, drawStrokeTactile } from "../docs/renderer.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -41,7 +41,11 @@ const SNAPSHOTS_DIR = path.join(ARCHIVE_DIR, "snapshots");
 const THUMBS_DIR = path.join(ARCHIVE_DIR, "thumbs");
 const MANIFEST_PATH = path.join(ARCHIVE_DIR, "index.json");
 const SEED_PATH = path.join(ARCHIVE_DIR, "wall-seed.json");
+const SEED_INDEX_PATH = path.join(ARCHIVE_DIR, "seed-index.json");
+const CHUNKS_DIR_NAME = "chunks";
+const CHUNKS_DIR = path.join(ARCHIVE_DIR, CHUNKS_DIR_NAME);
 const CHECKPOINT_PATH = path.join(ARCHIVE_DIR, "checkpoint.json");
+const MACRO_SECTOR_SIZE = WALL_SECTOR_SIZE * 4;
 
 const FULL_WIDTH = 3840;
 const FULL_HEIGHT = 2160;
@@ -730,6 +734,285 @@ function writeWallSeedJson(strokes, generatedAtIso) {
   return { latestCreatedAtMs, latestStrokeId };
 }
 
+/**
+ * Preserves exact stroke precision for immutable spatial chunks without rounding
+ * coordinates, pressure arrays, strokeWidth, opacity, blendMode, seed, or ordering.
+ */
+export function serializeExactStrokeForChunk(s) {
+  const safeMs = strokeCreatedAtMs(s);
+  const pointsX = Array.isArray(s.pointsX) ? s.pointsX.map(Number) : [];
+  const pointsY = Array.isArray(s.pointsY) ? s.pointsY.map(Number) : [];
+  const minX = Number.isFinite(Number(s.minX)) ? Number(s.minX) : Math.min(...pointsX);
+  const minY = Number.isFinite(Number(s.minY)) ? Number(s.minY) : Math.min(...pointsY);
+  const maxX = Number.isFinite(Number(s.maxX)) ? Number(s.maxX) : Math.max(...pointsX);
+  const maxY = Number.isFinite(Number(s.maxY)) ? Number(s.maxY) : Math.max(...pointsY);
+
+  const item = {
+    id: String(s.id || ""),
+    userId: String(s.userId || ""),
+    authorName: String(s.authorName || "Wall Artist"),
+    visibility: "public",
+    toolId: String(s.toolId || "graphite_2b"),
+    colorArgb: Number(s.colorArgb) || 0xFF231F1C,
+    strokeWidth: Number.isFinite(Number(s.strokeWidth)) ? Number(s.strokeWidth) : 4,
+    opacity: Number.isFinite(Number(s.opacity)) ? Number(s.opacity) : 0.85,
+    blendMode: String(s.blendMode || "normal"),
+    seed: Number.isFinite(Number(s.seed)) ? Number(s.seed) : 7,
+    chunkId: String(s.chunkId || `c_${Math.floor(pointsX[0] / WALL_SECTOR_SIZE)}_${Math.floor(pointsY[0] / WALL_SECTOR_SIZE)}`),
+    pointsX,
+    pointsY,
+    minX,
+    minY,
+    maxX,
+    maxY,
+    createdAtMs: safeMs
+  };
+  if (Array.isArray(s.pointsP) && s.pointsP.length === pointsX.length) {
+    item.pointsP = s.pointsP.map((p) => {
+      const n = Number(p);
+      return Number.isFinite(n) ? Math.max(0.05, Math.min(1, n)) : 0.5;
+    });
+  }
+  if (s.stencil && typeof s.stencil === "object") {
+    item.stencil = s.stencil;
+  }
+  return item;
+}
+
+/**
+ * Deterministically assigns each stroke to EXACTLY ONE spatial chunk (never duplicated):
+ * - Normal / local-neighbor strokes (spanning <= 2 sectors on each axis): sector chunk `c_<sx>_<sy>` (kind "s").
+ * - Oversized multi-sector strokes (spanning 3+ sectors): coarse macro-chunk `m_<mx>_<my>` (kind "m")
+ *   at 4x sector size (4800u), or `m_global` (kind "g") for giant wall-spanning strokes.
+ * Each chunk's index entry stores the exact padded union bounding box of all strokes it owns,
+ * so viewport AABB intersection always fetches every chunk whose strokes touch the viewport.
+ */
+export function classifyStrokeSpatialChunk(s, sectorSize = WALL_SECTOR_SIZE, macroSectorSize = MACRO_SECTOR_SIZE) {
+  const pad = Math.max(8, (Number(s.strokeWidth) || 4) * 1.5);
+  const bMinX = Number(s.minX) - pad;
+  const bMaxX = Number(s.maxX) + pad;
+  const bMinY = Number(s.minY) - pad;
+  const bMaxY = Number(s.maxY) + pad;
+  const midX = (Number(s.minX) + Number(s.maxX)) * 0.5;
+  const midY = (Number(s.minY) + Number(s.maxY)) * 0.5;
+
+  const dx = Math.floor(bMaxX / sectorSize) - Math.floor(bMinX / sectorSize);
+  const dy = Math.floor(bMaxY / sectorSize) - Math.floor(bMinY / sectorSize);
+  if (dx <= 1 && dy <= 1) {
+    const sx = Math.floor(midX / sectorSize);
+    const sy = Math.floor(midY / sectorSize);
+    return { key: `c_${sx}_${sy}`, kind: "s", bMinX, bMinY, bMaxX, bMaxY };
+  }
+
+  const mdx = Math.floor(bMaxX / macroSectorSize) - Math.floor(bMinX / macroSectorSize);
+  const mdy = Math.floor(bMaxY / macroSectorSize) - Math.floor(bMinY / macroSectorSize);
+  if (mdx <= 1 && mdy <= 1) {
+    const mx = Math.floor(midX / macroSectorSize);
+    const my = Math.floor(midY / macroSectorSize);
+    return { key: `m_${mx}_${my}`, kind: "m", bMinX, bMinY, bMaxX, bMaxY };
+  }
+
+  return { key: "m_global", kind: "g", bMinX, bMinY, bMaxX, bMaxY };
+}
+
+export function buildChunkedWallSeed(strokes, generatedAtIso, fingerprint = "") {
+  const sorted = (strokes || []).slice().sort(compareStrokesDeterministic);
+  const groups = new Map();
+  const allArtists = new Set();
+  let latestCreatedAtMs = 0;
+  let latestStrokeId = "";
+  let worldMinX = Infinity;
+  let worldMinY = Infinity;
+  let worldMaxX = -Infinity;
+  let worldMaxY = -Infinity;
+
+  for (const raw of sorted) {
+    const exact = serializeExactStrokeForChunk(raw);
+    if (!exact.id || exact.pointsX.length < 2 || exact.pointsY.length < 2) continue;
+
+    if (exact.userId) allArtists.add(exact.userId);
+    if (
+      exact.createdAtMs > latestCreatedAtMs ||
+      (exact.createdAtMs === latestCreatedAtMs && exact.id >= latestStrokeId)
+    ) {
+      latestCreatedAtMs = exact.createdAtMs;
+      latestStrokeId = exact.id;
+    }
+
+    const loc = classifyStrokeSpatialChunk(exact, WALL_SECTOR_SIZE, MACRO_SECTOR_SIZE);
+    if (loc.bMinX < worldMinX) worldMinX = loc.bMinX;
+    if (loc.bMinY < worldMinY) worldMinY = loc.bMinY;
+    if (loc.bMaxX > worldMaxX) worldMaxX = loc.bMaxX;
+    if (loc.bMaxY > worldMaxY) worldMaxY = loc.bMaxY;
+
+    let bucket = groups.get(loc.key);
+    if (!bucket) {
+      bucket = {
+        id: loc.key,
+        kind: loc.kind,
+        strokes: [],
+        artists: new Set(),
+        minX: Infinity,
+        minY: Infinity,
+        maxX: -Infinity,
+        maxY: -Infinity,
+        latestCreatedAtMs: 0
+      };
+      groups.set(loc.key, bucket);
+    }
+    bucket.strokes.push(exact);
+    if (exact.userId) bucket.artists.add(exact.userId);
+    if (loc.bMinX < bucket.minX) bucket.minX = loc.bMinX;
+    if (loc.bMinY < bucket.minY) bucket.minY = loc.bMinY;
+    if (loc.bMaxX > bucket.maxX) bucket.maxX = loc.bMaxX;
+    if (loc.bMaxY > bucket.maxY) bucket.maxY = loc.bMaxY;
+    if (exact.createdAtMs > bucket.latestCreatedAtMs) bucket.latestCreatedAtMs = exact.createdAtMs;
+  }
+
+  const chunkEntries = [];
+  const chunkPayloads = [];
+  const orderedKeys = Array.from(groups.keys()).sort();
+
+  for (const key of orderedKeys) {
+    const bucket = groups.get(key);
+    const bounds = [
+      Math.floor(bucket.minX),
+      Math.floor(bucket.minY),
+      Math.ceil(bucket.maxX),
+      Math.ceil(bucket.maxY)
+    ];
+    // Omit generatedAtIso from chunk JSON so unchanged chunks keep identical bytes & hash across runs
+    const chunkObj = {
+      version: 1,
+      chunkId: bucket.id,
+      kind: bucket.kind,
+      strokeCount: bucket.strokes.length,
+      bounds,
+      latestCreatedAtMs: bucket.latestCreatedAtMs,
+      strokes: bucket.strokes
+    };
+    const rawJson = JSON.stringify(chunkObj);
+    const hash = crypto.createHash("sha256").update(rawJson).digest("hex").slice(0, 12);
+    const file = `${bucket.id}.${hash}.json`;
+    const byteLength = Buffer.byteLength(rawJson, "utf8");
+
+    chunkEntries.push({
+      id: bucket.id,
+      k: bucket.kind,
+      f: file,
+      h: hash,
+      n: bucket.strokes.length,
+      a: bucket.artists.size,
+      b: bounds,
+      t: bucket.latestCreatedAtMs,
+      sz: byteLength
+    });
+    chunkPayloads.push({ id: bucket.id, file, hash, rawJson, byteLength });
+  }
+
+  const seedIndex = {
+    version: 1,
+    sectorSize: WALL_SECTOR_SIZE,
+    macroSectorSize: MACRO_SECTOR_SIZE,
+    generatedAt: generatedAtIso,
+    fingerprint: fingerprint || computeWallFingerprint(sorted),
+    strokeCount: sorted.length,
+    artistCount: allArtists.size,
+    latestCreatedAtMs,
+    latestStrokeId,
+    worldBounds:
+      Number.isFinite(worldMinX) && Number.isFinite(worldMaxX)
+        ? [Math.floor(worldMinX), Math.floor(worldMinY), Math.ceil(worldMaxX), Math.ceil(worldMaxY)]
+        : [0, 0, 0, 0],
+    chunkDir: CHUNKS_DIR_NAME,
+    chunkCount: chunkEntries.length,
+    chunks: chunkEntries
+  };
+
+  return {
+    seedIndex,
+    seedIndexJson: JSON.stringify(seedIndex),
+    chunkPayloads
+  };
+}
+
+export function writeChunkedWallSeed(strokes, generatedAtIso, fingerprint = "", opts = {}) {
+  const archiveDir = opts.archiveDir || ARCHIVE_DIR;
+  const chunksDir = path.join(archiveDir, CHUNKS_DIR_NAME);
+  const indexPath = path.join(archiveDir, "seed-index.json");
+  const retainPreviousGeneration = opts.retainPreviousGeneration !== false;
+
+  fs.mkdirSync(chunksDir, { recursive: true });
+
+  // Read immediately preceding index so rolling deploys keep 1 prior generation alive without 404s
+  const previousFiles = new Set();
+  if (retainPreviousGeneration && fs.existsSync(indexPath)) {
+    try {
+      const prev = JSON.parse(fs.readFileSync(indexPath, "utf8"));
+      if (Array.isArray(prev?.chunks)) {
+        for (const c of prev.chunks) {
+          if (c && typeof c.f === "string") previousFiles.add(c.f);
+        }
+      }
+    } catch {
+      // Ignore corrupt previous index
+    }
+  }
+
+  const built = buildChunkedWallSeed(strokes, generatedAtIso, fingerprint);
+  const activeFiles = new Set();
+  let writtenChunks = 0;
+  let reusedChunks = 0;
+  let totalChunkBytes = 0;
+
+  for (const chunk of built.chunkPayloads) {
+    activeFiles.add(chunk.file);
+    totalChunkBytes += chunk.byteLength;
+    const absPath = path.join(chunksDir, chunk.file);
+    if (fs.existsSync(absPath)) {
+      reusedChunks += 1;
+      continue;
+    }
+    const tmpPath = `${absPath}.tmp`;
+    fs.writeFileSync(tmpPath, chunk.rawJson, "utf8");
+    fs.renameSync(tmpPath, absPath);
+    writtenChunks += 1;
+  }
+
+  // Write index atomically ONLY after all chunk files are present on disk
+  const tmpIndexPath = `${indexPath}.tmp`;
+  fs.writeFileSync(tmpIndexPath, built.seedIndexJson, "utf8");
+  fs.renameSync(tmpIndexPath, indexPath);
+
+  // Prune stale chunks older than the 1-generation grace set
+  let prunedChunks = 0;
+  for (const name of fs.readdirSync(chunksDir)) {
+    if (!name.endsWith(".json")) continue;
+    if (activeFiles.has(name) || previousFiles.has(name)) continue;
+    try {
+      fs.unlinkSync(path.join(chunksDir, name));
+      prunedChunks += 1;
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+
+  const indexBytes = Buffer.byteLength(built.seedIndexJson, "utf8");
+  console.log(
+    `Published chunked spatial seed: docs/archive/seed-index.json (${(indexBytes / 1024).toFixed(1)} KB, ` +
+    `${built.chunkPayloads.length} chunks, ${(totalChunkBytes / 1024).toFixed(1)} KB total; ` +
+    `written=${writtenChunks}, reused=${reusedChunks}, pruned=${prunedChunks}).`
+  );
+  return {
+    seedIndex: built.seedIndex,
+    indexBytes,
+    totalChunkBytes,
+    writtenChunks,
+    reusedChunks,
+    prunedChunks
+  };
+}
+
 function loadCanonicalCheckpoint() {
   if (!fs.existsSync(CHECKPOINT_PATH) || !fs.existsSync(SEED_PATH)) {
     return { valid: false, reason: "checkpoint_or_seed_missing", checkpoint: null, strokes: null };
@@ -959,6 +1242,13 @@ async function main() {
     summary.latestStrokeId === checkpointState.checkpoint.strokeCursor?.strokeId &&
     latest.fingerprint === checkpointState.fingerprint
   ) {
+    if (!cli.dryRun && !fs.existsSync(SEED_INDEX_PATH)) {
+      writeChunkedWallSeed(
+        checkpointState.strokes,
+        checkpointState.checkpoint.updatedAt || new Date().toISOString(),
+        checkpointState.fingerprint
+      );
+    }
     console.log(
       `Wall unchanged (${summary.strokeCount} strokes, latest=${summary.latestStrokeId}); skipped snapshot & delta sync.`
     );
@@ -1042,15 +1332,18 @@ async function main() {
   console.log(formatReadSavingsSummary(syncMode, reads, strokes.length));
 
   if (cli.dryRun) {
+    const preview = buildChunkedWallSeed(strokes, capturedAt, fingerprint);
     console.log(
-      `[DRY RUN] Would publish wall-seed.json, checkpoint.json (fingerprint=${fingerprint}), and ` +
+      `[DRY RUN] Would publish seed-index.json (${(Buffer.byteLength(preview.seedIndexJson, "utf8") / 1024).toFixed(1)} KB, ` +
+      `${preview.chunkPayloads.length} chunks), wall-seed.json, checkpoint.json (fingerprint=${fingerprint}), and ` +
       `${(!cli.forceSnapshot && latest && latest.fingerprint === fingerprint && strokes.length > 0) ? "skip" : "render"} 4K snapshot.`
     );
     return;
   }
 
-  // Always publish/refresh the zero-read CDN seed & canonical checkpoint whenever sync completes
+  // Always publish/refresh the chunked spatial CDN seed, legacy wall-seed.json, & canonical checkpoint
   const { latestCreatedAtMs, latestStrokeId } = writeWallSeedJson(strokes, capturedAt);
+  writeChunkedWallSeed(strokes, capturedAt, fingerprint);
   writeCanonicalCheckpoint({
     updatedAt: capturedAt,
     lastFullReconcileAt: lastFullReconcileAt || capturedAt,

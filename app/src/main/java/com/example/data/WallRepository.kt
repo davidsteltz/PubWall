@@ -7,6 +7,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
@@ -16,6 +17,8 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -30,6 +33,12 @@ import kotlinx.coroutines.tasks.await
 import java.util.Date
 import kotlin.math.max
 import kotlin.math.min
+
+data class StrokeAdmireSummary(
+    val strokeId: String,
+    val count: Int,
+    val admiredByMe: Boolean
+)
 
 class WallRepository(
     private val db: FirebaseFirestore,
@@ -788,51 +797,60 @@ class WallRepository(
         }
     }
 
-    fun observePublicAdmires(): Flow<List<WallAdmire>> = flow {
-        val uid = requireUserId()
-        val path = "wall_admires"
-        emitAll(
-            db.collection("wall_admires")
-                .whereEqualTo("visibility", "public")
-                .limit(300L)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        WallAdmire::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
-                    emit(emptyList())
-                }
-        )
-    }
-
     /**
-     * One-shot lazy fetch of public admires so startup consumes 0 admire reads;
-     * called only when inspecting a stroke or opening Artist Studio.
+     * Scoped admire lookup for a single inspected public stroke (P2 optimization, mirrors Web).
+     * - Runs a server-side COUNT() aggregation on `visibility == "public" && strokeId == strokeId`
+     *   (1 Firestore read per 1,000 admires).
+     * - When signed in and inspecting another artist's stroke, performs a 1-read point lookup on
+     *   `wall_admires/{strokeId}__{currentUserId}` to determine `admiredByMe`.
+     * Total cost: 1 read (guest or own stroke) or 2 reads (signed-in inspecting another artist's stroke),
+     * replacing the old 250-read global collection fetch and staying accurate beyond 250 total admires.
      */
-    suspend fun fetchPublicAdmiresOnce(limitCount: Long = 250L): Result<List<WallAdmire>> {
+    suspend fun fetchStrokeAdmireSummary(
+        strokeId: String,
+        currentUserId: String? = null,
+        strokeAuthorId: String? = null
+    ): Result<StrokeAdmireSummary> {
+        val cleanStrokeId = strokeId.trim()
+        if (cleanStrokeId.isBlank() || cleanStrokeId.startsWith("loc_")) {
+            return Result.success(StrokeAdmireSummary(cleanStrokeId, count = 0, admiredByMe = false))
+        }
         val path = "wall_admires"
         return try {
-            val snapshot = db.collection("wall_admires")
-                .whereEqualTo("visibility", "public")
-                .limit(limitCount)
-                .get()
-                .await()
-            val list = snapshot.toObjects(
-                WallAdmire::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            )
-            Result.success(list)
+            val shouldCheckMine = !currentUserId.isNullOrBlank() && strokeAuthorId != currentUserId
+            val summary = coroutineScope {
+                val countDeferred = async {
+                    db.collection("wall_admires")
+                        .whereEqualTo("visibility", "public")
+                        .whereEqualTo("strokeId", cleanStrokeId)
+                        .count()
+                        .get(AggregateSource.SERVER)
+                        .await()
+                        .count
+                        .coerceAtLeast(0L)
+                        .toInt()
+                }
+                val mineDeferred = if (shouldCheckMine) {
+                    async {
+                        val admireId = "${cleanStrokeId}__$currentUserId"
+                        db.collection("wall_admires")
+                            .document(admireId)
+                            .get()
+                            .await()
+                            .exists()
+                    }
+                } else {
+                    null
+                }
+                val rawCount = countDeferred.await()
+                val admiredByMe = mineDeferred?.await() ?: false
+                StrokeAdmireSummary(
+                    strokeId = cleanStrokeId,
+                    count = if (admiredByMe) max(1, rawCount) else rawCount,
+                    admiredByMe = admiredByMe
+                )
+            }
+            Result.success(summary)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -841,24 +859,33 @@ class WallRepository(
         }
     }
 
-    fun observePublicAdmiresReadOnly(): Flow<List<WallAdmire>> =
-        db.collection("wall_admires")
-            .whereEqualTo("visibility", "public")
-            .limit(300L)
-            .snapshots()
-            .map { snapshot ->
-                snapshot.toObjects(
-                    WallAdmire::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                )
-            }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                emit(emptyList())
-            }
+    /**
+     * Scoped received-admire count for a single artist's Studio badge (P2 optimization, mirrors Web).
+     * Runs a server-side COUNT() aggregation on `visibility == "public" && strokeAuthorId == artistUserId`
+     * (1 Firestore read per 1,000 received admires), replacing the old 250-read global collection fetch.
+     */
+    suspend fun fetchArtistReceivedAdmireCount(artistUserId: String): Result<Int> {
+        val cleanUid = artistUserId.trim()
+        if (cleanUid.isBlank()) return Result.success(0)
+        val path = "wall_admires"
+        return try {
+            val count = db.collection("wall_admires")
+                .whereEqualTo("visibility", "public")
+                .whereEqualTo("strokeAuthorId", cleanUid)
+                .count()
+                .get(AggregateSource.SERVER)
+                .await()
+                .count
+                .coerceAtLeast(0L)
+                .toInt()
+            Result.success(count)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
 
     suspend fun toggleAdmireStroke(
         userId: String,

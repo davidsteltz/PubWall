@@ -1,4 +1,4 @@
-import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=54";
+import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUDIO_LEASE_SLOTS, WALL_GLOBAL_LIMIT, detectInAppBrowser, formatFriendlyAuthError } from "./cloud-sync.js?v=55";
 import { AdaptiveFidelityController, PerfDiagnostics } from "./perf-engine.js?v=1";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=27";
 import { PresenceNibOverlay } from "./presence.js?v=2";
@@ -76,7 +76,12 @@ const STROKE_CACHE_KEY = "pubwall_stroke_cache_v1";
 const STUDIO_CACHE_PREFIX = "pubwall_studio_cache_v1_";
 const RECENT_MARKS_KEY = "pubwall_recent_marks_v1";
 const WALL_SEED_URL = "./archive/wall-seed.json";
+const WALL_SEED_INDEX_URL = "./archive/seed-index.json";
+const WALL_SEED_ARCHIVE_BASE_URL = "./archive";
 const WALL_ARCHIVE_INDEX_URL = "./archive/index.json";
+const SEED_CHUNK_FETCH_CONCURRENCY = 6;
+const SEED_CHUNK_MAX_BATCH = 24;
+const SEED_CHUNK_DEBOUNCE_MS = 120;
 const WALL_CACHE_IDB_NAME = "pubwall_wall_cache_v1";
 const WALL_CACHE_IDB_VERSION = 2;
 const WALL_CACHE_IDB_LEGACY_STORE = "snapshots";
@@ -516,10 +521,13 @@ const state = {
   studioBusy: false,
   pendingStudioInviteCode: urlStudioInvite,
   pendingStudioInvitePrompted: false,
-  admires: [],
   admireCountByStroke: new Map(),
   admiredStrokeIds: new Set(),
   totalAdmiresReceived: 0,
+  strokeAdmireCache: new Map(), // strokeId -> { count, admiredByMe, uid, fetchedAtMs }
+  strokeAdmireInFlight: new Set(), // strokeIds currently loading
+  artistAdmireCache: new Map(), // artistUid -> { count, fetchedAtMs }
+  artistAdmireInFlight: new Set(), // artistUids currently loading
   isRefreshingWall: false,
   showPinComposer: false,
   showAtlasWarp: false,
@@ -593,13 +601,17 @@ const state = {
   staffRole: "none", // "none" | "moderator" | "admin"
   wallIsCapped: false,
   wallWatermarkMs: 0,
+  wallSeedMode: "monolithic", // "chunked" | "monolithic"
+  wallSeedIndex: null,
+  wallSeedChunksById: new Map(), // chunkId -> seed-index chunk entry
+  loadedSeedChunkHashes: new Map(), // chunkId -> immutable content hash persisted & hydrated
+  pendingSeedChunkFetches: new Set(),
+  seedChunkLoadTimer: null,
   wallSeedGeneratedAt: "",
   wallSeedStrokeCount: 0,
   wallSeedCheckedAtMs: 0,
   needsSeedReconcile: false,
   wallCacheSaveTimer: null,
-  admiresLoadedAtMs: 0,
-  admiresLoading: false,
   serverQuotaExceeded: false,
   serverQuotaDismissed: false,
   sessionLocalStrokes: 0,
@@ -1012,26 +1024,32 @@ function activeBookmarks() {
   return state.user ? state.cloudBookmarks : localStore.bookmarks;
 }
 
-function rebuildAdmireIndices(admiresList) {
-  state.admires = admiresList;
-  const counts = new Map();
-  const mine = new Set();
-  let received = 0;
-  const uid = state.user ? state.user.uid : null;
-  for (const a of admiresList) {
-    if (a.strokeId) {
-      counts.set(a.strokeId, (counts.get(a.strokeId) || 0) + 1);
-    }
-    if (uid && a.userId === uid && a.strokeId) {
-      mine.add(a.strokeId);
-    }
-    if (uid && a.strokeAuthorId === uid) {
-      received += 1;
-    }
+function clearAdmireCachesAndState() {
+  state.admireCountByStroke = new Map();
+  state.admiredStrokeIds = new Set();
+  state.totalAdmiresReceived = 0;
+  state.strokeAdmireCache = new Map();
+  state.strokeAdmireInFlight = new Set();
+  state.artistAdmireCache = new Map();
+  state.artistAdmireInFlight = new Set();
+}
+
+function resetUserAdmireStateOnSignOut() {
+  state.admiredStrokeIds = new Set();
+  state.totalAdmiresReceived = 0;
+  state.artistAdmireCache = new Map();
+  state.artistAdmireInFlight = new Set();
+  // Preserve public per-stroke counts while clearing user-specific admiredByMe flags
+  const nextCache = new Map();
+  for (const [strokeId, entry] of state.strokeAdmireCache.entries()) {
+    nextCache.set(strokeId, {
+      count: entry.count,
+      admiredByMe: false,
+      uid: null,
+      fetchedAtMs: entry.fetchedAtMs
+    });
   }
-  state.admireCountByStroke = counts;
-  state.admiredStrokeIds = mine;
-  state.totalAdmiresReceived = received;
+  state.strokeAdmireCache = nextCache;
 }
 
 // Lazy-loaded Studio Audio facade (avoids parsing studio-audio.js on startup; loads on first enabled sound interaction)
@@ -1248,9 +1266,20 @@ function isFreshLiveStroke(stroke, nowMs = Date.now(), maxAgeMs = 90000) {
   return ms === Number.MAX_SAFE_INTEGER || (nowMs - ms) <= maxAgeMs;
 }
 
-function roundCacheNum(n) {
+function exactCacheNum(n, fallback = 0) {
   const v = Number(n);
-  return Number.isFinite(v) ? Math.round(v * 10) / 10 : 0;
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function compareCloudStrokes(a, b) {
+  const ta = strokeTimestampMs(a);
+  const tb = strokeTimestampMs(b);
+  if (ta !== tb) return ta - tb;
+  const idA = String(a && a.id ? a.id : "");
+  const idB = String(b && b.id ? b.id : "");
+  if (idA < idB) return -1;
+  if (idA > idB) return 1;
+  return 0;
 }
 
 function normalizeStrokeRecord(raw) {
@@ -1291,6 +1320,9 @@ function normalizeStrokeRecord(raw) {
   if (raw.stencil && typeof raw.stencil === "object") {
     normalized.stencil = sanitizeStencil(raw.stencil);
   }
+  if (typeof raw._seedChunkKey === "string" && raw._seedChunkKey) {
+    normalized._seedChunkKey = raw._seedChunkKey;
+  }
   return normalized;
 }
 
@@ -1303,24 +1335,27 @@ function serializeStrokeForCache(s) {
     visibility: "public",
     toolId: String(s.toolId || "graphite_pencil"),
     colorArgb: Number(s.colorArgb) || 0xFF231F1C,
-    strokeWidth: roundCacheNum(s.strokeWidth || 4),
-    opacity: Math.round((Number(s.opacity) || 0.85) * 1000) / 1000,
+    strokeWidth: exactCacheNum(s.strokeWidth, 4),
+    opacity: exactCacheNum(s.opacity, 0.85),
     blendMode: String(s.blendMode || "normal"),
-    seed: Number(s.seed) || 7,
+    seed: exactCacheNum(s.seed, 7),
     chunkId: String(s.chunkId || "c_0_0"),
-    pointsX: (s.pointsX || []).map(roundCacheNum),
-    pointsY: (s.pointsY || []).map(roundCacheNum),
-    minX: roundCacheNum(s.minX),
-    minY: roundCacheNum(s.minY),
-    maxX: roundCacheNum(s.maxX),
-    maxY: roundCacheNum(s.maxY),
+    pointsX: (s.pointsX || []).map((v) => exactCacheNum(v, 0)),
+    pointsY: (s.pointsY || []).map((v) => exactCacheNum(v, 0)),
+    minX: exactCacheNum(s.minX, 0),
+    minY: exactCacheNum(s.minY, 0),
+    maxX: exactCacheNum(s.maxX, 0),
+    maxY: exactCacheNum(s.maxY, 0),
     createdAtMs: ms < Number.MAX_SAFE_INTEGER && ms > 0 ? ms : Date.now()
   };
   if (Array.isArray(s.pointsP) && s.pointsP.length === out.pointsX.length) {
-    out.pointsP = s.pointsP.map((p) => Math.round(Math.max(0.05, Math.min(1, Number(p) || 0.5)) * 1000) / 1000);
+    out.pointsP = s.pointsP.map((p) => Math.max(0.05, Math.min(1, exactCacheNum(p, 0.5))));
   }
   if (s.stencil && typeof s.stencil === "object") {
     out.stencil = s.stencil;
+  }
+  if (typeof s._seedChunkKey === "string" && s._seedChunkKey) {
+    out._seedChunkKey = s._seedChunkKey;
   }
   return out;
 }
@@ -1498,6 +1533,10 @@ async function readWallCacheFromIdb() {
               seedStrokeCount: Number(meta.seedStrokeCount || 0),
               seedCheckedAtMs: Number(meta.seedCheckedAtMs || 0),
               watermarkMs: Number(meta.watermarkMs || 0),
+              seedMode: meta.seedMode === "chunked" ? "chunked" : "monolithic",
+              loadedChunkHashes: meta.loadedChunkHashes && typeof meta.loadedChunkHashes === "object"
+                ? meta.loadedChunkHashes
+                : null,
               strokes,
               source: "idb_v2"
             });
@@ -1613,17 +1652,31 @@ async function loadStrokeCacheFromStorage() {
     if (!parsed || !Array.isArray(parsed.strokes) || parsed.strokes.length === 0) return false;
     const strokes = parsed.strokes.map(normalizeStrokeRecord).filter(Boolean);
     if (strokes.length === 0) return false;
-    strokes.sort((a, b) => strokeTimestampMs(a) - strokeTimestampMs(b));
+    strokes.sort(compareCloudStrokes);
     const savedSeedCount = Number(parsed.seedStrokeCount || 0);
+    const isChunkedCache = parsed.seedMode === "chunked";
     state.cloudStrokes = strokes;
+    state.wallSeedMode = isChunkedCache ? "chunked" : "monolithic";
+    state.loadedSeedChunkHashes = new Map();
+    if (parsed.loadedChunkHashes && typeof parsed.loadedChunkHashes === "object") {
+      for (const [cid, h] of Object.entries(parsed.loadedChunkHashes)) {
+        if (cid && typeof h === "string" && h) {
+          state.loadedSeedChunkHashes.set(cid, h);
+        }
+      }
+    }
     state.wallSeedGeneratedAt = String(parsed.seedGeneratedAt || "");
     state.wallSeedStrokeCount = savedSeedCount;
     state.wallSeedCheckedAtMs = Number(parsed.seedCheckedAtMs || 0);
-    // Heal any older localStorage cache that may have been silently truncated at 1,200 strokes
-    state.needsSeedReconcile =
-      loadedFromLegacyLocalStorage ||
-      !savedSeedCount ||
-      strokes.length < savedSeedCount;
+    // Heal any older localStorage/monolithic cache that may have been silently truncated;
+    // in chunked mode, holding only visited chunks is expected and reconciled per chunk hash.
+    state.needsSeedReconcile = isChunkedCache
+      ? false
+      : (
+          loadedFromLegacyLocalStorage ||
+          !savedSeedCount ||
+          strokes.length < savedSeedCount
+        );
     state.wallWatermarkMs = computeWatermarkMs(strokes, Number(parsed.watermarkMs || 0));
     state.knownCloudIds = new Set(strokes.map((s) => s.id));
     state.wallIsCapped = false;
@@ -1667,9 +1720,15 @@ function saveStrokeCacheNow() {
   wallCacheDirty.metaDirty = false;
   wallCacheDirty.legacyCleanupNeeded = false;
 
+  const loadedChunkHashesObj = {};
+  for (const [cid, h] of state.loadedSeedChunkHashes.entries()) {
+    loadedChunkHashesObj[cid] = h;
+  }
   const metaRecord = {
     version: WALL_CACHE_META_VERSION,
     savedAtMs: Date.now(),
+    seedMode: state.wallSeedMode || "monolithic",
+    loadedChunkHashes: loadedChunkHashesObj,
     seedGeneratedAt: state.wallSeedGeneratedAt || "",
     seedStrokeCount: state.wallSeedStrokeCount || 0,
     seedCheckedAtMs: state.wallSeedCheckedAtMs || 0,
@@ -1752,10 +1811,350 @@ async function fetchArchiveIndexMeta(cacheBucket) {
   }
 }
 
+async function fetchWallSeedIndex(cacheBucket) {
+  try {
+    const res = await fetch(`${WALL_SEED_INDEX_URL}?b=${cacheBucket}`, { cache: "no-cache" });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || Number(data.version) !== 1 || !Array.isArray(data.chunks)) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+let seedChunkFetchGeneration = 0;
+
+function pickFrontierSpotFromSeedIndex(index) {
+  const chunks = Array.isArray(index?.chunks) ? index.chunks : [];
+  if (!chunks.length) return null;
+  const sectorChunks = chunks.filter((c) => c && c.k === "s" && Array.isArray(c.b) && c.b.length === 4);
+  const pool = sectorChunks.length > 0 ? sectorChunks : chunks.filter((c) => c && Array.isArray(c.b) && c.b.length === 4);
+  if (!pool.length) return null;
+  const chosen = pool[Math.floor(Math.random() * pool.length)];
+  const [minX, minY, maxX, maxY] = chosen.b;
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const angle = Math.random() * Math.PI * 2;
+  const nudge = 160 + Math.random() * 160;
+  return {
+    x: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, cx + Math.cos(angle) * nudge)),
+    y: Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, cy + Math.sin(angle) * nudge))
+  };
+}
+
+function findSeedChunksForCamera(cam, opts) {
+  const index = state.wallSeedIndex;
+  if (!index || !Array.isArray(index.chunks) || index.chunks.length === 0) {
+    return { batch: [], hasMore: false };
+  }
+  const o = opts || {};
+  const includeNeighbors = o.includeNeighbors !== false;
+  const safeZoom = Math.max(MIN_ZOOM, Number(cam?.zoom) || 1);
+  const safeW = Math.max(360, viewW || 1280);
+  const safeH = Math.max(640, viewH || 800);
+  const cx = Number(cam?.centerX) || 0;
+  const cy = Number(cam?.centerY) || 0;
+
+  const coreHalfW = (safeW * 0.5) / safeZoom;
+  const coreHalfH = (safeH * 0.5) / safeZoom;
+  const coreMinX = cx - coreHalfW;
+  const coreMaxX = cx + coreHalfW;
+  const coreMinY = cy - coreHalfH;
+  const coreMaxY = cy + coreHalfH;
+
+  const margin = includeNeighbors ? WALL_SECTOR_SIZE : WALL_SECTOR_SIZE * 0.35;
+  const expMinX = coreMinX - margin;
+  const expMaxX = coreMaxX + margin;
+  const expMinY = coreMinY - margin;
+  const expMaxY = coreMaxY + margin;
+
+  const candidates = [];
+  for (let i = 0; i < index.chunks.length; i++) {
+    const entry = index.chunks[i];
+    if (!entry || !entry.id || !entry.f || !entry.h || !Array.isArray(entry.b) || entry.b.length < 4) continue;
+    if (state.loadedSeedChunkHashes.get(entry.id) === entry.h) continue;
+    if (state.pendingSeedChunkFetches.has(entry.id)) continue;
+
+    const [bMinX, bMinY, bMaxX, bMaxY] = entry.b;
+    if (bMaxX < expMinX || bMinX > expMaxX || bMaxY < expMinY || bMinY > expMaxY) continue;
+
+    const inCore = !(bMaxX < coreMinX || bMinX > coreMaxX || bMaxY < coreMinY || bMinY > coreMaxY);
+    const midX = (bMinX + bMaxX) * 0.5;
+    const midY = (bMinY + bMaxY) * 0.5;
+    const dx = midX - cx;
+    const dy = midY - cy;
+    candidates.push({
+      entry,
+      inCore,
+      distSq: dx * dx + dy * dy
+    });
+  }
+
+  if (candidates.length === 0) return { batch: [], hasMore: false };
+  candidates.sort((a, b) => {
+    if (a.inCore !== b.inCore) return a.inCore ? -1 : 1;
+    return a.distSq - b.distSq;
+  });
+
+  const maxBatch = Math.max(1, Number(o.maxBatch) || SEED_CHUNK_MAX_BATCH);
+  return {
+    batch: candidates.slice(0, maxBatch).map((c) => c.entry),
+    hasMore: candidates.length > maxBatch
+  };
+}
+
+function applyFetchedSeedChunks(fetchedItems) {
+  if (!Array.isArray(fetchedItems) || fetchedItems.length === 0) return false;
+  const indexLatestMs = Number(state.wallSeedIndex?.latestCreatedAtMs || 0);
+  const fetchedByChunkId = new Map();
+  const upserts = [];
+
+  for (const item of fetchedItems) {
+    if (!item || !item.entry || !Array.isArray(item.strokes)) continue;
+    const chunkKey = item.entry.id;
+    const incomingIds = new Set();
+    const normalizedList = [];
+    for (const raw of item.strokes) {
+      const s = normalizeStrokeRecord(raw);
+      if (!s || !s.id || state.deletedCloudStrokeIds.has(s.id)) continue;
+      s._seedChunkKey = chunkKey;
+      incomingIds.add(s.id);
+      normalizedList.push(s);
+    }
+    fetchedByChunkId.set(chunkKey, { entry: item.entry, incomingIds, strokes: normalizedList });
+  }
+  if (fetchedByChunkId.size === 0) return false;
+
+  const byId = new Map();
+  const removedIds = [];
+
+  for (const existing of state.cloudStrokes) {
+    if (!existing || !existing.id || state.deletedCloudStrokeIds.has(existing.id)) continue;
+    const prevChunkKey = existing._seedChunkKey || "";
+    if (prevChunkKey && fetchedByChunkId.has(prevChunkKey)) {
+      const rec = fetchedByChunkId.get(prevChunkKey);
+      const ms = strokeTimestampMs(existing);
+      // Reconcile offline deletions within this chunk while preserving newer live strokes
+      if (!rec.incomingIds.has(existing.id) && indexLatestMs > 0 && ms <= indexLatestMs) {
+        removedIds.push(existing.id);
+        continue;
+      }
+    }
+    byId.set(existing.id, existing);
+  }
+
+  for (const rec of fetchedByChunkId.values()) {
+    for (const s of rec.strokes) {
+      byId.set(s.id, s);
+      upserts.push(s);
+    }
+    state.loadedSeedChunkHashes.set(rec.entry.id, rec.entry.h);
+  }
+
+  const nextList = Array.from(byId.values());
+  nextList.sort(compareCloudStrokes);
+  state.cloudStrokes = nextList;
+  state.wallWatermarkMs = computeWatermarkMs(nextList, Math.max(state.wallWatermarkMs, indexLatestMs));
+  state.knownCloudIds = new Set(nextList.map((s) => s.id));
+  state.wallIsCapped = false;
+  rebuildMergedCloudStrokes();
+  invalidateAtlasSectorCache();
+  markWallCacheDirty({ upserts, deletes: removedIds, metaOnly: true });
+  scheduleSaveStrokeCache();
+  return true;
+}
+
+function pruneRemovedSeedChunks(index) {
+  if (!index || !Array.isArray(index.chunks) || state.loadedSeedChunkHashes.size === 0) return;
+  const activeChunkIds = new Set(index.chunks.map((c) => c && c.id).filter(Boolean));
+  const removedChunkIds = new Set();
+  for (const cid of state.loadedSeedChunkHashes.keys()) {
+    if (!activeChunkIds.has(cid)) removedChunkIds.add(cid);
+  }
+  if (removedChunkIds.size === 0) return;
+
+  const indexLatestMs = Number(index.latestCreatedAtMs || 0);
+  const removedStrokeIds = [];
+  const kept = [];
+  for (const s of state.cloudStrokes) {
+    if (!s || !s.id) continue;
+    const ms = strokeTimestampMs(s);
+    if (s._seedChunkKey && removedChunkIds.has(s._seedChunkKey) && indexLatestMs > 0 && ms <= indexLatestMs) {
+      removedStrokeIds.push(s.id);
+    } else {
+      kept.push(s);
+    }
+  }
+  for (const cid of removedChunkIds) {
+    state.loadedSeedChunkHashes.delete(cid);
+  }
+  if (removedStrokeIds.length > 0) {
+    state.cloudStrokes = kept;
+    state.knownCloudIds = new Set(kept.map((s) => s.id));
+    rebuildMergedCloudStrokes();
+    invalidateAtlasSectorCache();
+    markWallCacheDirty({ deletes: removedStrokeIds, metaOnly: true });
+    scheduleSaveStrokeCache();
+  } else {
+    markWallCacheDirty({ metaOnly: true });
+    scheduleSaveStrokeCache();
+  }
+}
+
+async function loadSeedChunksForCameraNow(cam, opts) {
+  const index = state.wallSeedIndex;
+  if (!index || isInPrivateStudio()) return false;
+  const o = opts || {};
+  const { batch, hasMore } = findSeedChunksForCamera(cam || state.camera, o);
+  if (batch.length === 0) return false;
+
+  const myGen = o.generation != null ? o.generation : ++seedChunkFetchGeneration;
+  const chunkDir = String(index.chunkDir || "chunks").replace(/^\/+|\/+$/g, "");
+  for (const entry of batch) {
+    state.pendingSeedChunkFetches.add(entry.id);
+  }
+
+  const fetched = [];
+  let cursor = 0;
+  try {
+    const workerCount = Math.min(SEED_CHUNK_FETCH_CONCURRENCY, batch.length);
+    const workers = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers.push(
+        (async () => {
+          while (cursor < batch.length) {
+            const idx = cursor++;
+            const entry = batch[idx];
+            if (!entry) continue;
+            try {
+              // Content-hashed immutable chunk files can be served straight from HTTP/CDN cache
+              const url = `${WALL_SEED_ARCHIVE_BASE_URL}/${chunkDir}/${encodeURIComponent(entry.f)}`;
+              const res = await fetch(url, { cache: "force-cache" });
+              if (!res.ok) continue;
+              const payload = await res.json();
+              if (payload && Array.isArray(payload.strokes)) {
+                fetched.push({ entry, strokes: payload.strokes });
+              }
+            } catch {
+              // Ignore transient chunk fetch failure; next viewport tick retries cleanly
+            }
+          }
+        })()
+      );
+    }
+    await Promise.all(workers);
+  } finally {
+    for (const entry of batch) {
+      state.pendingSeedChunkFetches.delete(entry.id);
+    }
+  }
+
+  const updated = applyFetchedSeedChunks(fetched);
+  if (updated) {
+    renderCanvas();
+    renderHUD();
+    if (state.activeModal === "atlas") renderModal({ liveUpdate: true });
+  }
+
+  if (hasMore && myGen === seedChunkFetchGeneration && !document.hidden) {
+    setTimeout(() => {
+      if (myGen === seedChunkFetchGeneration && !document.hidden) {
+        loadSeedChunksForCameraNow(state.camera, { includeNeighbors: true, generation: myGen });
+      }
+    }, 80);
+  }
+  return updated;
+}
+
+function scheduleSeedChunkLoad(camOverride) {
+  if (!state.wallSeedIndex || isInPrivateStudio()) return;
+  if (state.seedChunkLoadTimer) clearTimeout(state.seedChunkLoadTimer);
+  const myGen = ++seedChunkFetchGeneration;
+  const targetCam = camOverride || null;
+  state.seedChunkLoadTimer = setTimeout(() => {
+    state.seedChunkLoadTimer = null;
+    if (myGen !== seedChunkFetchGeneration) return;
+    loadSeedChunksForCameraNow(targetCam || state.camera, { includeNeighbors: true, generation: myGen });
+  }, SEED_CHUNK_DEBOUNCE_MS);
+}
+
+function prefetchSeedChunksForCamera(cam) {
+  if (!state.wallSeedIndex || !cam || isInPrivateStudio()) return;
+  loadSeedChunksForCameraNow(cam, { includeNeighbors: true, maxBatch: 16 });
+}
+
 async function fetchCdnWallSeedIfNeeded(force = false) {
   const now = Date.now();
   const hasStrokes = state.cloudStrokes.length > 0;
   const needsReconcile = Boolean(state.needsSeedReconcile);
+  const cacheBucket = Math.floor(now / 300000); // 5-minute CDN bucket
+
+  // 1. Preferred path: versioned spatial world index + immutable content-hashed chunks
+  const shouldFetchIndex =
+    force ||
+    !state.wallSeedIndex ||
+    needsReconcile ||
+    !hasStrokes ||
+    state.wallSeedCheckedAtMs === 0 ||
+    (now - state.wallSeedCheckedAtMs) >= WALL_SEED_CHECK_COOLDOWN_MS;
+
+  if (shouldFetchIndex) {
+    const seedIndex = await fetchWallSeedIndex(cacheBucket);
+    if (seedIndex) {
+      state.wallSeedMode = "chunked";
+      state.wallSeedIndex = seedIndex;
+      state.wallSeedChunksById = new Map();
+      for (const c of seedIndex.chunks) {
+        if (c && c.id) state.wallSeedChunksById.set(c.id, c);
+      }
+      state.wallSeedGeneratedAt = String(seedIndex.generatedAt || "");
+      state.wallSeedStrokeCount = Number(seedIndex.strokeCount || 0);
+      state.wallSeedCheckedAtMs = now;
+      state.needsSeedReconcile = false;
+      state.wallIsCapped = false;
+      const indexLatestMs = Number(seedIndex.latestCreatedAtMs || 0);
+      if (indexLatestMs > state.wallWatermarkMs) {
+        state.wallWatermarkMs = indexLatestMs;
+      }
+
+      pruneRemovedSeedChunks(seedIndex);
+      invalidateAtlasSectorCache();
+
+      // Apply frontier spawn directly from the world index before fetching chunks so we load the destination immediately
+      if (
+        state.pendingFrontierSpawn &&
+        !state.hasAppliedFrontierSpawn &&
+        !state.hasUrlSpot &&
+        !state.hasUserMovedCamera &&
+        state.cloudStrokes.length === 0
+      ) {
+        const spot = pickFrontierSpotFromSeedIndex(seedIndex);
+        if (spot) {
+          state.hasAppliedFrontierSpawn = true;
+          state.pendingFrontierSpawn = false;
+          state.camera = { centerX: spot.x, centerY: spot.y, zoom: 1 };
+          localStore.hasSavedViewport = true;
+          scheduleViewportSave();
+          const sx = sectorCoord(spot.x);
+          const sy = sectorCoord(spot.y);
+          showNotice(`Landed on the frontier · Sector (${sx}, ${sy})`);
+        }
+      }
+
+      markWallCacheDirty({ metaOnly: true });
+      scheduleSaveStrokeCache();
+      await loadSeedChunksForCameraNow(state.camera, { includeNeighbors: true });
+      renderCanvas();
+      renderHUD();
+      return true;
+    }
+  } else if (state.wallSeedIndex) {
+    await loadSeedChunksForCameraNow(state.camera, { includeNeighbors: true });
+    return false;
+  }
+
+  // 2. Temporary safe fallback to legacy monolithic wall-seed.json if seed-index.json is missing
   if (
     !force &&
     !needsReconcile &&
@@ -1766,7 +2165,6 @@ async function fetchCdnWallSeedIfNeeded(force = false) {
     return false;
   }
   try {
-    const cacheBucket = Math.floor(now / 300000); // 5-minute CDN bucket
     // Check tiny ~5 KB archive index first so we skip downloading the multi-MB wall-seed.json
     // whenever our IndexedDB cache already holds 100% of the latest baseline.
     if (!force && hasStrokes) {
@@ -1827,7 +2225,8 @@ async function fetchCdnWallSeedIfNeeded(force = false) {
     }
 
     const merged = Array.from(mergedById.values());
-    merged.sort((a, b) => strokeTimestampMs(a) - strokeTimestampMs(b));
+    merged.sort(compareCloudStrokes);
+    state.wallSeedMode = "monolithic";
     state.cloudStrokes = merged;
     state.wallSeedGeneratedAt = seedGenAt;
     state.wallSeedStrokeCount = seedStrokeCount;
@@ -1881,7 +2280,7 @@ function rebuildMergedCloudStrokes() {
     if (s && s.id && !deleted.has(s.id)) byId.set(s.id, s);
   }
   const merged = Array.from(byId.values());
-  merged.sort((a, b) => strokeTimestampMs(a) - strokeTimestampMs(b));
+  merged.sort(compareCloudStrokes);
   state.mergedCloudStrokes = merged;
 }
 
@@ -2325,24 +2724,30 @@ function getAtlasSectorAggregates(strokes = activeStrokes()) {
   const firstId = len > 0 ? String(strokes[0]?.id || "") : "";
   const lastId = len > 0 ? String(strokes[len - 1]?.id || "") : "";
   const midId = len > 2 ? String(strokes[len >> 1]?.id || "") : "";
+  const useSeedIndex = !isInPrivateStudio() && Boolean(state.wallSeedIndex && Array.isArray(state.wallSeedIndex.chunks));
+  const seedSig = useSeedIndex
+    ? `${state.wallSeedIndex.generatedAt || ""}|${state.loadedSeedChunkHashes.size}`
+    : "";
 
   if (
     atlasSectorCache.strokesRef === strokes &&
     atlasSectorCache.len === len &&
     atlasSectorCache.firstId === firstId &&
     atlasSectorCache.lastId === lastId &&
-    atlasSectorCache.midId === midId
+    atlasSectorCache.midId === midId &&
+    atlasSectorCache.seedSig === seedSig
   ) {
     return atlasSectorCache;
   }
 
-  // O(k) incremental tail update when new strokes arrive at the end
+  // O(k) incremental tail update when new strokes arrive at the end (no seed index change)
   const prevLen = atlasSectorCache.len;
   if (
     prevLen > 0 &&
     len > prevLen &&
     firstId === atlasSectorCache.firstId &&
-    String(strokes[prevLen - 1]?.id || "") === atlasSectorCache.lastId
+    String(strokes[prevLen - 1]?.id || "") === atlasSectorCache.lastId &&
+    atlasSectorCache.seedSig === seedSig
   ) {
     const byChunkId = atlasSectorCache.byChunkId;
     const prevSectorCount = byChunkId.size;
@@ -2359,6 +2764,7 @@ function getAtlasSectorAggregates(strokes = activeStrokes()) {
       firstId,
       lastId,
       midId,
+      seedSig,
       byChunkId,
       sectors,
       version: ++atlasSectorAggregateVersion
@@ -2367,8 +2773,46 @@ function getAtlasSectorAggregates(strokes = activeStrokes()) {
   }
 
   const byChunkId = new Map();
+  // Seed unloaded sectors from compact world index so Wall Atlas displays the entire world immediately
+  if (useSeedIndex) {
+    for (const c of state.wallSeedIndex.chunks) {
+      if (!c || c.k !== "s" || !c.id) continue;
+      if (state.loadedSeedChunkHashes.get(c.id) === c.h) continue;
+      const parsed = parseSector(c.id) || [0, 0];
+      const b = Array.isArray(c.b) && c.b.length === 4 ? c.b : [0, 0, 0, 0];
+      byChunkId.set(c.id, {
+        chunkId: c.id,
+        ax: parsed[0],
+        ay: parsed[1],
+        count: Number(c.n || 0),
+        artists: new Set(),
+        artistCount: Number(c.a || 0),
+        bounds: { minX: b[0], minY: b[1], maxX: b[2], maxY: b[3] },
+        lastCreatedAtMs: Number(c.t || 0),
+        _fromSeedIndex: true
+      });
+    }
+  }
   for (let i = 0; i < len; i++) {
-    accumulateAtlasSectorStroke(byChunkId, strokes[i]);
+    const s = strokes[i];
+    if (!s) continue;
+    const key = s.chunkId || "c_0_0";
+    const existing = byChunkId.get(key);
+    if (existing && existing._fromSeedIndex) {
+      // Unloaded sector received a live delta stroke after the snapshot: layer on top without double counting
+      const idxLatest = Number(state.wallSeedIndex?.latestCreatedAtMs || 0);
+      if (idxLatest <= 0 || strokeTimestampMs(s) > idxLatest) {
+        existing.count += 1;
+        if (s.userId && !existing.artists.has(s.userId)) {
+          existing.artists.add(s.userId);
+          existing.artistCount = Math.max(existing.artistCount, existing.artists.size);
+        }
+        const ts = Number(s.createdAtMs || 0);
+        if (ts > existing.lastCreatedAtMs) existing.lastCreatedAtMs = ts;
+      }
+      continue;
+    }
+    accumulateAtlasSectorStroke(byChunkId, s);
   }
   const sectors = Array.from(byChunkId.values());
   sectors.sort((a, b) => b.count - a.count || a.ax - b.ax || a.ay - b.ay);
@@ -2378,6 +2822,7 @@ function getAtlasSectorAggregates(strokes = activeStrokes()) {
     firstId,
     lastId,
     midId,
+    seedSig,
     byChunkId,
     sectors,
     version: ++atlasSectorAggregateVersion
@@ -4354,6 +4799,7 @@ function scheduleViewportSave() {
     return;
   }
   scheduleViewportSectorLoad();
+  scheduleSeedChunkLoad();
   if (state.user && state.cloudProfile) {
     scheduleCloudPreferencePatch({
       lastViewportX: state.camera.centerX,
@@ -4624,6 +5070,7 @@ function glideCameraTo(targetX, targetY, targetZoom = 1, durationMs = 360, onDon
   const startX = state.camera.centerX;
   const startY = state.camera.centerY;
   const startZ = state.camera.zoom;
+  prefetchSeedChunksForCamera({ centerX: tx, centerY: ty, zoom: tz });
   if (!perfSettings().animationsEnabled || (Math.hypot(tx - startX, ty - startY) < 2 && Math.abs(tz - startZ) < 0.01)) {
     state.camera = { centerX: tx, centerY: ty, zoom: tz };
     if (!fromStroll) {
@@ -5050,7 +5497,7 @@ function ingestCloudStrokeDelta({ addedOrModified = [], removedIds = [], isBoots
     nextList = Array.from(byId.values());
   }
 
-  nextList.sort((a, b) => strokeTimestampMs(a) - strokeTimestampMs(b));
+  nextList.sort(compareCloudStrokes);
   state.cloudStrokes = nextList;
   state.wallWatermarkMs = computeWatermarkMs(nextList, state.wallWatermarkMs);
   if (state.wallIsCapped) {
@@ -6431,7 +6878,9 @@ function applySelectedStrokesArea(minX, minY, maxX, maxY, hits) {
       focusCenterX: (minX + maxX) * 0.5,
       focusCenterY: (minY + maxY) * 0.5
     };
-    ensureAdmiresLoaded();
+    if (!isInPrivateStudio() && !state.inspectedIsSelf) {
+      ensureStrokeAdmireLoaded(latest);
+    }
   } else {
     state.inspectedArtist = null;
     state.inspectedStroke = null;
@@ -6478,7 +6927,9 @@ function inspectCanvasAt(screenX, screenY) {
       focusCenterX: (hit.minX + hit.maxX) * 0.5,
       focusCenterY: (hit.minY + hit.maxY) * 0.5
     };
-    ensureAdmiresLoaded();
+    if (!isInPrivateStudio() && !state.inspectedIsSelf) {
+      ensureStrokeAdmireLoaded(hit);
+    }
   }
   renderCanvas();
   renderHUD();
@@ -8297,13 +8748,25 @@ async function handleToggleAdmire(stroke) {
   const currentlyAdmired = state.admiredStrokeIds.has(stroke.id);
   try {
     const nowAdmired = await cloud.toggleAdmire(state.user.uid, stroke, currentlyAdmired);
-    const nextList = nowAdmired
-      ? [
-          ...state.admires.filter((a) => !(a.strokeId === stroke.id && a.userId === state.user.uid)),
-          { id: `${stroke.id}__${state.user.uid}`, strokeId: stroke.id, strokeAuthorId: stroke.userId, userId: state.user.uid }
-        ]
-      : state.admires.filter((a) => !(a.strokeId === stroke.id && a.userId === state.user.uid));
-    rebuildAdmireIndices(nextList);
+    const prevCount = state.admireCountByStroke.get(stroke.id) || 0;
+    const nextCount = nowAdmired === currentlyAdmired
+      ? (nowAdmired ? Math.max(1, prevCount) : prevCount)
+      : (nowAdmired ? prevCount + 1 : Math.max(0, prevCount - 1));
+    state.admireCountByStroke.set(stroke.id, nextCount);
+    if (nowAdmired) {
+      state.admiredStrokeIds.add(stroke.id);
+    } else {
+      state.admiredStrokeIds.delete(stroke.id);
+    }
+    state.strokeAdmireCache.set(stroke.id, {
+      count: nextCount,
+      admiredByMe: nowAdmired,
+      uid: state.user.uid,
+      fetchedAtMs: Date.now()
+    });
+    if (stroke.userId) {
+      state.artistAdmireCache.delete(stroke.userId);
+    }
     showNotice(nowAdmired ? "Sent a quiet admire ♥" : "Removed admire");
     renderHUD();
   } catch (err) {
@@ -9635,8 +10098,8 @@ function openModal(name) {
     elAdminTopBtn.setAttribute("aria-expanded", name === "admin" ? "true" : "false");
   }
   renderModal();
-  if (name === "studio") {
-    ensureAdmiresLoaded();
+  if (name === "studio" && state.user) {
+    ensureArtistAdmiresLoaded(state.user.uid);
   }
   if (name === "archive") {
     fetchWallArchive();
@@ -13193,29 +13656,97 @@ if (elDismissServerQuotaBtn) {
   };
 }
 
-function ensureAdmiresLoaded(force = false) {
-  if (!cloud.configured || !cloud.initialized) return;
+function ensureStrokeAdmireLoaded(stroke, force = false) {
+  if (!cloud.configured || !cloud.initialized || !stroke || !stroke.id) return;
+  if (isInPrivateStudio()) return;
+  const strokeId = String(stroke.id);
+  if (!strokeId || strokeId.startsWith("loc_")) return;
   if (!perfSettings().liveAdmiresStream) {
-    rebuildAdmireIndices([]);
+    clearAdmireCachesAndState();
     return;
   }
+  const uid = state.user ? state.user.uid : null;
+  const strokeAuthorId = stroke.userId || null;
+  const needsMineCheck = Boolean(uid && strokeAuthorId !== uid);
   const now = Date.now();
-  if (!force && (state.admiresLoading || (state.admiresLoadedAtMs > 0 && (now - state.admiresLoadedAtMs) < ADMIRES_REFRESH_MS))) {
+  const cached = state.strokeAdmireCache.get(strokeId);
+  if (
+    !force &&
+    cached &&
+    (now - cached.fetchedAtMs) < ADMIRES_REFRESH_MS &&
+    (!needsMineCheck || cached.uid === uid)
+  ) {
+    state.admireCountByStroke.set(strokeId, cached.count);
+    if (uid && cached.admiredByMe) {
+      state.admiredStrokeIds.add(strokeId);
+    } else {
+      state.admiredStrokeIds.delete(strokeId);
+    }
     return;
   }
-  state.admiresLoading = true;
-  cloud.fetchPublicAdmiresOnce(250)
-    .then((admires) => {
-      state.admiresLoadedAtMs = Date.now();
-      rebuildAdmireIndices(admires);
-      renderHUD();
-      if (state.activeModal === "studio") renderModal({ liveUpdate: true });
+  if (state.strokeAdmireInFlight.has(strokeId)) return;
+  state.strokeAdmireInFlight.add(strokeId);
+  cloud.fetchStrokeAdmireSummary(strokeId, uid, strokeAuthorId)
+    .then((summary) => {
+      // Guard against toggling liveAdmiresStream off or signing out mid-flight
+      if (!perfSettings().liveAdmiresStream) return;
+      const currentUid = state.user ? state.user.uid : null;
+      const admiredByCurrentUser = Boolean(currentUid && currentUid === uid && summary.admiredByMe);
+      state.strokeAdmireCache.set(strokeId, {
+        count: summary.count,
+        admiredByMe: admiredByCurrentUser,
+        uid: currentUid === uid ? uid : null,
+        fetchedAtMs: Date.now()
+      });
+      state.admireCountByStroke.set(strokeId, summary.count);
+      if (admiredByCurrentUser) {
+        state.admiredStrokeIds.add(strokeId);
+      } else {
+        state.admiredStrokeIds.delete(strokeId);
+      }
+      if (state.inspectedStroke && state.inspectedStroke.id === strokeId) {
+        renderHUD();
+      }
     })
     .catch((err) => {
       handlePotentialServerQuotaError(err);
     })
     .finally(() => {
-      state.admiresLoading = false;
+      state.strokeAdmireInFlight.delete(strokeId);
+    });
+}
+
+function ensureArtistAdmiresLoaded(artistUid, force = false) {
+  if (!cloud.configured || !cloud.initialized || !artistUid) return;
+  const cleanUid = String(artistUid);
+  if (!perfSettings().liveAdmiresStream) {
+    clearAdmireCachesAndState();
+    return;
+  }
+  const now = Date.now();
+  const cached = state.artistAdmireCache.get(cleanUid);
+  if (!force && cached && (now - cached.fetchedAtMs) < ADMIRES_REFRESH_MS) {
+    if (state.user && state.user.uid === cleanUid) {
+      state.totalAdmiresReceived = cached.count;
+    }
+    return;
+  }
+  if (state.artistAdmireInFlight.has(cleanUid)) return;
+  state.artistAdmireInFlight.add(cleanUid);
+  cloud.fetchArtistReceivedAdmireCount(cleanUid)
+    .then((count) => {
+      if (!perfSettings().liveAdmiresStream) return;
+      state.artistAdmireCache.set(cleanUid, { count, fetchedAtMs: Date.now() });
+      if (state.user && state.user.uid === cleanUid) {
+        state.totalAdmiresReceived = count;
+        if (state.activeModal === "studio") renderModal({ liveUpdate: true });
+      }
+    })
+    .catch((err) => {
+      handlePotentialServerQuotaError(err);
+    })
+    .finally(() => {
+      state.artistAdmireInFlight.delete(cleanUid);
     });
 }
 
@@ -13259,16 +13790,19 @@ function syncWallSubscription() {
 }
 
 function syncAdmiresSubscription() {
-  // Never keep an eager startup Firestore listener on wall_admires (saves up to 300 reads/visit).
-  // Admires are fetched lazily on demand when inspecting a stroke or opening Artist Studio.
+  // Never keep an eager startup Firestore listener or global 250-doc fetch on wall_admires.
+  // Admires are fetched strictly scoped to the inspected stroke or open Artist Studio profile.
   if (!cloud.configured || !cloud.initialized) return;
   cloud.detachAdmiresListener();
   if (!perfSettings().liveAdmiresStream) {
-    rebuildAdmireIndices([]);
+    clearAdmireCachesAndState();
     return;
   }
-  if (state.activeModal === "studio" || state.inspectedStroke) {
-    ensureAdmiresLoaded();
+  if (state.activeModal === "studio" && state.user) {
+    ensureArtistAdmiresLoaded(state.user.uid);
+  }
+  if (state.inspectedStroke && !isInPrivateStudio() && !state.inspectedIsSelf) {
+    ensureStrokeAdmireLoaded(state.inspectedStroke);
   }
 }
 
@@ -13316,7 +13850,7 @@ function resetSignedOutUserState() {
   if (state.savedPublicCamera) {
     state.camera = { ...state.savedPublicCamera };
   }
-  rebuildAdmireIndices(state.admires);
+  resetUserAdmireStateOnSignOut();
   syncWallSubscription();
   syncAdmiresSubscription();
   renderCanvas();

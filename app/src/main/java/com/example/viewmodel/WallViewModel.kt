@@ -32,7 +32,6 @@ import com.example.data.StudioLeaseStatus
 import com.example.data.StudioRole
 import com.example.data.StudioSurfaceTone
 import com.example.data.UserProfile
-import com.example.data.WallAdmire
 import com.example.data.WallReportItem
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
@@ -383,8 +382,16 @@ class WallViewModel(
     private var needsSeedReconcile: Boolean = false
     private var wallWatermarkMs: Long = 0L
     private var studioWatermarkMs: Long = 0L
-    private var admiresLoadedAtMs: Long = 0L
-    private var admiresLoading: Boolean = false
+    private data class CachedStrokeAdmire(
+        val count: Int,
+        val admiredByMe: Boolean,
+        val fetchedAtMs: Long
+    )
+
+    private val strokeAdmireCache = HashMap<String, CachedStrokeAdmire>()
+    private val strokeAdmireInFlight = HashSet<String>()
+    private var artistAdmiresLoadedAtMs: Long = 0L
+    private var artistAdmiresLoading: Boolean = false
     private var savedPublicCamera: CameraState? = null
     private val savedStudioCameras = HashMap<String, CameraState>()
 
@@ -885,7 +892,9 @@ class WallViewModel(
         viewModelScope.launch {
             liveAdmiresStreamFlow.collect { enabled ->
                 if (!enabled) {
-                    admiresLoadedAtMs = 0L
+                    strokeAdmireCache.clear()
+                    strokeAdmireInFlight.clear()
+                    artistAdmiresLoadedAtMs = 0L
                     _uiState.update {
                         it.copy(
                             admireCountsByStroke = emptyMap(),
@@ -899,38 +908,55 @@ class WallViewModel(
     }
 
     /**
-     * Lazy, 5-minute-cached admire loader (0 Firestore reads on app startup).
-     * Triggered only when inspecting a stroke or opening Artist Studio.
+     * Scoped, per-stroke 5-minute-cached admire loader (P2 optimization, mirrors Web).
+     * Consumes 1 read (own stroke) or 2 reads (another artist's stroke) per newly inspected
+     * public stroke instead of scanning 250 global admire records.
      */
-    fun ensureAdmiresLoaded(force: Boolean = false) {
+    fun ensureStrokeAdmireLoaded(stroke: WallStroke?, force: Boolean = false) {
         if (!_uiState.value.performanceSettings.liveAdmiresStream) return
+        if (_uiState.value.activePrivateStudio != null) return
+        val strokeId = stroke?.id?.trim().orEmpty()
+        if (strokeId.isBlank() || strokeId.startsWith("loc_")) return
+
         val now = System.currentTimeMillis()
-        if (!force && (admiresLoading || (admiresLoadedAtMs > 0L && (now - admiresLoadedAtMs) < ADMIRES_CACHE_TTL_MS))) {
+        val cached = strokeAdmireCache[strokeId]
+        if (!force && cached != null && (now - cached.fetchedAtMs) < ADMIRES_CACHE_TTL_MS) {
+            _uiState.update { state ->
+                val nextCounts = state.admireCountsByStroke.toMutableMap().apply { put(strokeId, cached.count) }
+                val nextMine = if (cached.admiredByMe) state.myAdmiredStrokeIds + strokeId else state.myAdmiredStrokeIds - strokeId
+                state.copy(admireCountsByStroke = nextCounts, myAdmiredStrokeIds = nextMine)
+            }
             return
         }
-        admiresLoading = true
+        if (strokeId in strokeAdmireInFlight) return
+        strokeAdmireInFlight.add(strokeId)
+        val authorId = stroke?.userId
         viewModelScope.launch {
             try {
-                val res = repository.fetchPublicAdmiresOnce(limitCount = 250L)
-                res.onSuccess { admires: List<WallAdmire> ->
-                    admiresLoadedAtMs = System.currentTimeMillis()
-                    val counts = HashMap<String, Int>()
-                    val mine = HashSet<String>()
-                    var received = 0
-                    for (a in admires) {
-                        counts[a.strokeId] = (counts[a.strokeId] ?: 0) + 1
-                        if (a.userId == currentUserId) {
-                            mine.add(a.strokeId)
+                val res = repository.fetchStrokeAdmireSummary(
+                    strokeId = strokeId,
+                    currentUserId = currentUserId,
+                    strokeAuthorId = authorId
+                )
+                res.onSuccess { summary ->
+                    if (!_uiState.value.performanceSettings.liveAdmiresStream) return@onSuccess
+                    strokeAdmireCache[strokeId] = CachedStrokeAdmire(
+                        count = summary.count,
+                        admiredByMe = summary.admiredByMe,
+                        fetchedAtMs = System.currentTimeMillis()
+                    )
+                    _uiState.update { state ->
+                        val nextCounts = state.admireCountsByStroke.toMutableMap().apply {
+                            put(strokeId, summary.count)
                         }
-                        if (a.strokeAuthorId == currentUserId) {
-                            received++
+                        val nextMine = if (summary.admiredByMe) {
+                            state.myAdmiredStrokeIds + strokeId
+                        } else {
+                            state.myAdmiredStrokeIds - strokeId
                         }
-                    }
-                    _uiState.update {
-                        it.copy(
-                            admireCountsByStroke = counts,
-                            myAdmiredStrokeIds = mine,
-                            totalAdmiresReceived = received
+                        state.copy(
+                            admireCountsByStroke = nextCounts,
+                            myAdmiredStrokeIds = nextMine
                         )
                     }
                 }.onFailure { err ->
@@ -939,7 +965,36 @@ class WallViewModel(
                     }
                 }
             } finally {
-                admiresLoading = false
+                strokeAdmireInFlight.remove(strokeId)
+            }
+        }
+    }
+
+    /**
+     * Scoped, 5-minute-cached received-admire counter for Artist Studio (P2 optimization, mirrors Web).
+     * Consumes 1 Firestore COUNT() read instead of scanning 250 global admire records.
+     */
+    fun ensureArtistAdmiresLoaded(force: Boolean = false) {
+        if (!_uiState.value.performanceSettings.liveAdmiresStream) return
+        val now = System.currentTimeMillis()
+        if (!force && (artistAdmiresLoading || (artistAdmiresLoadedAtMs > 0L && (now - artistAdmiresLoadedAtMs) < ADMIRES_CACHE_TTL_MS))) {
+            return
+        }
+        artistAdmiresLoading = true
+        viewModelScope.launch {
+            try {
+                val res = repository.fetchArtistReceivedAdmireCount(currentUserId)
+                res.onSuccess { count ->
+                    if (!_uiState.value.performanceSettings.liveAdmiresStream) return@onSuccess
+                    artistAdmiresLoadedAtMs = System.currentTimeMillis()
+                    _uiState.update { it.copy(totalAdmiresReceived = count) }
+                }.onFailure { err ->
+                    if (err.isServerQuotaExceededError()) {
+                        _uiState.update { it.copy(isServerQuotaExceeded = true, isServerQuotaDismissed = false) }
+                    }
+                }
+            } finally {
+                artistAdmiresLoading = false
             }
         }
     }
@@ -1116,23 +1171,50 @@ class WallViewModel(
             return
         }
         val currentlyAdmired = stroke.id in _uiState.value.myAdmiredStrokeIds
-        // Optimistic UI feedback even when Live Reactions stream is paused
+        val optimisticMine = !currentlyAdmired
+        val prevCount = _uiState.value.admireCountsByStroke[stroke.id] ?: 0
+        val optimisticCount = if (currentlyAdmired) (prevCount - 1).coerceAtLeast(0) else prevCount + 1
+        // Optimistic UI + per-stroke cache update even when Live Reactions stream is paused
+        strokeAdmireCache[stroke.id] = CachedStrokeAdmire(
+            count = optimisticCount,
+            admiredByMe = optimisticMine,
+            fetchedAtMs = System.currentTimeMillis()
+        )
         _uiState.update { state ->
-            val nextMine = if (currentlyAdmired) state.myAdmiredStrokeIds - stroke.id else state.myAdmiredStrokeIds + stroke.id
-            val prevCount = state.admireCountsByStroke[stroke.id] ?: 0
-            val nextCount = if (currentlyAdmired) (prevCount - 1).coerceAtLeast(0) else prevCount + 1
-            val nextMap = state.admireCountsByStroke.toMutableMap().apply { put(stroke.id, nextCount) }
+            val nextMine = if (optimisticMine) state.myAdmiredStrokeIds + stroke.id else state.myAdmiredStrokeIds - stroke.id
+            val nextMap = state.admireCountsByStroke.toMutableMap().apply { put(stroke.id, optimisticCount) }
             state.copy(myAdmiredStrokeIds = nextMine, admireCountsByStroke = nextMap)
         }
         viewModelScope.launch {
             val res = repository.toggleAdmireStroke(currentUserId, stroke, currentlyAdmired)
-            res.onFailure { err ->
-                // Revert optimistic update on failure
+            res.onSuccess { confirmedAdmired ->
+                val confirmedCount = if (confirmedAdmired == optimisticMine) {
+                    if (confirmedAdmired) optimisticCount.coerceAtLeast(1) else optimisticCount
+                } else if (confirmedAdmired) {
+                    prevCount + 1
+                } else {
+                    (prevCount - 1).coerceAtLeast(0)
+                }
+                strokeAdmireCache[stroke.id] = CachedStrokeAdmire(
+                    count = confirmedCount,
+                    admiredByMe = confirmedAdmired,
+                    fetchedAtMs = System.currentTimeMillis()
+                )
+                _uiState.update { state ->
+                    val nextMine = if (confirmedAdmired) state.myAdmiredStrokeIds + stroke.id else state.myAdmiredStrokeIds - stroke.id
+                    val nextMap = state.admireCountsByStroke.toMutableMap().apply { put(stroke.id, confirmedCount) }
+                    state.copy(myAdmiredStrokeIds = nextMine, admireCountsByStroke = nextMap)
+                }
+            }.onFailure { err ->
+                // Revert optimistic update + cache on failure
+                strokeAdmireCache[stroke.id] = CachedStrokeAdmire(
+                    count = prevCount,
+                    admiredByMe = currentlyAdmired,
+                    fetchedAtMs = System.currentTimeMillis()
+                )
                 _uiState.update { state ->
                     val revertMine = if (currentlyAdmired) state.myAdmiredStrokeIds + stroke.id else state.myAdmiredStrokeIds - stroke.id
-                    val prevCount = state.admireCountsByStroke[stroke.id] ?: 0
-                    val revertCount = if (currentlyAdmired) prevCount + 1 else (prevCount - 1).coerceAtLeast(0)
-                    val revertMap = state.admireCountsByStroke.toMutableMap().apply { put(stroke.id, revertCount) }
+                    val revertMap = state.admireCountsByStroke.toMutableMap().apply { put(stroke.id, prevCount) }
                     state.copy(myAdmiredStrokeIds = revertMine, admireCountsByStroke = revertMap)
                 }
                 showNotice(err.localizedMessage ?: "Could not update admiration.")

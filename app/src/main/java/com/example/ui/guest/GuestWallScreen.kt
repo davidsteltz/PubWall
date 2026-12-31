@@ -124,7 +124,6 @@ import com.example.data.StrokeBlendMode
 import com.example.data.StrokeHitTester
 import com.example.data.StrokePoint
 import com.example.data.StrokeSimplifier
-import com.example.data.WallAdmire
 import com.example.data.WallRepository
 import com.example.data.WallSectorMath
 import com.example.data.WallStroke
@@ -438,8 +437,7 @@ fun GuestWallScreen(
     var publicWallStrokes by remember { mutableStateOf<List<WallStroke>>(emptyList()) }
     var sectorStrokeCache by remember { mutableStateOf<Map<String, List<WallStroke>>>(emptyMap()) }
     var activeSectorStrokes by remember { mutableStateOf<List<WallStroke>>(emptyList()) }
-    var publicAdmires by remember { mutableStateOf<List<WallAdmire>>(emptyList()) }
-    var admiresLoadedAtMs by remember { mutableLongStateOf(0L) }
+    var strokeAdmireCache by remember { mutableStateOf<Map<String, Pair<Int, Long>>>(emptyMap()) }
     var wallWatermarkMs by remember { mutableLongStateOf(0L) }
     var wallSeedGeneratedAt by remember { mutableStateOf("") }
     var wallSeedStrokeCount by remember { mutableIntStateOf(0) }
@@ -675,31 +673,34 @@ fun GuestWallScreen(
         notice = "Landed on the frontier · Sector ($sx, $sy)"
     }
 
-    // Lazy admires loader (0 Firestore reads on startup; loads only when inspecting or opening Studio)
-    LaunchedEffect(publicWallRepository, liveAdmiresOn, showStudioSheet, inspectedStroke != null) {
+    // Scoped per-stroke admire loader (0 reads on startup/Studio; 1 COUNT() read per newly inspected public stroke)
+    LaunchedEffect(publicWallRepository, liveAdmiresOn, inspectedStroke?.id) {
         if (!liveAdmiresOn) {
-            publicAdmires = emptyList()
-            admiresLoadedAtMs = 0L
-        } else if (showStudioSheet || inspectedStroke != null) {
-            val now = System.currentTimeMillis()
-            if (admiresLoadedAtMs == 0L || (now - admiresLoadedAtMs) >= 300_000L) {
-                publicWallRepository.fetchPublicAdmiresOnce(limitCount = 250L)
-                    .onSuccess { list ->
-                        publicAdmires = list
-                        admiresLoadedAtMs = System.currentTimeMillis()
-                    }
-                    .onFailure { err ->
-                        if (err.isServerQuotaExceededError()) {
-                            serverQuotaExceeded = true
-                            serverQuotaDismissed = false
+            strokeAdmireCache = emptyMap()
+        } else {
+            val stroke = inspectedStroke
+            val strokeId = stroke?.id?.trim().orEmpty()
+            if (strokeId.isNotBlank() && !strokeId.startsWith("loc_")) {
+                val now = System.currentTimeMillis()
+                val cached = strokeAdmireCache[strokeId]
+                if (cached == null || (now - cached.second) >= 300_000L) {
+                    publicWallRepository.fetchStrokeAdmireSummary(strokeId = strokeId)
+                        .onSuccess { summary ->
+                            strokeAdmireCache = strokeAdmireCache + (strokeId to (summary.count to System.currentTimeMillis()))
                         }
-                    }
+                        .onFailure { err ->
+                            if (err.isServerQuotaExceededError()) {
+                                serverQuotaExceeded = true
+                                serverQuotaDismissed = false
+                            }
+                        }
+                }
             }
         }
     }
 
-    val admireCountByStroke = remember(publicAdmires) {
-        publicAdmires.groupingBy { it.strokeId }.eachCount()
+    val admireCountByStroke = remember(strokeAdmireCache) {
+        strokeAdmireCache.mapValues { it.value.first }
     }
 
     val mergedPublicCloudStrokes = remember(publicWallStrokes, sectorStrokeCache, activeSectorStrokes) {

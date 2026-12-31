@@ -343,9 +343,15 @@ fun WallScreen(
     var inspectedStroke by remember { mutableStateOf<WallStroke?>(null) }
     var inspectedStrokeTool by remember { mutableStateOf<DrawingTool?>(null) }
     var inspectedIsSelf by remember { mutableStateOf(false) }
-    LaunchedEffect(showStudioSheet, inspectedStroke != null) {
-        if (showStudioSheet || inspectedStroke != null) {
-            viewModel.ensureAdmiresLoaded()
+    LaunchedEffect(showStudioSheet) {
+        if (showStudioSheet) {
+            viewModel.ensureArtistAdmiresLoaded()
+        }
+    }
+    LaunchedEffect(inspectedStroke?.id, uiState.activePrivateStudio) {
+        val stroke = inspectedStroke
+        if (stroke != null && uiState.activePrivateStudio == null) {
+            viewModel.ensureStrokeAdmireLoaded(stroke)
         }
     }
     var selectedArea by remember { mutableStateOf<SelectedWallArea?>(null) }

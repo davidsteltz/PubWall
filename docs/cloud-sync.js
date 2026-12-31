@@ -1216,58 +1216,72 @@ export class CloudWallBridge {
     );
   }
 
-  async fetchPublicAdmiresOnce(limitCount = 250) {
-    if (!this.configured || !this.initialized) return [];
-    const admiresQuery = this.sdk.query(
+  /**
+   * Scoped admire lookup for a single inspected public stroke (P2 optimization).
+   * - Runs a server-side COUNT() aggregation scoped strictly to `strokeId` (1 Firestore read per 1,000 admires).
+   * - When signed in and inspecting another artist's stroke, performs a 1-read point lookup on
+   *   `wall_admires/{strokeId}__{uid}` to determine `admiredByMe`.
+   * Total cost: 1 read (guest or own stroke) or 2 reads (signed-in inspecting another artist's stroke),
+   * replacing the old 250-read global collection fetch and remaining accurate beyond 250 total admires.
+   */
+  async fetchStrokeAdmireSummary(strokeId, currentUid = null, strokeAuthorId = null) {
+    const cleanStrokeId = String(strokeId || "").trim();
+    if (!this.configured || !this.initialized || !cleanStrokeId || cleanStrokeId.startsWith("loc_")) {
+      return { strokeId: cleanStrokeId, count: 0, admiredByMe: false };
+    }
+    const countQuery = this.sdk.query(
       this.sdk.collection(this.db, "wall_admires"),
       this.sdk.where("visibility", "==", "public"),
-      this.sdk.limit(limitCount)
+      this.sdk.where("strokeId", "==", cleanStrokeId)
     );
-    const qs = await this.sdk.getDocs(admiresQuery);
-    const list = [];
-    qs.forEach((docSnap) => {
-      const d = docSnap.data() || {};
-      list.push({
-        id: docSnap.id,
-        strokeId: String(d.strokeId || ""),
-        strokeAuthorId: String(d.strokeAuthorId || ""),
-        userId: String(d.userId || "")
-      });
-    });
-    return list;
+    const shouldCheckMine = Boolean(currentUid && strokeAuthorId !== currentUid);
+
+    const countPromise = typeof this.sdk.getCountFromServer === "function"
+      ? this.sdk.getCountFromServer(countQuery).then((snap) => {
+          this.stats.reads += 1;
+          return Math.max(0, Number(snap?.data?.().count || 0));
+        })
+      : this.sdk.getDocs(countQuery).then((qs) => {
+          this.stats.reads += Math.max(1, qs.size);
+          return qs.size;
+        });
+
+    const minePromise = shouldCheckMine
+      ? this.sdk.getDoc(this.sdk.doc(this.db, "wall_admires", `${cleanStrokeId}__${currentUid}`)).then((docSnap) => {
+          this.stats.reads += 1;
+          return Boolean(docSnap?.exists?.());
+        })
+      : Promise.resolve(false);
+
+    const [count, admiredByMe] = await Promise.all([countPromise, minePromise]);
+    return {
+      strokeId: cleanStrokeId,
+      count: admiredByMe ? Math.max(1, count) : count,
+      admiredByMe
+    };
   }
 
-  subscribeAdmires(onAdmires, onError) {
-    if (!this.configured || !this.initialized) return;
-    this.admiresOnData = onAdmires;
-    this.admiresOnError = onError;
-    // Reuse existing public admires listener across sign-in/sign-out
-    if (this.unsubAdmires) return;
-    const admiresQuery = this.sdk.query(
+  /**
+   * Scoped received-admire count for a single artist's Studio badge (P2 optimization).
+   * Uses Firestore server-side COUNT() aggregation on `visibility == "public" && strokeAuthorId == artistUid`
+   * (1 Firestore read per 1,000 received admires), replacing the old 250-read global collection fetch.
+   */
+  async fetchArtistReceivedAdmireCount(artistUid) {
+    const cleanUid = String(artistUid || "").trim();
+    if (!this.configured || !this.initialized || !cleanUid) return 0;
+    const countQuery = this.sdk.query(
       this.sdk.collection(this.db, "wall_admires"),
       this.sdk.where("visibility", "==", "public"),
-      this.sdk.limit(300)
+      this.sdk.where("strokeAuthorId", "==", cleanUid)
     );
-    this.unsubAdmires = this.sdk.onSnapshot(
-      admiresQuery,
-      (qs) => {
-        const list = [];
-        qs.forEach((docSnap) => {
-          const d = docSnap.data() || {};
-          list.push({
-            id: docSnap.id,
-            strokeId: String(d.strokeId || ""),
-            strokeAuthorId: String(d.strokeAuthorId || ""),
-            userId: String(d.userId || "")
-          });
-        });
-        if (this.admiresOnData) this.admiresOnData(list);
-      },
-      (err) => {
-        this.unsubAdmires = null;
-        if (this.admiresOnError) this.admiresOnError(err);
-      }
-    );
+    if (typeof this.sdk.getCountFromServer === "function") {
+      const snap = await this.sdk.getCountFromServer(countQuery);
+      this.stats.reads += 1;
+      return Math.max(0, Number(snap?.data?.().count || 0));
+    }
+    const qs = await this.sdk.getDocs(countQuery);
+    this.stats.reads += Math.max(1, qs.size);
+    return qs.size;
   }
 
   async toggleAdmire(uid, stroke, currentlyAdmired) {
