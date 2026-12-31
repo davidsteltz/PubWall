@@ -2,6 +2,7 @@ import { PUBLIC_CONTACT_EMAIL, CloudWallBridge, MAX_EXTRA_HOURLY_QUOTA, MAX_STUD
 import { AdaptiveFidelityController, PerfDiagnostics } from "./perf-engine.js?v=1";
 import { APP_VERSION_CODE, APP_VERSION_NAME } from "./version.js?v=27";
 import { PresenceNibOverlay } from "./presence.js?v=2";
+import { CourtyardDelightsController } from "./courtyard-delights.js?v=1";
 import {
   computeOpacityStep,
   createWheelGestureController,
@@ -61,7 +62,7 @@ import {
   studioSurfaceToneById,
   toolById,
   toolProgress
-} from "./renderer.js?v=54";
+} from "./renderer.js?v=55";
 
 const WEB_BUNDLE_REV = (() => {
   try {
@@ -1063,7 +1064,7 @@ const studioAudio = (() => {
   const ensureEngine = () => {
     if (engine) return Promise.resolve(engine);
     if (!loadPromise) {
-      loadPromise = import("./studio-audio.js?v=43")
+      loadPromise = import("./studio-audio.js?v=44")
         .then((mod) => {
           const instance = new mod.StudioSoundEngine();
           instance.setVolume(volume);
@@ -1136,6 +1137,56 @@ const studioAudio = (() => {
       }
       ensureEngine().then((inst) => {
         if (inst && enabled) inst.playCanRattle();
+      });
+    },
+    playBrassRatchetTick(pan = 0) {
+      if (!enabled) return;
+      if (engine) {
+        engine.playBrassRatchetTick(pan);
+        return;
+      }
+      ensureEngine().then((inst) => {
+        if (inst && enabled) inst.playBrassRatchetTick(pan);
+      });
+    },
+    playHardCanShake() {
+      if (!enabled) return;
+      if (engine) {
+        engine.playHardCanShake();
+        return;
+      }
+      ensureEngine().then((inst) => {
+        if (inst && enabled) inst.playHardCanShake();
+      });
+    },
+    playPerfectCircleChime() {
+      if (!enabled) return;
+      if (engine) {
+        engine.playPerfectCircleChime();
+        return;
+      }
+      ensureEngine().then((inst) => {
+        if (inst && enabled) inst.playPerfectCircleChime();
+      });
+    },
+    playCourtyardBell() {
+      if (!enabled) return;
+      if (engine) {
+        engine.playCourtyardBell();
+        return;
+      }
+      ensureEngine().then((inst) => {
+        if (inst && enabled) inst.playCourtyardBell();
+      });
+    },
+    playCourtyardBreeze() {
+      if (!enabled) return;
+      if (engine) {
+        engine.playCourtyardBreeze();
+        return;
+      }
+      ensureEngine().then((inst) => {
+        if (inst && enabled) inst.playCourtyardBreeze();
       });
     },
     suspend() {
@@ -3103,6 +3154,18 @@ const presenceCanvas = document.getElementById("presence-canvas");
 const presenceCtx = presenceCanvas ? presenceCanvas.getContext("2d") : null;
 const presenceEdgeLayer = document.getElementById("presence-edge-layer");
 const presenceOverlay = new PresenceNibOverlay();
+const courtyardDelights = new CourtyardDelightsController({
+  showWhisper: (msg) => showNotice(msg, { durationMs: 4200 }),
+  playBrassRatchetTick: (pan) => studioAudio.playBrassRatchetTick(pan),
+  playHardCanShake: () => studioAudio.playHardCanShake(),
+  playPerfectCircleChime: () => studioAudio.playPerfectCircleChime(),
+  playCourtyardBell: () => studioAudio.playCourtyardBell(),
+  playCourtyardBreeze: () => studioAudio.playCourtyardBreeze(),
+  playStudioTick: () => studioAudio.playStudioTick(),
+  requestOverlayFrame: () => ensurePresenceLoop(),
+  getViewportSize: () => ({ w: viewW, h: viewH, animationsEnabled: perfSettings().animationsEnabled !== false })
+});
+let courtyardLandmarkTimer = null;
 const elHudTop = document.querySelector(".hud-top");
 const elHudRight = document.querySelector(".hud-right");
 const elHudBottom = document.querySelector(".hud-bottom");
@@ -4856,7 +4919,12 @@ function renderCanvas(options = null) {
     }
   }
 
-  if (presenceOverlay.hasActiveNibs() || presenceOverlay.hasDrawnAnything) {
+  if (
+    presenceOverlay.hasActiveNibs() ||
+    presenceOverlay.hasDrawnAnything ||
+    courtyardDelights.hasActiveVisuals() ||
+    courtyardDelights.hasDrawnAnything
+  ) {
     renderPresenceOverlay();
   }
 
@@ -4921,6 +4989,14 @@ function scheduleViewportSave() {
   }
   scheduleViewportSectorLoad();
   scheduleSeedChunkLoad();
+  if (courtyardLandmarkTimer) clearTimeout(courtyardLandmarkTimer);
+  courtyardLandmarkTimer = setTimeout(() => {
+    courtyardLandmarkTimer = null;
+    courtyardDelights.onCameraSettled(state.camera, viewW, viewH, {
+      inPrivateStudio: isInPrivateStudio(),
+      hasModal: Boolean(state.activeModal)
+    });
+  }, 480);
   if (state.user && state.cloudProfile) {
     scheduleCloudPreferencePatch({
       lastViewportX: state.camera.centerX,
@@ -5474,34 +5550,57 @@ function clearPresenceOverlay() {
     cancelAnimationFrame(state.presenceRaf);
     state.presenceRaf = null;
   }
+  courtyardDelights.clearVisuals();
   presenceOverlay.clear(presenceCtx, viewW, viewH, presenceEdgeLayer);
 }
 
 function renderPresenceOverlay(nowMs = Date.now()) {
-  if (!perfSettings().animationsEnabled || !perfSettings().liveWallStream || perfSettings().floatingNibsEnabled === false) {
-    if (presenceOverlay.hasActiveNibs() || presenceOverlay.hasDrawnAnything) {
-      presenceOverlay.clear(presenceCtx, viewW, viewH, presenceEdgeLayer);
-    }
-    return false;
+  const animOn = perfSettings().animationsEnabled !== false;
+  const nibsAllowed = animOn && perfSettings().liveWallStream && perfSettings().floatingNibsEnabled !== false;
+  const delightsActive = animOn && courtyardDelights.hasActiveVisuals(nowMs);
+
+  let nibsAlive = false;
+  if (nibsAllowed) {
+    nibsAlive = presenceOverlay.render(
+      presenceCtx,
+      presenceEdgeLayer,
+      state.camera,
+      viewW,
+      viewH,
+      nowMs,
+      (tx, ty) => glideCameraTo(tx, ty, Math.max(state.camera.zoom, 1.05))
+    );
+  } else if (presenceOverlay.hasActiveNibs() || presenceOverlay.hasDrawnAnything) {
+    presenceOverlay.clear(presenceCtx, viewW, viewH, presenceEdgeLayer);
   }
-  return presenceOverlay.render(
-    presenceCtx,
-    presenceEdgeLayer,
-    state.camera,
-    viewW,
-    viewH,
-    nowMs,
-    (tx, ty) => glideCameraTo(tx, ty, Math.max(state.camera.zoom, 1.05))
-  );
+
+  if (delightsActive && presenceCtx) {
+    if (!nibsAlive) {
+      presenceCtx.clearRect(0, 0, viewW, viewH);
+    }
+    courtyardDelights.renderVisuals(presenceCtx, state.camera, viewW, viewH, nowMs);
+    return true;
+  }
+
+  if (!nibsAlive && courtyardDelights.hasDrawnAnything && presenceCtx) {
+    presenceCtx.clearRect(0, 0, viewW, viewH);
+    courtyardDelights.hasDrawnAnything = false;
+  }
+  return nibsAlive;
 }
 
 function ensurePresenceLoop() {
   if (state.presenceRaf != null) return;
-  if (!perfSettings().animationsEnabled || !perfSettings().liveWallStream || perfSettings().floatingNibsEnabled === false) return;
+  const animOn = perfSettings().animationsEnabled !== false;
+  if (!animOn) return;
+  const nibsAllowed = perfSettings().liveWallStream && perfSettings().floatingNibsEnabled !== false;
+  if (!nibsAllowed && !courtyardDelights.hasActiveVisuals()) return;
+
   const tick = () => {
     const now = Date.now();
-    const highFps = presenceOverlay.needsHighFps(now);
-    const minInterval = highFps ? 0 : 48; // ~20fps calm float, 60fps active trace/fadeout
+    const delightsActive = courtyardDelights.hasActiveVisuals(now);
+    const highFps = presenceOverlay.needsHighFps(now) || delightsActive;
+    const minInterval = highFps ? 0 : 48; // ~20fps calm float, 60fps active trace/fadeout/firefly
     if (now - state.presenceLastTickMs >= minInterval) {
       state.presenceLastTickMs = now;
       const alive = renderPresenceOverlay(now);
@@ -5510,7 +5609,7 @@ function ensurePresenceLoop() {
         return;
       }
     }
-    if (presenceOverlay.hasActiveNibs()) {
+    if ((nibsAllowed && presenceOverlay.hasActiveNibs()) || courtyardDelights.hasActiveVisuals(now)) {
       state.presenceRaf = requestAnimationFrame(tick);
     } else {
       state.presenceRaf = null;
@@ -5715,6 +5814,15 @@ async function finishDraftStroke() {
     stencil: state.activeStencil,
     guide: state.activeGuide
   };
+
+  courtyardDelights.onStrokeFinished({
+    xs,
+    ys,
+    colorArgb: state.selectedColor,
+    usedGuide: Boolean(state.activeGuide),
+    usedStencil: Boolean(state.activeStencil),
+    animationsEnabled: perfSettings().animationsEnabled !== false
+  });
 
   const activeStudio = activePrivateStudio();
   if (activeStudio && state.user) {
@@ -6510,6 +6618,15 @@ if (window.PointerEvent) {
     if (!activePointers.has(e.pointerId)) {
       updateCanvasHoverOnMove(e);
       updateBrushCursorHover(e);
+      if (!e.pointerType || e.pointerType === "mouse" || e.pointerType === "pen") {
+        courtyardDelights.onPointerHover(e.clientX, e.clientY, {
+          isSprayTool: Boolean(state.selectedTool?.isSprayTool && state.mode === "draw" && !state.wallGazer),
+          isDrawing: drawingActive,
+          isPanning: false,
+          hasModal: Boolean(state.activeModal),
+          animationsEnabled: perfSettings().animationsEnabled !== false
+        });
+      }
       return;
     }
     updateBrushCursorHover(e);
@@ -6581,12 +6698,15 @@ if (window.PointerEvent) {
         });
       } else if (activeGuideHandle === "rotate") {
         const rawAngleDeg = ((Math.atan2(e.clientY - scy, e.clientX - scx) + Math.PI * 0.5) * 180) / Math.PI;
-        state.activeGuide = sanitizeDraftingGuide({ ...g, rotation: snapAngleWithMagnet(rawAngleDeg) });
+        const nextAngle = snapAngleWithMagnet(rawAngleDeg);
+        state.activeGuide = sanitizeDraftingGuide({ ...g, rotation: nextAngle });
+        courtyardDelights.onGuideRotate(nextAngle, e.clientX, viewW);
       } else if (activeGuideHandle === "resize") {
         const distWorld = Math.hypot(e.clientX - scx, e.clientY - scy) / Math.max(0.05, state.camera.zoom);
         if (g.type === "compass") {
           const armDeg = (Math.atan2(e.clientY - scy, e.clientX - scx) * 180) / Math.PI;
           state.activeGuide = sanitizeDraftingGuide({ ...g, size: distWorld, rotation: armDeg });
+          courtyardDelights.onGuideRotate(armDeg, e.clientX, viewW);
         } else {
           state.activeGuide = sanitizeDraftingGuide({ ...g, size: distWorld });
         }
@@ -6691,6 +6811,7 @@ if (window.PointerEvent) {
     if (activeGuideHandle && wasStrokePointer) {
       activeGuideHandle = null;
       activeStrokePointerId = null;
+      courtyardDelights.resetGuideRatchet();
       syncCanvasCursorState();
       updateCanvasHoverOnMove(e);
       syncBrushCursorRing();
@@ -7802,6 +7923,7 @@ function renderHUD() {
     elSpaceSwitcherLabel.textContent = inTv ? "TV Painters" : (inPrivate ? activeStudio.name : "Public Wall");
     const toneMeta = studioSurfaceToneById(activeSurfaceTone());
     elSpaceToneDot.style.background = inTv ? "#466B2F" : toneMeta.bgHex;
+    courtyardDelights.syncCourtyardLight(toneMeta.id);
   }
   if (elAtlasBtn) {
     elAtlasBtn.setAttribute("aria-expanded", state.activeModal === "atlas" ? "true" : "false");
@@ -14962,16 +15084,30 @@ window.addEventListener("blur", () => {
   }
 });
 let lastHudHourBucket = currentHourBucket();
+let quietCourtyardTickCounter = 0;
 setInterval(() => {
   if (document.hidden) return;
   const nowBucket = currentHourBucket();
   if (nowBucket !== lastHudHourBucket) {
     lastHudHourBucket = nowBucket;
+    courtyardDelights.syncCourtyardLight(activeSurfaceTone());
+    courtyardDelights.onHourChanged();
     renderHUD();
     if (state.activeModal === "studio") {
       renderModal({ liveUpdate: true });
     }
     return;
+  }
+  quietCourtyardTickCounter = (quietCourtyardTickCounter + 1) % 15;
+  if (quietCourtyardTickCounter === 0) {
+    courtyardDelights.tickQuietMoments({
+      isDrawing: drawingActive,
+      hasModal: Boolean(state.activeModal),
+      isStrolling: Boolean(state.galleryStroll),
+      animationsEnabled: perfSettings().animationsEnabled !== false,
+      viewW,
+      viewH
+    });
   }
   const inPrivate = isInPrivateStudio();
   if (!inPrivate && !isRestoringSession() && strokesRemaining() <= 0) {
@@ -15039,6 +15175,8 @@ async function copyWebSupportInfo() {
 
 document.body.classList.toggle("no-animations", !perfSettings().animationsEnabled);
 document.body.classList.toggle("no-frosted-blur", perfSettings().frostedOverlays === false);
+courtyardDelights.syncCourtyardLight(activeSurfaceTone());
+courtyardDelights.bindColophonLedger(document.querySelector(".wall-colophon"));
 resizeCanvas();
 renderHUD();
 if (urlSpot) {

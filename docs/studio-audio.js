@@ -507,4 +507,188 @@ export class StudioSoundEngine {
     osc.start(now);
     osc.stop(now + 0.036);
   }
+
+  /** Crisp watchmaker brass-detent tick when rotating a ruler, protractor, or compass */
+  playBrassRatchetTick(pan = 0) {
+    if (!this.enabled) return;
+    const ctx = this._ensureContext();
+    if (!ctx || !this.masterGain || ctx.state === "closed") return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(1920 + Math.random() * 140, now);
+    osc.frequency.exponentialRampToValueAtTime(860, now + 0.015);
+
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.048, now + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.018);
+
+    osc.connect(g);
+    let panner = null;
+    if (typeof ctx.createStereoPanner === "function") {
+      panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-0.75, Math.min(0.75, Number(pan) || 0));
+      g.connect(panner);
+      panner.connect(this.masterGain);
+    } else {
+      g.connect(this.masterGain);
+    }
+    osc.onended = () => {
+      try { osc.disconnect(); } catch {}
+      try { g.disconnect(); } catch {}
+      if (panner) { try { panner.disconnect(); } catch {} }
+    };
+    osc.start(now);
+    osc.stop(now + 0.022);
+  }
+
+  /** Playful double-rattle when aggressively shaking the cursor with a Street Kit spray can */
+  playHardCanShake() {
+    if (!this.enabled) return;
+    const ctx = this._ensureContext();
+    if (!ctx || !this.masterGain || ctx.state === "closed") return;
+    const baseNow = ctx.currentTime;
+    const offsets = [0, 0.052, 0.108, 0.172, 0.228];
+    const pans = [-0.26, 0.28, -0.22, 0.24, -0.1];
+
+    offsets.forEach((off, idx) => {
+      const t = baseNow + off;
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc1.type = "sine";
+      osc2.type = "triangle";
+      const baseHz = 2480 + (idx % 2) * 260 + Math.random() * 140;
+      osc1.frequency.setValueAtTime(baseHz, t);
+      osc2.frequency.setValueAtTime(baseHz * 1.61, t);
+
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(idx === 1 || idx === 3 ? 0.105 : 0.075, t + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.048);
+
+      osc1.connect(g);
+      osc2.connect(g);
+      let panner = null;
+      if (typeof ctx.createStereoPanner === "function") {
+        panner = ctx.createStereoPanner();
+        panner.pan.value = pans[idx];
+        g.connect(panner);
+        panner.connect(this.masterGain);
+      } else {
+        g.connect(this.masterGain);
+      }
+      osc1.onended = () => {
+        try { osc1.disconnect(); } catch {}
+        try { osc2.disconnect(); } catch {}
+        try { g.disconnect(); } catch {}
+        if (panner) { try { panner.disconnect(); } catch {} }
+      };
+      osc1.start(t);
+      osc2.start(t);
+      osc1.stop(t + 0.054);
+      osc2.stop(t + 0.054);
+    });
+  }
+
+  /** Delicate brass-and-glass harmonic chime for a near-perfect freehand circle or steady line */
+  playPerfectCircleChime() {
+    if (!this.enabled) return;
+    const ctx = this._ensureContext();
+    if (!ctx || !this.masterGain || ctx.state === "closed") return;
+    const baseNow = ctx.currentTime;
+    const notes = [
+      { hz: 783.99, delay: 0, peak: 0.055, dur: 0.85 },
+      { hz: 1174.66, delay: 0.055, peak: 0.045, dur: 0.95 },
+      { hz: 1567.98, delay: 0.11, peak: 0.032, dur: 1.05 }
+    ];
+    notes.forEach((n) => {
+      const t = baseNow + n.delay;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(n.hz, t);
+
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(n.peak, t + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + n.dur);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.onended = () => {
+        try { osc.disconnect(); } catch {}
+        try { g.disconnect(); } catch {}
+      };
+      osc.start(t);
+      osc.stop(t + n.dur + 0.04);
+    });
+  }
+
+  /** Warm distant bronze courtyard bell at the top of the hour */
+  playCourtyardBell() {
+    if (!this.enabled) return;
+    const ctx = this._ensureContext();
+    if (!ctx || !this.masterGain || ctx.state === "closed") return;
+    const now = ctx.currentTime;
+    // Classic muted bronze bell partials (fundamental, minor-tenth hum, fifth shimmer)
+    const partials = [
+      { hz: 293.66, peak: 0.042, dur: 2.8 },
+      { hz: 587.33, peak: 0.022, dur: 2.1 },
+      { hz: 880.0, peak: 0.011, dur: 1.55 },
+      { hz: 704.0, peak: 0.014, dur: 1.75 }
+    ];
+    partials.forEach((p) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(p.hz, now);
+
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(p.peak, now + 0.025);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + p.dur);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.onended = () => {
+        try { osc.disconnect(); } catch {}
+        try { g.disconnect(); } catch {}
+      };
+      osc.start(now);
+      osc.stop(now + p.dur + 0.05);
+    });
+  }
+
+  /** Ultra-soft breeze sigh across courtyard limestone during quiet stillness */
+  playCourtyardBreeze() {
+    if (!this.enabled) return;
+    const ctx = this._ensureContext();
+    if (!ctx || !this.masterGain || !this.noiseBuffer || ctx.state === "closed") return;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.Q.value = 1.8;
+    filter.frequency.setValueAtTime(340, now);
+    filter.frequency.linearRampToValueAtTime(620, now + 0.75);
+    filter.frequency.linearRampToValueAtTime(290, now + 1.85);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.036, now + 0.65);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 1.9);
+
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.masterGain);
+    src.onended = () => {
+      try { src.disconnect(); } catch {}
+      try { filter.disconnect(); } catch {}
+      try { g.disconnect(); } catch {}
+    };
+    src.start(now, Math.random() * 0.8);
+    src.stop(now + 1.95);
+  }
 }

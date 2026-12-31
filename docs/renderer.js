@@ -851,6 +851,10 @@ export function drawInfiniteWallSurface(
     }
   }
 
+  if (showOrigin && zoom >= 0.42) {
+    drawLimestoneFossils(ctx, w, h, camera, worldLeft, worldRight, worldTop, worldBottom, tone);
+  }
+
   if (showOrigin) {
     const ox = halfW + (0 - camera.centerX) * zoom;
     const oy = halfH + (0 - camera.centerY) * zoom;
@@ -863,6 +867,181 @@ export function drawInfiniteWallSurface(
       ctx.moveTo(ox, oy - 12);
       ctx.lineTo(ox, oy + 12);
       ctx.stroke();
+    }
+  }
+}
+
+const FOSSIL_ROMAN_NUMERALS = ["IV", "VII", "IX", "XII", "XIV", "XIX", "XXI", "XXIV"];
+
+function hashSectorCoords(sx, sy) {
+  let h = (Math.imul(sx | 0, 374761393) + Math.imul(sy | 0, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/**
+ * Deterministic lookup for subtle chiseled fossils & mason's marks in a wall sector.
+ * Returns null for most sectors (~1 in 32 carry a hidden stone relief, never at origin 0,0).
+ */
+export function findFossilInSector(sx, sy) {
+  if (sx === 0 && sy === 0) return null;
+  const h = hashSectorCoords(sx, sy);
+  // ~1 in 32 sectors carry an embedded limestone relief
+  if ((h & 31) !== 7) return null;
+  const kindIdx = (h >>> 5) & 3;
+  const kinds = ["ammonite", "mason_mark", "fern", "sundial"];
+  const kind = kinds[kindIdx];
+  const fracX = 0.22 + (((h >>> 8) & 255) / 255) * 0.56;
+  const fracY = 0.22 + (((h >>> 16) & 255) / 255) * 0.56;
+  const angleRad = ((((h >>> 24) & 63) / 63) - 0.5) * 1.1;
+  const scale = 0.86 + (((h >>> 30) & 3) * 0.1);
+  const numeral = FOSSIL_ROMAN_NUMERALS[(h >>> 11) % FOSSIL_ROMAN_NUMERALS.length];
+  return {
+    key: `${sx},${sy}`,
+    sx,
+    sy,
+    kind,
+    worldX: sx * WALL_SECTOR_SIZE + fracX * WALL_SECTOR_SIZE,
+    worldY: sy * WALL_SECTOR_SIZE + fracY * WALL_SECTOR_SIZE,
+    angleRad,
+    scale,
+    numeral
+  };
+}
+
+function traceFossilReliefPath(ctx, kind) {
+  ctx.beginPath();
+  if (kind === "ammonite") {
+    // Logarithmic ammonite spiral + subtle internal chamber septa
+    const turns = 2.65;
+    const steps = 38;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const a = t * Math.PI * 2 * turns;
+      const r = 2.2 * Math.exp(0.155 * a);
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    for (let s = 14; s <= 36; s += 3) {
+      const t = s / steps;
+      const a = t * Math.PI * 2 * turns;
+      const rOuter = 2.2 * Math.exp(0.155 * a);
+      const rInner = rOuter * 0.62;
+      ctx.moveTo(Math.cos(a) * rInner, Math.sin(a) * rInner);
+      ctx.lineTo(Math.cos(a) * rOuter, Math.sin(a) * rOuter);
+    }
+  } else if (kind === "mason_mark") {
+    // Medieval stonemason's compass-and-plumb benchmark glyph
+    ctx.moveTo(0, -24);
+    ctx.lineTo(0, 24);
+    ctx.moveTo(-13, -10);
+    ctx.lineTo(0, -24);
+    ctx.lineTo(13, -10);
+    ctx.lineTo(-10, 12);
+    ctx.lineTo(10, 12);
+    ctx.lineTo(-13, -10);
+    ctx.moveTo(-16, 0);
+    ctx.lineTo(16, 0);
+    ctx.moveTo(4, 21);
+    ctx.arc(0, 21, 3.2, 0, Math.PI * 2);
+  } else if (kind === "fern") {
+    // Delicate fossilized botanical frond impression
+    ctx.moveTo(-22, 14);
+    ctx.quadraticCurveTo(-2, 0, 24, -15);
+    const pairs = 6;
+    for (let i = 1; i <= pairs; i++) {
+      const t = i / (pairs + 0.8);
+      const bx = -22 + t * 46;
+      const by = 14 - t * 29 - Math.sin(t * Math.PI) * 3.5;
+      const len = (1 - Math.abs(t - 0.45) * 1.1) * 13;
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx - len * 0.55, by - len * 0.78);
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx + len * 0.78, by + len * 0.42);
+    }
+  } else {
+    // Weathered courtyard sundial arc & gnomon tick marks
+    ctx.arc(0, 6, 22, Math.PI * 1.12, Math.PI * 1.88);
+    ctx.moveTo(-24, 6);
+    ctx.lineTo(24, 6);
+    for (let i = 0; i <= 6; i++) {
+      const a = Math.PI * (1.15 + (i / 6) * 0.7);
+      const r1 = 16.5;
+      const r2 = i === 3 ? 25 : 22;
+      ctx.moveTo(Math.cos(a) * r1, 6 + Math.sin(a) * r1);
+      ctx.lineTo(Math.cos(a) * r2, 6 + Math.sin(a) * r2);
+    }
+    ctx.moveTo(0, 6);
+    ctx.lineTo(0, -4);
+  }
+}
+
+function drawLimestoneFossils(ctx, w, h, camera, worldLeft, worldRight, worldTop, worldBottom, tone) {
+  const minSx = Math.floor(worldLeft / WALL_SECTOR_SIZE);
+  const maxSx = Math.floor(worldRight / WALL_SECTOR_SIZE);
+  const minSy = Math.floor(worldTop / WALL_SECTOR_SIZE);
+  const maxSy = Math.floor(worldBottom / WALL_SECTOR_SIZE);
+  const count = (maxSx - minSx + 1) * (maxSy - minSy + 1);
+  if (count <= 0 || count > 36) return;
+
+  const halfW = w * 0.5;
+  const halfH = h * 0.5;
+  const zoom = camera.zoom;
+  const zoomFade = Math.max(0, Math.min(1, (zoom - 0.42) / 0.45));
+  if (zoomFade <= 0.02) return;
+
+  const baseAlpha = (tone.isDark ? 0.14 : 0.15) * zoomFade;
+  const shadowColor = tone.isDark
+    ? `rgba(255, 245, 225, ${(baseAlpha * 0.85).toFixed(3)})`
+    : `rgba(116, 101, 82, ${baseAlpha.toFixed(3)})`;
+  const bevelColor = tone.isDark
+    ? `rgba(12, 10, 8, ${(baseAlpha * 0.9).toFixed(3)})`
+    : `rgba(255, 253, 246, ${(baseAlpha * 1.15).toFixed(3)})`;
+
+  for (let sx = minSx; sx <= maxSx; sx++) {
+    for (let sy = minSy; sy <= maxSy; sy++) {
+      const fossil = findFossilInSector(sx, sy);
+      if (!fossil) continue;
+      const px = halfW + (fossil.worldX - camera.centerX) * zoom;
+      const py = halfH + (fossil.worldY - camera.centerY) * zoom;
+      const margin = 64 * zoom;
+      if (px < -margin || px > w + margin || py < -margin || py > h + margin) continue;
+
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.scale(zoom * fossil.scale, zoom * fossil.scale);
+      ctx.rotate(fossil.angleRad);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      // Sunlit bottom-right limestone bevel highlight
+      ctx.save();
+      ctx.translate(0.85, 0.85);
+      traceFossilReliefPath(ctx, fossil.kind);
+      ctx.strokeStyle = bevelColor;
+      ctx.lineWidth = 1.35;
+      ctx.stroke();
+      ctx.restore();
+
+      // Chiseled limestone recess line
+      traceFossilReliefPath(ctx, fossil.kind);
+      ctx.strokeStyle = shadowColor;
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+
+      if (fossil.kind === "sundial" && fossil.numeral) {
+        ctx.font = '600 9px Georgia, "Times New Roman", serif';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = bevelColor;
+        ctx.fillText(fossil.numeral, 0.7, 10.7);
+        ctx.fillStyle = shadowColor;
+        ctx.fillText(fossil.numeral, 0, 10);
+      }
+
+      ctx.restore();
     }
   }
 }
