@@ -23,6 +23,49 @@
   --radius-md: 14px;
   --shadow-sm: 0 4px 14px rgba(35, 29, 25, 0.1);
   --shadow-lg: 0 12px 32px rgba(35, 29, 25, 0.22);
+
+  /* Bespoke Artisan SVG Cursors (viewBox="0 0 32 32", width="32" height="32", charcoal #1f1c18, parchment halo #f6f1e6, brass #b68d40) */
+  --cursor-svg-select: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 3v15l4.5-3.5 3.5 7.5 2.8-1.4-3.6-7.2 5.3 0z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpath d='M3 3v15l4.5-3.5z' fill='%231f1c18'/%3E%3Cpath d='M3 3l4.5 11.5 7.5-0.1z' fill='%2338322a'/%3E%3Cpath d='M7.5 14.5l3.5 7.5 2.8-1.4-3.6-7.2z' fill='%231f1c18'/%3E%3Cpolygon points='7.5,14.5 10.2,13.4 9.1,16.2' fill='%23b68d40'/%3E%3C/svg%3E");
+  --cursor-select: var(--cursor-svg-select) 3 3, default;
+
+  --cursor-svg-nib: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 3c0 4 2 8 5.5 9.5l6.5 6.5 4-4-6.5-6.5C9 7 7 3 3 3z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpath d='M3 3c0 4 2 8 5.5 9.5l3.5-3.5zm0 0l3.5 3.5 5.5-2C9 3 7 3 3 3z' fill='%231f1c18'/%3E%3Cpath d='M3 3l5 5m3 4l3-3 5 5-3 3z' stroke='%23b68d40' stroke-width='1.4' fill='none'/%3E%3Ccircle cx='8' cy='8' r='1' fill='%23f6f1e6'/%3E%3C/svg%3E");
+  --cursor-nib: var(--cursor-svg-nib) 3 3, crosshair;
+
+  --cursor-svg-flat-brush: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M4 4l7-2 10 17-4 4L7 6z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpath d='M4 4l7-2 4.5 9-6 2z' fill='%231f1c18'/%3E%3Cline x1='6.5' y1='3.5' x2='11.5' y2='13.5' stroke='%2338322a'/%3E%3Cline x1='9' y1='3' x2='13.5' y2='12' stroke='%2338322a'/%3E%3Cpath d='M9.5 13l6-2 2.5 4-6 2z' fill='%23b68d40'/%3E%3Cpath d='M12 17l6-2 5 6-4 4z' fill='%232b2520'/%3E%3C/svg%3E");
+  --cursor-flat-brush: var(--cursor-svg-flat-brush) 4 4, crosshair;
+
+  --cursor-svg-drafting: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M16 4v9m0 6v9M4 16h9m6 0h9' stroke='%23f6f1e6' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M16 4v9m0 6v9M4 16h9m6 0h9' stroke='%231f1c18' stroke-width='1.3' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23b68d40'/%3E%3C/svg%3E");
+  --cursor-drafting: var(--cursor-svg-drafting) 16 16, crosshair;
+
+  --cursor-svg-drafting-guide: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='9.5' fill='none' stroke='%23f6f1e6' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='9.5' fill='none' stroke='%23b68d40' stroke-width='1.2' stroke-dasharray='3 2'/%3E%3Cpath d='M16 3v10m0 6v10M3 16h10m6 0h10' stroke='%23f6f1e6' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M16 3v10m0 6v10M3 16h10m6 0h10' stroke='%231f1c18' stroke-width='1.3' stroke-linecap='round'/%3E%3C/svg%3E");
+  --cursor-drafting-guide: var(--cursor-svg-drafting-guide) 16 16, crosshair;
+
+  --cursor-svg-marker: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 3l4-2 7 11-4 4zM10 12l4-4 10 14-4 4z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpath d='M3 3l4-2 4 6-4 2z' fill='%231f1c18'/%3E%3Cpath d='M7 9l4-2 2 3-4 2z' fill='%23b68d40'/%3E%3Cpath d='M9 12l4-2 7 10-4 3z' fill='%2338322a'/%3E%3Cpath d='M16 20l4-3 2.5 3.5-4 3z' fill='%231f1c18'/%3E%3C/svg%3E");
+  --cursor-marker: var(--cursor-svg-marker) 3 3, crosshair;
+
+  --cursor-svg-spray: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Ccircle cx='4' cy='4' r='1.2' fill='%231f1c18' stroke='%23f6f1e6'/%3E%3Cpath d='M7 3h.1M3 7h.1' stroke='%23b68d40' stroke-width='1.5' stroke-linecap='round'/%3E%3Cpath d='M8 2A6 6 0 0 0 2 8' stroke='%23b68d40' stroke-dasharray='2 1.5' fill='none'/%3E%3Cpath d='M11 9l2 2-1 1 9 9-4 4-9-9 1-1z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.5'/%3E%3Cpath d='M11 9l2 2-1 1-2-2m2 4l3-3 7 7-3 3z' fill='%231f1c18'/%3E%3Cpath d='M11 13l2-2 3 3-2 2z' fill='%23b68d40'/%3E%3C/svg%3E");
+  --cursor-spray: var(--cursor-svg-spray) 4 4, crosshair;
+
+  --cursor-svg-eraser: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 6l5-3 14 14-5 3z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpath d='M3 6l5-3 5 5-5 3z' fill='%23f6f1e6' stroke='%231f1c18' stroke-width='1.2' stroke-linejoin='round'/%3E%3Cpath d='M8 11l5-3 3 3-5 3z' fill='%23b68d40'/%3E%3Cpath d='M11 14l5-3 6 6-5 3z' fill='%231f1c18'/%3E%3C/svg%3E");
+  --cursor-eraser: var(--cursor-svg-eraser) 3 6, crosshair;
+
+  --cursor-svg-grab: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M12 18V8a1.5 1.5 0 0 1 3 0v6V6a1.5 1.5 0 0 1 3 0v8V7a1.5 1.5 0 0 1 3 0v7V9.5a1.5 1.5 0 0 1 3 0V19c0 4-2.5 7-6.5 7h-2c-3 0-5-1.8-6.5-4.5l-2.5-4.2a1.6 1.6 0 0 1 2.7-1.7L12 18z' fill='%231f1c18' stroke='%23f6f1e6' stroke-width='2.2' stroke-linejoin='round'/%3E%3Cpath d='M12 24h9' stroke='%23b68d40' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E");
+  --cursor-grab: var(--cursor-svg-grab) 16 16, grab;
+
+  --cursor-svg-grabbing: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M10 15a2 2 0 0 1 2-2h1.5v-1a2 2 0 0 1 4 0h1a2 2 0 0 1 3.5 1.2A2 2 0 0 1 24 15v5c0 3.3-2.5 6-6 6h-2.5c-3 0-5.2-1.8-6.5-4.3l-1.3-2.6A1.8 1.8 0 0 1 10 16.8z' fill='%231f1c18' stroke='%23f6f1e6' stroke-width='2.2' stroke-linejoin='round'/%3E%3Cpath d='M12.5 23.8h7.5' stroke='%23b68d40' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E");
+  --cursor-grabbing: var(--cursor-svg-grabbing) 16 16, grabbing;
+
+  --cursor-svg-eyedropper: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 3l2 6 9 9 6 6a2.8 2.8 0 0 0 4-4l-6-6-9-9z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cpath d='M3 3l2 6 7 7 4-4-7-7z' fill='%231f1c18'/%3E%3Cpath d='M12 16l4-4 2 2-4 4z' fill='%23b68d40'/%3E%3Cpath d='M14 18l4-4 6 6a2.8 2.8 0 0 1-4 4z' fill='%231f1c18'/%3E%3C/svg%3E");
+  --cursor-eyedropper: var(--cursor-svg-eyedropper) 3 3, crosshair;
+
+  --cursor-svg-inspect: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cg stroke='%23f6f1e6' stroke-width='3.6' stroke-linecap='round' fill='none'%3E%3Ccircle cx='12' cy='12' r='7'/%3E%3Cpath d='M17 17l8 8'/%3E%3C/g%3E%3Cpath d='M17 17l8 8' stroke='%231f1c18' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='12' r='7' fill='none' stroke='%23b68d40' stroke-width='1.7'/%3E%3Ccircle cx='12' cy='12' r='1.7' fill='%231f1c18'/%3E%3C/svg%3E");
+  --cursor-inspect: var(--cursor-svg-inspect) 12 12, pointer;
+
+  --cursor-svg-zoom: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cg stroke='%23f6f1e6' stroke-width='3.5' stroke-linecap='round' fill='none'%3E%3Ccircle cx='12' cy='12' r='7'/%3E%3Cpath d='M17 17l8 8'/%3E%3C/g%3E%3Cpath d='M17 17l8 8' stroke='%231f1c18' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='12' r='7' fill='none' stroke='%23b68d40' stroke-width='1.7'/%3E%3Cpath d='M12 9v6M9 12h6' stroke='%231f1c18' stroke-width='1.7' stroke-linecap='round'/%3E%3C/svg%3E");
+  --cursor-zoom: var(--cursor-svg-zoom) 12 12, zoom-in;
+
+  --cursor-svg-locked: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='9.5' fill='%23f6f1e6' fill-opacity='.6' stroke='%23f6f1e6' stroke-width='3.4'/%3E%3Ccircle cx='16' cy='16' r='9.5' fill='none' stroke='%231f1c18' stroke-width='2'/%3E%3Cpath d='M9.5 22.5l13-13' stroke='%23b68d40' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E");
+  --cursor-locked: var(--cursor-svg-locked) 16 16, not-allowed;
 }
 
 * {
@@ -59,31 +102,6 @@ html, body {
   /* Active canvas cursor dynamically routed by mode, tool, and interaction */
   cursor: crosshair;
   cursor: var(--canvas-cursor-active);
-
-  /* Bespoke Artisan SVG Cursors (viewBox="0 0 32 32", width="32" height="32", charcoal #1f1c18, parchment halo #f6f1e6, brass #b68d40) */
-  --cursor-svg-select: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 3v15l4.5-3.5 3.5 7.5 2.8-1.4-3.6-7.2 5.3 0z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpath d='M3 3v15l4.5-3.5z' fill='%231f1c18'/%3E%3Cpath d='M3 3l4.5 11.5 7.5-0.1z' fill='%2338322a'/%3E%3Cpath d='M7.5 14.5l3.5 7.5 2.8-1.4-3.6-7.2z' fill='%231f1c18'/%3E%3Cpolygon points='7.5,14.5 10.2,13.4 9.1,16.2' fill='%23b68d40'/%3E%3C/svg%3E");
-  --cursor-select: var(--cursor-svg-select) 3 3, default;
-
-  --cursor-svg-nib: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 3c0 4 2 8 5.5 9.5l6.5 6.5 4-4-6.5-6.5C9 7 7 3 3 3z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpath d='M3 3c0 4 2 8 5.5 9.5l3.5-3.5zm0 0l3.5 3.5 5.5-2C9 3 7 3 3 3z' fill='%231f1c18'/%3E%3Cpath d='M3 3l5 5m3 4l3-3 5 5-3 3z' stroke='%23b68d40' stroke-width='1.4' fill='none'/%3E%3Ccircle cx='8' cy='8' r='1' fill='%23f6f1e6'/%3E%3C/svg%3E");
-  --cursor-nib: var(--cursor-svg-nib) 3 3, crosshair;
-
-  --cursor-svg-flat-brush: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M4 4l7-2 10 17-4 4L7 6z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpath d='M4 4l7-2 4.5 9-6 2z' fill='%231f1c18'/%3E%3Cline x1='6.5' y1='3.5' x2='11.5' y2='13.5' stroke='%2338322a'/%3E%3Cline x1='9' y1='3' x2='13.5' y2='12' stroke='%2338322a'/%3E%3Cpath d='M9.5 13l6-2 2.5 4-6 2z' fill='%23b68d40'/%3E%3Cpath d='M12 17l6-2 5 6-4 4z' fill='%232b2520'/%3E%3C/svg%3E");
-  --cursor-flat-brush: var(--cursor-svg-flat-brush) 4 4, crosshair;
-
-  --cursor-svg-drafting: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M16 4v9m0 6v9M4 16h9m6 0h9' stroke='%23f6f1e6' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M16 4v9m0 6v9M4 16h9m6 0h9' stroke='%231f1c18' stroke-width='1.3' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23b68d40'/%3E%3C/svg%3E");
-  --cursor-drafting: var(--cursor-svg-drafting) 16 16, crosshair;
-
-  --cursor-svg-drafting-guide: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='9.5' fill='none' stroke='%23f6f1e6' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='9.5' fill='none' stroke='%23b68d40' stroke-width='1.2' stroke-dasharray='3 2'/%3E%3Cpath d='M16 3v10m0 6v10M3 16h10m6 0h10' stroke='%23f6f1e6' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M16 3v10m0 6v10M3 16h10m6 0h10' stroke='%231f1c18' stroke-width='1.3' stroke-linecap='round'/%3E%3C/svg%3E");
-  --cursor-drafting-guide: var(--cursor-svg-drafting-guide) 16 16, crosshair;
-
-  --cursor-svg-marker: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 3l4-2 7 11-4 4zM10 12l4-4 10 14-4 4z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpath d='M3 3l4-2 4 6-4 2z' fill='%231f1c18'/%3E%3Cpath d='M7 9l4-2 2 3-4 2z' fill='%23b68d40'/%3E%3Cpath d='M9 12l4-2 7 10-4 3z' fill='%2338322a'/%3E%3Cpath d='M16 20l4-3 2.5 3.5-4 3z' fill='%231f1c18'/%3E%3C/svg%3E");
-  --cursor-marker: var(--cursor-svg-marker) 3 3, crosshair;
-
-  --cursor-svg-spray: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Ccircle cx='4' cy='4' r='1.2' fill='%231f1c18' stroke='%23f6f1e6'/%3E%3Cpath d='M7 3h.1M3 7h.1' stroke='%23b68d40' stroke-width='1.5' stroke-linecap='round'/%3E%3Cpath d='M8 2A6 6 0 0 0 2 8' stroke='%23b68d40' stroke-dasharray='2 1.5' fill='none'/%3E%3Cpath d='M11 9l2 2-1 1 9 9-4 4-9-9 1-1z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.5'/%3E%3Cpath d='M11 9l2 2-1 1-2-2m2 4l3-3 7 7-3 3z' fill='%231f1c18'/%3E%3Cpath d='M11 13l2-2 3 3-2 2z' fill='%23b68d40'/%3E%3C/svg%3E");
-  --cursor-spray: var(--cursor-svg-spray) 4 4, crosshair;
-
-  --cursor-svg-eraser: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M4 4h10v10H4zM14 4l6 5v10l-6-5zM4 14h10l6 5H10z' fill='%23f6f1e6' stroke='%23f6f1e6' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpolygon points='4,4 14,4 14,14 4,14' fill='%231f1c18'/%3E%3Cpolygon points='14,4 20,9 20,19 14,14' fill='%23b68d40'/%3E%3Cpolygon points='4,14 14,14 20,19 10,19' fill='%2338322a'/%3E%3Crect x='6.5' y='6.5' width='5' height='5' fill='%23f6f1e6'/%3E%3C/svg%3E");
-  --cursor-eraser: var(--cursor-svg-eraser) 4 4, cell;
 
   /* Active cursor variable routed by mode/tool */
   --canvas-cursor-active: var(--cursor-nib);
@@ -165,9 +183,18 @@ html, body {
 /* Eraser */
 #wall-canvas[data-mode="draw"][data-eraser="true"],
 #wall-canvas[data-mode="draw"][data-tool="eraser"] {
-  cursor: cell;
+  cursor: crosshair;
   cursor: var(--cursor-eraser);
   --canvas-cursor-active: var(--cursor-eraser);
+}
+
+/* Eyedropper / Color picker (ready-to-wire selector; no live picker UI yet) */
+#wall-canvas[data-mode="draw"][data-tool="eyedropper"],
+#wall-canvas[data-mode="eyedropper"],
+#wall-canvas[data-mode="picker"] {
+  cursor: crosshair;
+  cursor: var(--cursor-eyedropper);
+  --canvas-cursor-active: var(--cursor-eyedropper);
 }
 
 /* Select Mode (idle -> artisan drafting arrow) */
@@ -177,51 +204,58 @@ html, body {
   --canvas-cursor-active: var(--cursor-select);
 }
 
-/* Select Mode hover over art -> pointer */
+/* Select Mode hover over art -> artisan inspect loupe */
 #wall-canvas[data-mode="select"][data-hover="art"] {
   cursor: pointer;
-  --canvas-cursor-active: pointer;
+  cursor: var(--cursor-inspect);
+  --canvas-cursor-active: var(--cursor-inspect);
 }
 
-/* Select Mode active drag box -> grabbing */
+/* Select Mode active drag box -> closed hand */
 #wall-canvas[data-mode="select"][data-interaction="selecting"] {
   cursor: grabbing;
-  --canvas-cursor-active: grabbing;
+  cursor: var(--cursor-grabbing);
+  --canvas-cursor-active: var(--cursor-grabbing);
 }
 
-/* Pan, Spacebar-hold, and Gallery Stroll -> native grab */
+/* Pan, Spacebar-hold, and Gallery Stroll -> artisan open palm */
 #wall-canvas[data-mode="pan"],
 #wall-canvas[data-mode="stroll"],
 #wall-canvas[data-space-pan="true"] {
   cursor: grab;
-  --canvas-cursor-active: grab;
+  cursor: var(--cursor-grab);
+  --canvas-cursor-active: var(--cursor-grab);
 }
 
-/* Active Panning Drag -> native grabbing */
+/* Active Panning Drag -> artisan closed hand */
 #wall-canvas[data-mode="pan"][data-interaction="panning"],
 #wall-canvas[data-mode="stroll"][data-interaction="panning"],
 #wall-canvas[data-space-pan="true"][data-interaction="panning"] {
   cursor: grabbing;
-  --canvas-cursor-active: grabbing;
+  cursor: var(--cursor-grabbing);
+  --canvas-cursor-active: var(--cursor-grabbing);
 }
 
-/* Wall Gazer / Stroll hover over art -> pointer */
+/* Wall Gazer / Stroll hover over art -> artisan inspect loupe */
 #wall-canvas[data-mode="pan"][data-gazer="true"][data-hover="art"],
 #wall-canvas[data-mode="stroll"][data-hover="art"] {
   cursor: pointer;
-  --canvas-cursor-active: pointer;
+  cursor: var(--cursor-inspect);
+  --canvas-cursor-active: var(--cursor-inspect);
 }
 
-/* Zoom Box Mode -> native zoom-in */
+/* Zoom Box Mode -> artisan brass loupe with + */
 #wall-canvas[data-mode="zoom"] {
   cursor: zoom-in;
-  --canvas-cursor-active: zoom-in;
+  cursor: var(--cursor-zoom);
+  --canvas-cursor-active: var(--cursor-zoom);
 }
 
-/* Zoom Box dragging rectangle -> crosshair */
+/* Zoom Box dragging rectangle -> brass drafting crosshair */
 #wall-canvas[data-mode="zoom"][data-interaction="zooming"] {
   cursor: crosshair;
-  --canvas-cursor-active: crosshair;
+  cursor: var(--cursor-drafting);
+  --canvas-cursor-active: var(--cursor-drafting);
 }
 
 /* Direct manipulation handles */
@@ -232,7 +266,8 @@ html, body {
 
 #wall-canvas[data-hover="handle-rotate"] {
   cursor: grab;
-  --canvas-cursor-active: grab;
+  cursor: var(--cursor-grab);
+  --canvas-cursor-active: var(--cursor-grab);
 }
 
 #wall-canvas[data-hover="handle-resize"] {
@@ -243,7 +278,8 @@ html, body {
 #wall-canvas[data-interaction="handle-move"],
 #wall-canvas[data-interaction="handle-rotate"] {
   cursor: grabbing;
-  --canvas-cursor-active: grabbing;
+  cursor: var(--cursor-grabbing);
+  --canvas-cursor-active: var(--cursor-grabbing);
 }
 
 #wall-canvas[data-interaction="handle-resize"] {
@@ -251,8 +287,25 @@ html, body {
   --canvas-cursor-active: nwse-resize;
 }
 
-/* Touch-only screens without a pointing device stay on default browser touch behavior */
-@media (hover: none) and (pointer: coarse) {
+/* Coarse-pointer touch devices cleanly disable custom SVG cursors */
+@media (pointer: coarse) {
+  :root {
+    --cursor-select: default;
+    --cursor-nib: crosshair;
+    --cursor-flat-brush: crosshair;
+    --cursor-drafting: crosshair;
+    --cursor-drafting-guide: crosshair;
+    --cursor-marker: crosshair;
+    --cursor-spray: crosshair;
+    --cursor-eraser: crosshair;
+    --cursor-grab: grab;
+    --cursor-grabbing: grabbing;
+    --cursor-eyedropper: crosshair;
+    --cursor-inspect: pointer;
+    --cursor-zoom: zoom-in;
+    --cursor-locked: not-allowed;
+  }
+
   #wall-canvas {
     cursor: auto;
   }
@@ -782,6 +835,7 @@ html, body {
   letter-spacing: 0.08em;
   color: var(--muted);
   cursor: grab;
+  cursor: var(--cursor-grab);
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -790,6 +844,7 @@ html, body {
 
 .minimap-card.card-dragging .minimap-header {
   cursor: grabbing;
+  cursor: var(--cursor-grabbing);
   color: var(--espresso);
 }
 
@@ -843,6 +898,7 @@ html, body {
   border: 1px solid var(--limestone-border);
   background: var(--limestone-canvas);
   cursor: crosshair;
+  cursor: var(--cursor-drafting);
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -856,10 +912,12 @@ html, body {
 
 #minimap-canvas.hover-viewport {
   cursor: grab;
+  cursor: var(--cursor-grab);
 }
 
 #minimap-canvas.dragging {
   cursor: grabbing;
+  cursor: var(--cursor-grabbing);
   border-color: var(--terracotta);
 }
 
@@ -1429,6 +1487,8 @@ html, body {
 .swatch-btn.locked {
   opacity: 0.56;
   border-color: rgba(255, 255, 255, 0.22);
+  cursor: not-allowed;
+  cursor: var(--cursor-locked);
 }
 
 .swatch-btn.locked::after {
@@ -1867,6 +1927,8 @@ html, body {
 
 .tool-chip.locked {
   opacity: 0.68;
+  cursor: not-allowed;
+  cursor: var(--cursor-locked);
 }
 
 .tool-swatch-card {
@@ -2254,6 +2316,7 @@ html, body {
   margin: 0 auto 10px;
   touch-action: none;
   cursor: grab;
+  cursor: var(--cursor-grab);
 }
 
 .sheet-handle::before {
@@ -2493,7 +2556,8 @@ html, body {
 
 .medium-card.locked {
   opacity: 0.72;
-  cursor: default;
+  cursor: not-allowed;
+  cursor: var(--cursor-locked);
 }
 
 .medium-top {
@@ -2973,6 +3037,7 @@ body.gazer-hud-hidden .presence-edge-layer * {
 .timelapse-play-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+  cursor: var(--cursor-locked);
 }
 
 .timelapse-scrubber {
@@ -2998,6 +3063,7 @@ body.gazer-hud-hidden .presence-edge-layer * {
 .timelapse-speed-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+  cursor: var(--cursor-locked);
 }
 
 .studio-version-footer {
@@ -3970,6 +4036,7 @@ textarea:focus-visible,
 .ps-tone-swatch:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+  cursor: var(--cursor-locked);
 }
 
 .ps-tone-swatch-dot {
@@ -4949,6 +5016,7 @@ textarea:focus-visible,
   height: 100%;
   touch-action: none;
   cursor: crosshair;
+  cursor: var(--cursor-drafting);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -6581,6 +6649,7 @@ body.tv-painters-active .hud-top {
     0 0 0 1px rgba(255, 248, 236, 0.14);
   touch-action: none;
   cursor: crosshair;
+  cursor: var(--cursor-drafting);
 }
 
 .tv-easel-ledge {
@@ -6876,6 +6945,7 @@ body.tv-painters-active .hud-top {
 .tv-tape-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+  cursor: var(--cursor-locked);
 }
 
 .tv-helper-tip {
